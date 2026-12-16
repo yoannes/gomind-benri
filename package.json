@@ -1,0 +1,100 @@
+{
+  "name": "benri",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": "github:yoannes/gomind-benri",
+  "private": true,
+  "description": "Software Factory Monitoring App for remote SSH/Tailscale containers, worktrees, and Orca terminals",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "postinstall": "if [ -z \"$CI\" ] && [ -e .git ]; then bun run hooks:install; fi",
+    "hooks:install": "lefthook install",
+    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && BENRI_DEV=1 electron .\"",
+    "build:relay": "bash scripts/build-relay.sh",
+    "build": "tsc -p tsconfig.electron.json && mkdir -p dist-electron/electron/relay/bin && cp -f electron/relay/bin/benri-relay-* dist-electron/electron/relay/bin/ && vite build",
+    "package:mac": "electron-builder --mac dmg zip --arm64 --publish never -c.forceCodeSigning=true -c.publish=github",
+    "verify:mac-update": "bun scripts/verify-mac-update.ts",
+    "dist:mac": "bun run build && bun run package:mac",
+    "dist:mac:unsigned": "bun run build && electron-builder --mac dmg --arm64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.dmg.sign=false",
+    "start": "bun run build && electron .",
+    "check": "lefthook run pre-push --all-files",
+    "lint": "bun run lint:suppressions && bun run lint:biome && bun run lint:unused && bun run lint:rust",
+    "lint:suppressions": "bun scripts/check-suppressions.ts",
+    "lint:biome": "biome ci --error-on-warnings",
+    "lint:unused": "knip",
+    "lint:rust": "cd relay && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings",
+    "lint:fix": "biome check --write",
+    "format": "biome format --write && cd relay && cargo fmt --all",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "bun test"
+  },
+  "build": {
+    "appId": "com.gomind.benri",
+    "productName": "Benri",
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "publish": null,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": true
+    },
+    "dmg": {
+      "sign": true,
+      "writeUpdateInfo": false
+    }
+  },
+  "trustedDependencies": [
+    "electron",
+    "esbuild"
+  ],
+  "dependencies": {
+    "@toon-format/toon": "^4.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "electron-updater": "6.8.11",
+    "lucide-react": "^0.511.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@types/bun": "^1.2.15",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "knip": "6.45.1",
+    "lefthook": "2.2.2",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "wait-on": "^8.0.3"
+  },
+  "knip": {
+    "entry": [
+      "electron/main.ts",
+      "electron/preload.ts",
+      "tests/**/*.test.ts"
+    ],
+    "project": [
+      "**/*.{js,jsx,cjs,mjs,ts,tsx,cts,mts}"
+    ]
+  }
+}

@@ -1,0 +1,118 @@
+# Contributing to Benri
+
+You can work on Benri with a standalone checkout. The automated checks use
+local fixtures, so you can run them without a GoMind account, a remote server
+or an Orca installation.
+
+## Pick a change
+
+Search [existing issues](https://github.com/yoannes/gomind-benri/issues)
+before opening one. For a bug, include steps, expected and actual behavior,
+the Benri version or commit, and the affected platform. For a larger change,
+describe the user problem and proposed behavior first. Small fixes and
+documentation improvements can go straight to a pull request.
+
+Follow the [code of conduct](CODE_OF_CONDUCT.md). Use the
+[private reporting instructions](SECURITY.md) for security concerns.
+
+## Set up a checkout
+
+Fork the repository, clone your fork and create a branch from `main`.
+Use Git, [Bun](https://bun.sh/), Node.js 22.12 or later, a native build
+toolchain and [Rust via rustup](https://rustup.rs/) on Linux or macOS 13
+or later. CI uses Bun 1.3.14 and stable Rust. Keep the committed `bun.lock`
+and `relay/Cargo.lock`.
+
+`bun install` installs the Lefthook pre-push hook in a Git checkout.
+Run `bun run hooks:install` to reinstall it. Make sure Git can find Bun,
+Cargo, Clippy and rustfmt on `PATH`, including when you push from an editor.
+
+## Checks
+
+Run these from the Benri root for code changes. CI runs the same sequence
+on Linux.
+
+```sh
+bun install --frozen-lockfile
+rustup component add clippy rustfmt
+bunx --no-install lefthook validate
+bun run lint
+bun run typecheck
+(cd relay && cargo test --locked)
+bun run build:relay
+bun test
+bun run build
+```
+
+Before each push, Lefthook runs five read-only checks in parallel.
+
+| Command | What it checks |
+| --- | --- |
+| `bun run lint:suppressions` | Reports forbidden directives by file and line, including in new files before staging. |
+| `bun run lint:biome` | Biome checks lint rules, formatting and import order. |
+| `bun run lint:unused` | Knip finds unused files, exports and dependencies. |
+| `bun run lint:rust` | rustfmt checks formatting and Clippy checks all relay targets, including tests, with the locked dependencies. |
+| `bun run typecheck` | TypeScript checks the renderer, Electron processes and scripts. |
+
+`bun run lint` runs the first four checks. `bun run check` runs all five
+even with no outgoing commits. Linter warnings fail the checks.
+
+**Fix diagnostics at the source.** Inline suppressions are forbidden,
+including in tests. This covers Biome line, range and file ignores,
+`@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, and the Knip exemptions
+`@public`, `@beta` and `@alias`. Rust attributes such as `allow`, `expect`
+and `rustfmt::skip` are also forbidden, including inside `cfg_attr`.
+If a rule reports a false positive, share a minimal example for review.
+
+Biome and Clippy enforce a **cognitive complexity limit of 15 per function**.
+Use early returns for invalid inputs and extract helpers around distinct
+decisions or operations. Clippy permits `unwrap()` only in tests.
+
+Use `bun run lint:fix` for safe Biome fixes or `bun run format` to apply
+Biome and rustfmt formatting. Both commands write files, so review the diff.
+
+`build:relay` uses rustup to add the Linux x86_64 and aarch64 musl targets
+when missing. On macOS it also builds the native relay. Run it before the
+first Bun test or app build, and again after relay changes. A parser test
+loads the Linux x86_64 binary from disk.
+
+- For a focused iteration, try `bun test tests/workflow.test.ts` or
+  `(cd relay && cargo test --locked sessions::tests)`.
+- For UI work, run `bun run dev` after building the relay. Inspect the
+  changed view, including empty and error states. Restart the dev command
+  after changing the Electron main process or preload.
+- For documentation alone, check links, paths and examples. Describe the
+  checks you ran and any platform you could not verify.
+
+## Make the change
+
+- Use the [code review standards](code-review/README.md) for the layers you
+  touch. When proposing a new rule, include a concrete example that would
+  apply to another project using the same technology.
+- Follow the existing [architecture and safety rules](AGENTS.md#follow-the-existing-boundaries).
+  Reuse the current service and permission checks. Keep Git and Orca
+  behavior independent where they differ.
+- Add a regression case in `tests/` with `bun:test` or in the relevant Rust
+  module. Use temporary repositories, fake transports and invented task data.
+  Test the failure path as well as the successful action.
+- Keep the diff focused. Include lockfile changes with the dependency or
+  relay version change that caused them. Leave generated output out of Git.
+- Use a disposable host and account for any manual remote checks. A project
+  connection can install software on the host, and a skill can run commands
+  or update tasks. Never share real project files, logs or terminal history.
+
+## Open a pull request
+
+Target `main`. Explain the problem, the change and how a reviewer can verify
+it. Link the issue if there is one. Include a redacted screenshot for visible
+changes and call out workflow, protocol or saved-data compatibility concerns.
+Review every line you submit, including generated code.
+
+GitHub requires the `Desktop and relay` check to pass on a branch that is
+up to date with `main`. If `main` advances, update your branch and wait
+for CI to run again. This also applies to Dependabot pull requests.
+
+By submitting a contribution you agree to license your original work under
+the [MIT License](LICENSE). Only contribute material you have permission to
+share. For adapted code or assets, include the source, license and required
+credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

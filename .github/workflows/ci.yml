@@ -1,0 +1,38 @@
+name: Benri CI
+
+on:
+  workflow_call:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Desktop and relay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: rustup component add clippy rustfmt
+      - run: bunx --no-install lefthook validate
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: cargo test --locked
+        working-directory: relay
+      # The parser tests and the desktop build read the compiled relay binaries.
+      - run: bun run build:relay
+      - run: bun test
+      - run: bun run build
+      - run: git diff --exit-code -- bun.lock relay/Cargo.lock

@@ -1,0 +1,491 @@
+import { describe, expect, it } from 'bun:test';
+import YAML from 'yaml';
+import { deriveUserInfoEndpoint, parseToolPayload } from '../electron/services/gomind-auth';
+import { buildTasksFromFactRows } from '../electron/services/gomind-tasks';
+import { getRelayAccountsCacheKey } from '../electron/services/relay-manager';
+import {
+  buildDraftPrompt,
+  explainAgentFailure,
+  extractYamlAndSummary,
+} from '../electron/services/workflow-draft';
+import {
+  buildDefaultWorkflowYaml,
+  chooseWorkflowYaml,
+  classifyWorkspaceAttention,
+  extractLocalizedText,
+  extractTaskIdFromSubject,
+  formatLocalizedText,
+  getOpenTasksWithoutWorkspace,
+  matchesGomindUserAssignee,
+  matchTaskToWorkspace,
+  parseWorkflowYaml,
+} from '../src/shared/workflow';
+
+describe('benri.yaml workflow parser & task matcher', () => {
+  it('parses the default Linear/Gomind YAML template cleanly', () => {
+    const yaml = buildDefaultWorkflowYaml('demo-tasks');
+    const parsed = parseWorkflowYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.config.gomind.collection).toBe('demo-tasks');
+    expect(parsed.config.gomind.indexSubject).toBe('index:demo-tasks');
+    expect(parsed.config.gomind.fields.title.locale).toBe('en');
+    expect(parsed.config.gomind.fields.comments?.bilingualLocales).toEqual(['en', 'pt']);
+    expect(parsed.config.attention.idleAfterMinutes).toBe(15);
+
+    expect(extractTaskIdFromSubject('task:EX-91', parsed.config)).toBe('EX-91');
+    expect(extractTaskIdFromSubject('comment:EX-91-1', parsed.config)).toBeNull();
+  });
+
+  it('rejects invalid YAML, missing collection, and broken regex patterns', () => {
+    expect(parseWorkflowYaml('').ok).toBe(false);
+    expect(parseWorkflowYaml('version: 2\ngomind:\n  collection: x').ok).toBe(false);
+    expect(parseWorkflowYaml('version: 1\ngomind:\n  entityType: task').ok).toBe(false);
+    expect(
+      parseWorkflowYaml('version: 1\ngomind:\n  collection: c\n  taskIdPattern: "[unclosed"').ok
+    ).toBe(false);
+  });
+
+  it('handles bilingual JSON and plain strings for read and write formatting', () => {
+    expect(extractLocalizedText('{"en":"Fix login","pt":"Corrigir login"}', 'en')).toBe(
+      'Fix login'
+    );
+    expect(extractLocalizedText('{"en":"Fix login","pt":"Corrigir login"}', 'pt')).toBe(
+      'Corrigir login'
+    );
+    expect(extractLocalizedText('Plain title', 'en')).toBe('Plain title');
+    expect(formatLocalizedText('Shipped fix', ['en', 'pt'])).toBe(
+      '{"en":"Shipped fix","pt":"Shipped fix"}'
+    );
+    expect(formatLocalizedText('Shipped fix')).toBe('Shipped fix');
+  });
+
+  it('matches tasks to Orca workspaces by branch, name prefix, issueRef, or folder', () => {
+    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml('demo-tasks'));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(
+      matchTaskToWorkspace(
+        { id: 'EX-91' },
+        { name: 'ex-91', branch: 'ex-91', path: '/srv/git/atlas/ex-91', issueRef: null },
+        parsed.config
+      )
+    ).toBe(true);
+
+    expect(
+      matchTaskToWorkspace(
+        { id: 'EX-91' },
+        {
+          name: 'EX-91 Onboarding card',
+          branch: 'feat/something',
+          path: '/tmp/other',
+          issueRef: null,
+        },
+        parsed.config
+      )
+    ).toBe(true);
+
+    expect(
+      matchTaskToWorkspace(
+        { id: 'EX-91' },
+        { name: 'ex-88', branch: 'ex-88', path: '/srv/git/atlas/ex-88', issueRef: null },
+        parsed.config
+      )
+    ).toBe(false);
+  });
+
+  it('honors the example workflow’s hidden statuses and excludes tasks with any workspace link', () => {
+    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml());
+    if (!parsed.ok) throw new Error('expected valid config');
+    const config = parsed.config;
+    config.workspaceLink.branchPattern = 'ticket-{id_lower}';
+    config.gomind.statuses.queued.push('ready');
+    config.gomind.statuses.done.push('shipped');
+    const statuses = [
+      'ready',
+      'in_progress',
+      'qa',
+      'todo',
+      'in_review',
+      'shipped',
+      'canceled',
+      'unknown',
+      'QA',
+    ];
+    const tasks = buildTasksFromFactRows(
+      statuses.map((status, index) => ({
+        ref: String(index),
+        subject: `task:EX-${index + 1}`,
+        predicate: 'status',
+        object: status,
+      })),
+      config
+    );
+    const workspace = {
+      branch: 'feat/ticket-ex-4',
+      issueRef: 'EX-5',
+      name: 'Fix auth',
+      path: '/dev',
+    };
+
+    expect(getOpenTasksWithoutWorkspace(tasks, [], config).map((task) => task.id)).toEqual([
+      'EX-5',
+      'EX-4',
+      'EX-2',
+      'EX-1',
+    ]);
+    expect(getOpenTasksWithoutWorkspace(tasks, [workspace], config).map((task) => task.id)).toEqual(
+      ['EX-2', 'EX-1']
+    );
+  });
+
+  it('classifies workspace attention buckets (needs_input, in_review, idle_forgotten, stale_stack, working)', () => {
+    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml('demo-tasks'));
+    if (!parsed.ok) throw new Error('expected valid config');
+    const cfg = parsed.config;
+    const now = Date.parse('2026-12-13T15:00:00.000Z');
+
+    const activeTask = {
+      id: 'EX-91',
+      subject: 'task:EX-91',
+      title: 'Fix dashboard',
+      status: 'in_progress',
+      lifecycle: 'active' as const,
+      assignee: 'Sam',
+      priority: 'p1',
+      labels: ['Bug'],
+      prUrl: null,
+      updatedAt: '2026-12-13',
+      commentSubjects: [],
+      latestComment: null,
+    };
+
+    // 1. Waiting agent -> needs_input
+    expect(
+      classifyWorkspaceAttention(
+        {
+          agents: [
+            {
+              sessionId: 's1',
+              kind: 'chat',
+              agentType: 'claude',
+              state: 'waiting',
+              title: null,
+              worktreeId: null,
+              worktreePath: null,
+              terminalHandle: null,
+              paneKey: null,
+              lastPrompt: null,
+              lastReply: null,
+            },
+          ],
+          terminals: [],
+          lastActivityAt: '2026-12-13T14:59:00.000Z',
+        },
+        activeTask,
+        [],
+        cfg,
+        now
+      ).kind
+    ).toBe('needs_input');
+
+    // 2. Done agent idle for 30m on active task -> idle_forgotten
+    const idleRes = classifyWorkspaceAttention(
+      {
+        agents: [
+          {
+            sessionId: 's1',
+            kind: 'chat',
+            agentType: 'claude',
+            state: 'done',
+            title: null,
+            worktreeId: null,
+            worktreePath: null,
+            terminalHandle: null,
+            paneKey: null,
+            lastPrompt: null,
+            lastReply: null,
+          },
+        ],
+        terminals: [],
+        lastActivityAt: '2026-12-13T14:30:00.000Z',
+      },
+      activeTask,
+      [],
+      cfg,
+      now
+    );
+    expect(idleRes.kind).toBe('idle_forgotten');
+    expect(idleRes.idleMinutes).toBe(30);
+
+    // 3. QA task with running containers -> stale_stack
+    expect(
+      classifyWorkspaceAttention(
+        {
+          agents: [],
+          terminals: [],
+          lastActivityAt: '2026-12-13T14:58:00.000Z',
+        },
+        { ...activeTask, status: 'qa', lifecycle: 'review' },
+        [{ health: 'healthy', state: 'running' }],
+        cfg,
+        now
+      ).kind
+    ).toBe('stale_stack');
+
+    // 4. In-review task stays visible even while an agent is still working
+    expect(
+      classifyWorkspaceAttention(
+        {
+          agents: [
+            {
+              sessionId: 's1',
+              kind: 'chat',
+              agentType: 'claude',
+              state: 'working',
+              title: null,
+              worktreeId: null,
+              worktreePath: null,
+              terminalHandle: null,
+              paneKey: null,
+              lastPrompt: null,
+              lastReply: null,
+            },
+          ],
+          terminals: [],
+          lastActivityAt: '2026-12-13T14:59:00.000Z',
+        },
+        { ...activeTask, status: 'in_review', lifecycle: 'review' },
+        [],
+        cfg,
+        now
+      ).kind
+    ).toBe('in_review');
+
+    // 5. A waiting agent on a review task still needs input first
+    expect(
+      classifyWorkspaceAttention(
+        {
+          agents: [
+            {
+              sessionId: 's1',
+              kind: 'chat',
+              agentType: 'claude',
+              state: 'waiting',
+              title: null,
+              worktreeId: null,
+              worktreePath: null,
+              terminalHandle: null,
+              paneKey: null,
+              lastPrompt: null,
+              lastReply: null,
+            },
+          ],
+          terminals: [],
+          lastActivityAt: '2026-12-13T14:59:00.000Z',
+        },
+        { ...activeTask, status: 'in_review', lifecycle: 'review' },
+        [],
+        cfg,
+        now
+      ).kind
+    ).toBe('needs_input');
+  });
+
+  it('decodes Gomind MCP TOON recall payloads and builds structured tasks', () => {
+    const toon = [
+      'count: 4',
+      'facts[4]{object,predicate,ref,score,subject}:',
+      '  "{\\"en\\":\\"Fix auth\\",\\"pt\\":\\"Corrigir auth\\"}",title,A1B2C,1,"task:EX-91"',
+      '  in_progress,status,D3E4F,1,"task:EX-91"',
+      '  Sam,assignee,G5H6I,1,"task:EX-91"',
+      '  "comment:EX-91-2",comment,J7K8L,1,"task:EX-91"',
+      'search_mode: exact',
+    ].join('\n');
+
+    const decoded = parseToolPayload(toon) as { facts: Array<Record<string, unknown>> };
+    expect(Array.isArray(decoded.facts)).toBe(true);
+    expect(decoded.facts).toHaveLength(4);
+
+    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml('demo-tasks'));
+    if (!parsed.ok) throw new Error('expected valid config');
+
+    const tasks = buildTasksFromFactRows(
+      decoded.facts.map((f) => ({
+        ref: String(f.ref),
+        subject: String(f.subject),
+        predicate: String(f.predicate),
+        object: String(f.object),
+      })),
+      parsed.config
+    );
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].id).toBe('EX-91');
+    expect(tasks[0].title).toBe('Fix auth');
+    expect(tasks[0].status).toBe('in_progress');
+    expect(tasks[0].lifecycle).toBe('active');
+    expect(tasks[0].assignee).toBe('Sam');
+    expect(tasks[0].commentSubjects).toEqual(['comment:EX-91-2']);
+  });
+
+  it('extracts fenced YAML and summary from agent draft output', () => {
+    const out = [
+      '```yaml',
+      'version: 1',
+      'gomind:',
+      '  collection: demo-tasks',
+      '```',
+      'Detected EX-N tickets with bilingual en/pt titles and assignees Sam, Riley, Jordan.',
+    ].join('\n');
+
+    const { yaml, summary } = extractYamlAndSummary(out);
+    expect(yaml).toContain('collection: demo-tasks');
+    expect(summary).toContain('Detected EX-N tickets');
+  });
+
+  it('reads a benri.yaml document when the agent omits the code fence', () => {
+    const unfenced = [
+      'I matched the ux-tasks collection.',
+      'version: 1',
+      'gomind:',
+      '  collection: ux-tasks',
+      'Detected ticket format UX-N.',
+    ].join('\n');
+    const parsed = extractYamlAndSummary(unfenced);
+    expect(parsed.yaml).toBe('version: 1\ngomind:\n  collection: ux-tasks');
+
+    const gomindOnly = extractYamlAndSummary('gomind:\n  collection: ux-tasks\n');
+    expect(gomindOnly.yaml).toContain('collection: ux-tasks');
+  });
+
+  it('explains every field in the draft template, including nullable settings and lists', () => {
+    const bundle = {
+      collection: 'demo',
+      schema: null,
+      indexSubject: 'index:demo',
+      indexFacts: [],
+      sampleEntities: [],
+    };
+    const prompt = buildDraftPrompt(bundle, undefined, '');
+    const template = YAML.parse(
+      prompt.split('=== SCHEMA TO EDIT ===')[1].split('The first line')[0]
+    );
+    expect(template.gomind.collection).toBe('demo');
+    expect(template.gomind.indexSubject).toBe(bundle.indexSubject);
+    expect(template.gomind.entityType).toBeNull();
+    expect(template.gomind.taskIdPattern).toBeNull();
+    expect(template.gomind.fields.title.predicate).toBeNull();
+    expect(template.gomind.fields.comments.bilingualLocales).toEqual([]);
+    expect(template.workspaceCreate.allowedStatuses).toEqual([]);
+    expect(template.workspaceCreate.skill.arguments).toBe('{id}');
+    expect(prompt).not.toMatch(/\b(todo|qa|backlog|in_progress|change_status|[a-z]+-tasks)\b/i);
+
+    function fieldPaths(value: unknown, prefix = ''): string[] {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return [prefix];
+      return Object.entries(value).flatMap(([key, child]) =>
+        fieldPaths(child, prefix ? `${prefix}.${key}` : key)
+      );
+    }
+    const documented = Array.from(prompt.matchAll(/^- ([\w.]+) .+$/gm), (match) => match[1]);
+    expect(documented.sort()).toEqual(fieldPaths(template).sort());
+    expect(documented.sort()).toEqual(fieldPaths(YAML.parse(buildDefaultWorkflowYaml())).sort());
+    expect(prompt).toContain('workspaceCreate.provider should stay auto');
+    expect(prompt).toContain('workspaceCreate.statusAfterCreate must stay null');
+    expect(prompt).toContain('workspaceCreate.skill.autoRun must stay false');
+    expect(prompt).toContain('Never infer a skill from the collection name alone');
+  });
+
+  it('asks the drafter for a yaml fence without telling it to read the repo', () => {
+    const prompt = buildDraftPrompt(
+      {
+        collection: 'ux-tasks',
+        schema: null,
+        indexSubject: 'index:ux-tasks',
+        indexFacts: [],
+        sampleEntities: [],
+      },
+      '/repos/ux-sites',
+      '<<<FILE AGENTS.md>>>\n```yaml\nBranch: {id_lower}\n```\n<<<END>>>'
+    );
+    expect(prompt).toContain('Do not use tools. Do not read files.');
+    expect(prompt).toContain('ux-tasks');
+    expect(prompt).toContain('Branch: {id_lower}');
+    expect(prompt).not.toContain('```');
+    expect(prompt).toContain('The first line of your reply must be a yaml code fence');
+  });
+
+  it('explains an Antigravity quota failure in one sentence', () => {
+    const raw =
+      'error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h17m57s.';
+    expect(explainAgentFailure(raw)).toBe(
+      'Antigravity is out of quota for this account. Resets in 1h17m57s.'
+    );
+    expect(explainAgentFailure('RESOURCE_EXHAUSTED (code 429)')).toBe(
+      'Antigravity is out of quota for this account.'
+    );
+    expect(explainAgentFailure('the model returned prose')).toBeNull();
+  });
+
+  it('matches task assignees to the signed-in Gomind user cleanly', () => {
+    const user = { name: 'Samuel Reed', email: 'samuel@example.com' };
+    expect(matchesGomindUserAssignee('Sam', user)).toBe(true);
+    expect(matchesGomindUserAssignee('Samuel', user)).toBe(true);
+    expect(matchesGomindUserAssignee('samuel@example.com', user)).toBe(true);
+    expect(matchesGomindUserAssignee('Riley', user)).toBe(false);
+    expect(matchesGomindUserAssignee('Jordan', user)).toBe(false);
+    expect(matchesGomindUserAssignee(null, user)).toBe(false);
+    expect(matchesGomindUserAssignee('Sam', null)).toBe(false);
+  });
+
+  it('derives OAuth userinfo endpoints and scopes relay account cache keys per owner', () => {
+    expect(
+      deriveUserInfoEndpoint(
+        'https://api.example.test/oauth/token',
+        'https://api.example.test/oauth/userinfo'
+      )
+    ).toBe('https://api.example.test/oauth/userinfo');
+    expect(deriveUserInfoEndpoint('https://api.example.test/oauth/token')).toBe(
+      'https://api.example.test/oauth/userinfo'
+    );
+
+    const server = {
+      connectionType: 'tailscale' as const,
+      serverAddress: 'lab-box.tailnet.ts.net',
+      sshUser: 'alex',
+      sshPort: 22,
+      useTailscaleSsh: false,
+    };
+    expect(getRelayAccountsCacheKey(server, 'user_1')).not.toBe(
+      getRelayAccountsCacheKey(server, 'user_2')
+    );
+    expect(getRelayAccountsCacheKey(server, 'user_1')).toBe(
+      getRelayAccountsCacheKey(server, 'user_1')
+    );
+  });
+});
+
+describe('chooseWorkflowYaml', () => {
+  const repo = 'version: 1\ngomind:\n  collection: from-repo\n';
+  const saved = 'version: 1\ngomind:\n  collection: from-benri\n';
+
+  it('uses the repository file when Benri has no saved copy', () => {
+    expect(chooseWorkflowYaml('', repo)).toEqual({ yaml: repo.trim(), source: 'repository' });
+    expect(chooseWorkflowYaml('   ', repo)).toEqual({ yaml: repo.trim(), source: 'repository' });
+    expect(chooseWorkflowYaml(undefined, repo)?.source).toBe('repository');
+  });
+
+  it('uses the saved Benri copy when both exist', () => {
+    expect(chooseWorkflowYaml(saved, repo)).toEqual({ yaml: saved.trim(), source: 'project' });
+    expect(chooseWorkflowYaml('version: 9\n', repo)).toEqual({
+      yaml: 'version: 9',
+      source: 'project',
+    });
+  });
+
+  it('returns null when neither copy has content', () => {
+    expect(chooseWorkflowYaml('', '  ')).toBeNull();
+    expect(chooseWorkflowYaml(null, null)).toBeNull();
+  });
+});

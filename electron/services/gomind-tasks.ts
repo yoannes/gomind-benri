@@ -1,0 +1,978 @@
+import { isDeepStrictEqual } from 'node:util';
+import type {
+  GomindCollectionInfo,
+  GomindTaskComment,
+  GomindTaskInfo,
+  ProjectConfig,
+  ProjectTasksSnapshot,
+  TaskCommentAddRequest,
+  TaskStatusUpdateRequest,
+  WorkflowConfig,
+} from '../../src/shared/types';
+import {
+  chooseWorkflowYaml,
+  extractLocalizedText,
+  formatLocalizedText,
+  getTaskLifecycleBucket,
+  parseWorkflowYaml,
+} from '../../src/shared/workflow';
+import type { GomindAuthService } from './gomind-auth';
+import {
+  buildTasksFromFactRows,
+  commentSequence,
+  normalizeRecalledFacts,
+  type RecalledFactRow,
+} from './task-facts';
+import { readRepoWorkflow } from './workflow-file';
+
+export { buildTasksFromFactRows } from './task-facts';
+
+function todayYyyyMmDd(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export interface DiscoveryBundle {
+  collection: string;
+  schema: unknown;
+  indexSubject: string | null;
+  indexFacts: Array<{ predicate: string; object: string }>;
+  sampleEntities: Array<{ subject: string; facts: Array<{ predicate: string; object: string }> }>;
+}
+
+async function recentFacts(
+  recall: (args: Record<string, unknown>) => Promise<RecalledFactRow[]>,
+  indexSubject: string | null
+) {
+  // Discover entity types from the selected collection. Their roles are for the
+  // drafter to infer from the schema, index and relationships, including on a first draft.
+  const bySubject = new Map<string, RecalledFactRow[]>();
+  try {
+    const recent = await recall({ limit: 60, sort_by: 'created_at', sort_order: 'desc' });
+    for (const row of recent) {
+      if (row.subject === indexSubject) continue;
+      const facts = bySubject.get(row.subject) ?? [];
+      facts.push(row);
+      bySubject.set(row.subject, facts);
+    }
+  } catch {
+    // Some collections allow only scoped lookups. Use exact index links below.
+  }
+  return bySubject;
+}
+
+const AUTO_SYNC_INTERVAL_MS = 60_000;
+
+interface RepoWorkflowCacheEntry {
+  yaml: string | null;
+  error: string | null;
+}
+
+export class GomindTasksService {
+  private readonly snapshots = new Map<string, ProjectTasksSnapshot>();
+  private readonly inflight = new Map<string, Promise<ProjectTasksSnapshot>>();
+  // Append-only comment cache keyed by `${projectId}:${collection}:${commentSubject}`
+  private readonly commentCache = new Map<string, GomindTaskComment>();
+  private readonly timers = new Map<string, NodeJS.Timeout>();
+  /** Repository benri.yaml, filled before a project with no saved copy is treated as unconfigured. */
+  private readonly repoWorkflow = new Map<string, RepoWorkflowCacheEntry>();
+  private readonly repoWorkflowLoads = new Map<string, Promise<void>>();
+  private autoRefresh = true;
+
+  private readonly getProjects: () => ProjectConfig[];
+  private readonly gomindAuth: GomindAuthService;
+  private readonly onUpdate: (snapshot: ProjectTasksSnapshot) => void;
+
+  constructor(
+    getProjects: () => ProjectConfig[],
+    gomindAuth: GomindAuthService,
+    onUpdate: (snapshot: ProjectTasksSnapshot) => void
+  ) {
+    this.getProjects = getProjects;
+    this.gomindAuth = gomindAuth;
+    this.onUpdate = onUpdate;
+  }
+
+  private commentKey(projectId: string, collection: string, subject: string): string {
+    return `${projectId}:${collection}:${subject}`;
+  }
+
+  private getProjectCommentMap(
+    projectId: string,
+    collection: string
+  ): Map<string, GomindTaskComment> {
+    const prefix = `${projectId}:${collection}:`;
+    const map = new Map<string, GomindTaskComment>();
+    for (const [k, v] of this.commentCache.entries()) {
+      if (k.startsWith(prefix)) {
+        map.set(k.slice(prefix.length), v);
+      }
+    }
+    return map;
+  }
+
+  private resolveConfig(project: ProjectConfig): {
+    config: WorkflowConfig | null;
+    error: string | null;
+  } {
+    const saved = project.workflowYaml;
+    const repo = saved?.trim() ? undefined : this.repoWorkflow.get(project.id);
+    if (!saved?.trim() && repo && !repo.yaml?.trim() && repo.error) {
+      return { config: null, error: repo.error };
+    }
+    const chosen = chooseWorkflowYaml(saved, repo?.yaml);
+    if (!chosen) return { config: null, error: null };
+    const parsed = parseWorkflowYaml(chosen.yaml, project.gomind?.collection);
+    if (!parsed.ok) return { config: null, error: parsed.error };
+    return { config: parsed.config, error: null };
+  }
+
+  private async readRepoIntoCache(project: ProjectConfig): Promise<void> {
+    let entry: RepoWorkflowCacheEntry;
+    try {
+      const res = await readRepoWorkflow(project);
+      entry = {
+        yaml: res.yaml,
+        error: res.ok ? null : (res.error ?? 'Could not read benri.yaml.'),
+      };
+    } catch (err) {
+      entry = { yaml: null, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!this.getProjects().some((item) => item.id === project.id)) return;
+    this.repoWorkflow.set(project.id, entry);
+  }
+
+  /** Read the repository file once. Later callers share the same read. */
+  private refreshRepoWorkflow(project: ProjectConfig): Promise<void> {
+    const existing = this.repoWorkflowLoads.get(project.id);
+    if (existing) return existing;
+    const load = this.readRepoIntoCache(project).finally(() => {
+      if (this.repoWorkflowLoads.get(project.id) === load) {
+        this.repoWorkflowLoads.delete(project.id);
+      }
+    });
+    this.repoWorkflowLoads.set(project.id, load);
+    return load;
+  }
+
+  private kickRepoWorkflow(project: ProjectConfig): void {
+    if (project.workflowYaml?.trim()) return;
+    if (this.repoWorkflow.has(project.id) || this.repoWorkflowLoads.has(project.id)) return;
+    void this.refreshRepoWorkflow(project).finally(() => {
+      this.syncSchedules();
+    });
+  }
+
+  getSnapshot(project: ProjectConfig): ProjectTasksSnapshot {
+    const existing = this.snapshots.get(project.id);
+    if (existing) return existing;
+    this.kickRepoWorkflow(project);
+
+    const { config, error } = this.resolveConfig(project);
+    return {
+      projectId: project.id,
+      collection: config?.gomind.collection ?? project.gomind?.collection ?? null,
+      configured: Boolean(config),
+      config,
+      tasks: [],
+      fetchedAt: null,
+      syncing: false,
+      error,
+    };
+  }
+
+  /** Recheck just this task before creating a checkout, without paging through the collection. */
+  async getWorkspaceTask(project: ProjectConfig, taskId: string) {
+    const snap = this.snapshots.get(project.id);
+    const task = snap?.tasks.find((item) => item.id === taskId);
+    if (!snap?.config || !snap.fetchedAt || !task) {
+      throw new Error('Sync Gomind tasks before continuing.');
+    }
+    if (!project.workflowYaml?.trim()) await this.refreshRepoWorkflow(project);
+    const { config, error } = this.resolveConfig(project);
+    if (
+      !config ||
+      !isDeepStrictEqual(config, snap.config) ||
+      config.gomind.collection !== snap.collection
+    ) {
+      throw new Error(error || 'The workflow changed. Sync tasks and try again.');
+    }
+    const predicate = config.gomind.fields.status.predicate;
+    const { parsed } = await this.gomindAuth.callTool(
+      project.id,
+      'recall',
+      {
+        query: task.subject,
+        predicates: [predicate],
+        depth: 0,
+        limit: 20,
+        collection: snap.collection,
+      },
+      project.gomind?.mcpUrl
+    );
+    const status = normalizeRecalledFacts(parsed)
+      .find((fact) => fact.subject === task.subject && fact.predicate === predicate)
+      ?.object.trim();
+    if (!status || status !== task.status) {
+      throw new Error(
+        'The task status changed or could not be verified. Sync tasks and try again.'
+      );
+    }
+    return { task, config };
+  }
+
+  setAutoRefresh(enabled: boolean): void {
+    this.autoRefresh = enabled;
+    if (!enabled) {
+      for (const t of this.timers.values()) clearTimeout(t);
+      this.timers.clear();
+    } else {
+      this.syncSchedules();
+    }
+  }
+
+  syncSchedules(): void {
+    const projects = this.getProjects();
+    const activeIds = new Set(projects.map((p) => p.id));
+
+    for (const [id, timer] of this.timers.entries()) {
+      if (!activeIds.has(id)) {
+        clearTimeout(timer);
+        this.timers.delete(id);
+        this.snapshots.delete(id);
+      }
+    }
+    for (const id of this.repoWorkflow.keys()) {
+      if (!activeIds.has(id)) this.repoWorkflow.delete(id);
+    }
+
+    if (!this.autoRefresh) return;
+
+    for (const project of projects) this.scheduleProject(project);
+  }
+  private cancelTimer(id: string) {
+    const timer = this.timers.get(id);
+    if (timer) clearTimeout(timer);
+    this.timers.delete(id);
+  }
+  private scheduleProject(project: ProjectConfig) {
+    const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
+    const wantsRepo = !project.workflowYaml?.trim();
+    if (!auth.connected) return this.cancelTimer(project.id);
+    if (wantsRepo && !this.repoWorkflow.has(project.id)) {
+      this.kickRepoWorkflow(project);
+      return;
+    }
+    const { config } = this.resolveConfig(project);
+    if (config && !this.snapshots.has(project.id) && !this.inflight.has(project.id)) {
+      void this.syncProject(project);
+    } else if (
+      (config || wantsRepo) &&
+      !this.timers.has(project.id) &&
+      !this.inflight.has(project.id)
+    ) {
+      this.scheduleNext(project.id);
+    } else if (!config && !wantsRepo) {
+      this.cancelTimer(project.id);
+    }
+  }
+
+  private scheduleNext(projectId: string): void {
+    const existing = this.timers.get(projectId);
+    if (existing) clearTimeout(existing);
+    if (!this.autoRefresh) return;
+
+    const timer = setTimeout(() => {
+      this.timers.delete(projectId);
+      const project = this.getProjects().find((p) => p.id === projectId);
+      if (!project || !this.autoRefresh) return;
+      const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
+      if (!auth.connected) return;
+      if (project.workflowYaml?.trim() && !this.resolveConfig(project).config) return;
+      void this.syncProject(project);
+    }, AUTO_SYNC_INTERVAL_MS);
+    this.timers.set(projectId, timer);
+  }
+
+  stop(): void {
+    this.setAutoRefresh(false);
+  }
+
+  async listCollections(projectId: string): Promise<{
+    ok: boolean;
+    collections: GomindCollectionInfo[];
+    error: string | null;
+  }> {
+    try {
+      const { parsed } = await this.gomindAuth.callTool<Record<string, unknown>>(
+        projectId,
+        'list_collections',
+        { limit: 100 }
+      );
+      const raw =
+        parsed && typeof parsed === 'object' && Array.isArray(parsed.collections)
+          ? parsed.collections
+          : [];
+      const collections: GomindCollectionInfo[] = raw
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => ({
+          code: String(c.code ?? '').trim(),
+          name: String(c.name ?? c.code ?? '').trim(),
+          description: String(c.description ?? '').trim(),
+          mode: String(c.mode ?? 'flexible'),
+          current: Boolean(c.current),
+        }))
+        .filter((c) => Boolean(c.code));
+      return { ok: true, collections, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        collections: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async collectDiscoveryBundle(
+    projectId: string,
+    collection: string,
+    overrideMcpUrl?: string
+  ): Promise<DiscoveryBundle> {
+    const col = collection.trim();
+    const schemaRes = await this.gomindAuth.callTool<Record<string, unknown>>(
+      projectId,
+      'get_collection_schema',
+      { collection: col },
+      overrideMcpUrl
+    );
+    const schemaObj =
+      schemaRes.parsed && typeof schemaRes.parsed === 'object' ? schemaRes.parsed : {};
+    const indexSubject =
+      typeof schemaObj.index_subject === 'string' ? schemaObj.index_subject.trim() || null : null;
+    const recall = async (args: Record<string, unknown>) => {
+      const result = await this.gomindAuth.callTool(
+        projectId,
+        'recall',
+        { collection: col, depth: 0, ...args },
+        overrideMcpUrl
+      );
+      return normalizeRecalledFacts(result.parsed);
+    };
+    const indexRows = indexSubject
+      ? (await recall({ query: indexSubject, limit: 80 })).filter(
+          (row) => row.subject === indexSubject
+        )
+      : [];
+    const indexFacts = indexRows.map(({ predicate, object }) => ({
+      predicate,
+      object: object.slice(0, 2200),
+    }));
+
+    const bySubject = await recentFacts(recall, indexSubject);
+
+    // Take one sample of each type before filling the remaining slots. Follow
+    // only GoMind entity references, never URLs or free-form descriptions.
+    const samples = new Map<string, RecalledFactRow[]>();
+    const typeOf = (subject: string) => subject.split(':', 1)[0];
+    const seenTypes = new Set<string>();
+    const linkedSubjects = (rows: RecalledFactRow[]) => {
+      const candidates = new Map<string, string>();
+      for (const { object } of rows) {
+        const subject = object.trim();
+        if (
+          !/^[\w.-]+:[^\s/][^\s]*$/.test(subject) ||
+          subject === indexSubject ||
+          samples.has(subject)
+        )
+          continue;
+        const type = typeOf(subject);
+        if (!seenTypes.has(type) && !candidates.has(type)) candidates.set(type, subject);
+      }
+      return candidates;
+    };
+    const followLinks = async (rows: RecalledFactRow[], limit: number) => {
+      const candidates = linkedSubjects(rows);
+      for (const [type, subject] of [...candidates].slice(0, limit)) {
+        try {
+          const facts =
+            bySubject.get(subject) ??
+            (await recall({ query: subject, limit: 25 })).filter((row) => row.subject === subject);
+          if (!facts.length) continue;
+          seenTypes.add(type);
+          samples.set(subject, facts);
+        } catch {
+          // A broken link should not discard the rest of the collection evidence.
+        }
+      }
+    };
+    await followLinks(indexRows, 3);
+    for (const [subject, facts] of bySubject) {
+      if (samples.size >= 5) break;
+      if (seenTypes.has(typeOf(subject))) continue;
+      seenTypes.add(typeOf(subject));
+      samples.set(subject, facts);
+    }
+    for (const [subject, facts] of bySubject) {
+      if (samples.size >= 5) break;
+      samples.set(subject, facts);
+    }
+    await followLinks([...samples.values()].flat(), 2);
+
+    return {
+      collection: col,
+      schema: schemaObj.schema ?? null,
+      indexSubject,
+      indexFacts,
+      sampleEntities: Array.from(samples, ([subject, facts]) => ({
+        subject,
+        facts: facts.map(({ predicate, object }) => ({ predicate, object: object.slice(0, 400) })),
+      })),
+    };
+  }
+
+  private async fetchTasks(project: ProjectConfig, config: WorkflowConfig) {
+    const fields = config.gomind.fields;
+    const predicates = Array.from(
+      new Set(
+        [
+          fields.title.predicate,
+          fields.status.predicate,
+          fields.assignee?.predicate,
+          fields.priority?.predicate,
+          fields.labels?.predicate,
+          fields.prUrl?.predicate,
+          fields.updatedAt?.predicate,
+          fields.comments?.linkPredicate,
+        ].filter((name): name is string => Boolean(name))
+      )
+    );
+
+    const allRows: RecalledFactRow[] = [];
+    const pageSize = 100;
+    const maxPages = 12;
+    // Request the newest facts first since recall is capped at maxPages.
+    for (let page = 0; page < maxPages; page++) {
+      const { parsed } = await this.gomindAuth.callTool(
+        project.id,
+        'recall',
+        {
+          entity_type: config.gomind.entityType,
+          predicates,
+          depth: 0,
+          limit: pageSize,
+          offset: page * pageSize,
+          sort_by: 'created_at',
+          sort_order: 'desc',
+          collection: config.gomind.collection,
+        },
+        project.gomind?.mcpUrl
+      );
+      const rows = normalizeRecalledFacts(parsed);
+      allRows.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+
+    const commentMap = this.getProjectCommentMap(project.id, config.gomind.collection);
+    return buildTasksFromFactRows(allRows, config, commentMap);
+  }
+
+  private publishSnapshot(snap: ProjectTasksSnapshot) {
+    this.snapshots.set(snap.projectId, snap);
+    this.onUpdate(snap);
+    return snap;
+  }
+
+  private async syncConfigured(project: ProjectConfig, config: WorkflowConfig) {
+    const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
+
+    const prev = this.snapshots.get(project.id);
+
+    const snapshot: ProjectTasksSnapshot = {
+      projectId: project.id,
+      collection: config.gomind.collection,
+      configured: true,
+      config,
+      tasks: prev?.tasks ?? [],
+      fetchedAt: prev?.fetchedAt ?? null,
+      syncing: false,
+      error: null,
+    };
+    if (!auth.connected)
+      return this.publishSnapshot({
+        ...snapshot,
+        error: 'Gomind MCP is not connected for this project.',
+      });
+    if (prev) this.publishSnapshot({ ...prev, syncing: true, config });
+    try {
+      const tasks = await this.fetchTasks(project, config);
+
+      return this.publishSnapshot({ ...snapshot, tasks, fetchedAt: new Date().toISOString() });
+    } catch (err) {
+      return this.publishSnapshot({
+        ...snapshot,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async syncProject(project: ProjectConfig): Promise<ProjectTasksSnapshot> {
+    const existingInflight = this.inflight.get(project.id);
+    if (existingInflight) return existingInflight;
+
+    let runPromise!: Promise<ProjectTasksSnapshot>;
+    runPromise = (async () => {
+      if (!project.workflowYaml?.trim()) {
+        await this.refreshRepoWorkflow(project);
+      }
+      const { config, error: parseError } = this.resolveConfig(project);
+      if (!config) {
+        const snap: ProjectTasksSnapshot = {
+          projectId: project.id,
+          collection: project.gomind?.collection ?? null,
+          configured: false,
+          config: null,
+          tasks: [],
+          fetchedAt: null,
+          syncing: false,
+          error: parseError,
+        };
+        return this.publishSnapshot(snap);
+      }
+
+      return this.syncConfigured(project, config);
+    })().finally(() => {
+      if (this.inflight.get(project.id) === runPromise) {
+        this.inflight.delete(project.id);
+      }
+      if (this.autoRefresh) {
+        this.scheduleNext(project.id);
+      }
+    });
+
+    this.inflight.set(project.id, runPromise);
+    return runPromise;
+  }
+
+  /** A task ID is a capture from the original subject. It need not be reversible. */
+  private syncedTask(project: ProjectConfig, config: WorkflowConfig, id: string) {
+    const snap = this.snapshots.get(project.id);
+    const task = snap?.tasks.find((item) => item.id === id);
+    if (
+      !task ||
+      snap?.collection !== config.gomind.collection ||
+      !isDeepStrictEqual(snap.config, config)
+    ) {
+      throw new Error('Sync the project before editing this task.');
+    }
+    return task;
+  }
+
+  async getTaskComments(
+    project: ProjectConfig,
+    taskId: string
+  ): Promise<{ ok: boolean; comments: GomindTaskComment[]; error: string | null }> {
+    const { config, error } = this.resolveConfig(project);
+    if (!config) {
+      return { ok: false, comments: [], error: error ?? 'Workflow YAML is not configured.' };
+    }
+
+    try {
+      const collection = config.gomind.collection;
+      const snap = this.snapshots.get(project.id);
+      const cCfg = config.gomind.fields.comments;
+      if (!cCfg) return { ok: true, comments: [], error: null };
+      const task = this.syncedTask(project, config, taskId);
+      const taskSubject = task.subject;
+      const sequence = commentSequence(cCfg.subjectPattern, task.id);
+
+      // Always refresh the list of comment links so newly posted comments from agents appear
+      const linksRes = await this.gomindAuth.callTool(
+        project.id,
+        'recall',
+        {
+          query: taskSubject,
+          predicate: cCfg.linkPredicate,
+          sort_by: 'created_at',
+          sort_order: 'desc',
+          depth: 0,
+          limit: 100,
+          collection,
+        },
+        project.gomind?.mcpUrl
+      );
+      const commentSubjects = Array.from(
+        new Set(
+          normalizeRecalledFacts(linksRes.parsed)
+            .filter((f) => f.subject === taskSubject && f.predicate === cCfg.linkPredicate)
+            .map((f) => f.object.trim())
+            .filter(Boolean)
+        )
+      ).reverse();
+      if (sequence) commentSubjects.sort(sequence.compare);
+
+      const missing = commentSubjects.filter(
+        (subj) => !this.commentCache.has(this.commentKey(project.id, collection, subj))
+      );
+
+      // Fetch uncached comments in parallel (append-only, cached thereafter)
+      await Promise.all(
+        missing.map(async (subj) => {
+          const res = await this.gomindAuth.callTool(
+            project.id,
+            'recall',
+            { query: subj, depth: 0, limit: 20, collection },
+            project.gomind?.mcpUrl
+          );
+          const facts = normalizeRecalledFacts(res.parsed).filter((f) => f.subject === subj);
+          let body = '';
+          let author: string | null = null;
+          let createdAt: string | null = null;
+          for (const f of facts) {
+            if (f.predicate === cCfg.bodyPredicate) {
+              body = extractLocalizedText(f.object, cCfg.bodyLocale);
+            } else if (f.predicate === cCfg.authorPredicate) {
+              author = f.object.trim() || null;
+            } else if (f.predicate === cCfg.createdAtPredicate) {
+              createdAt = f.object.trim() || null;
+            }
+          }
+          this.commentCache.set(this.commentKey(project.id, collection, subj), {
+            subject: subj,
+            index: sequence?.index(subj) ?? 0,
+            body,
+            author,
+            createdAt,
+          });
+        })
+      );
+
+      const comments = commentSubjects
+        .map((subj) => this.commentCache.get(this.commentKey(project.id, collection, subj)))
+        .filter((c): c is GomindTaskComment => Boolean(c));
+
+      if (snap && task) {
+        const latestComment = comments[comments.length - 1] ?? null;
+        const updatedSnap: ProjectTasksSnapshot = {
+          ...snap,
+          tasks: snap.tasks.map((t) =>
+            t.id === task.id ? { ...t, commentSubjects, latestComment } : t
+          ),
+        };
+        this.snapshots.set(project.id, updatedSnap);
+        this.onUpdate(updatedSnap);
+      }
+
+      return { ok: true, comments, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        comments: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async writeUpdatedDate(
+    project: ProjectConfig,
+    config: WorkflowConfig,
+    subject: string,
+    previous?: RecalledFactRow
+  ) {
+    const predicate = config.gomind.fields.updatedAt?.predicate;
+    if (!predicate) return;
+    const today = todayYyyyMmDd();
+    if (previous?.object.trim() === today) return;
+    const fact = { collection: config.gomind.collection, subject, predicate };
+    await this.gomindAuth.callTool(
+      project.id,
+      previous?.ref ? 'update' : 'remember',
+      previous?.ref
+        ? { ...fact, ref: previous.ref, if_object: previous.object, new_object: today }
+        : { ...fact, object: today },
+      project.gomind?.mcpUrl
+    );
+  }
+
+  private async resolveAuthor(project: ProjectConfig, config: WorkflowConfig, author?: string) {
+    const ownerUser = await this.gomindAuth.ensureUserInfo(project.id);
+    const ownerAuthor = ownerUser?.name?.trim() || ownerUser?.email?.trim() || '';
+    return author?.trim() || ownerAuthor || config.gomind.writes.defaultAuthor || 'Benri';
+  }
+
+  private async writeStatus(
+    project: ProjectConfig,
+    config: WorkflowConfig,
+    taskSubject: string,
+    newStatus: string,
+    author: string,
+    expected?: GomindTaskInfo
+  ) {
+    const collection = config.gomind.collection;
+    const statusPred = config.gomind.fields.status.predicate;
+    const updatedAtPred = config.gomind.fields.updatedAt?.predicate;
+    // Read the current facts for fresh refs and optimistic if_object locks.
+    const freshRes = await this.gomindAuth.callTool(
+      project.id,
+      'recall',
+      {
+        query: taskSubject,
+        predicates: updatedAtPred ? [statusPred, updatedAtPred] : [statusPred],
+        depth: 0,
+        limit: 20,
+        collection,
+      },
+      project.gomind?.mcpUrl
+    );
+    const freshFacts = normalizeRecalledFacts(freshRes.parsed).filter(
+      (f) => f.subject === taskSubject
+    );
+    const statusFact = freshFacts.find((f) => f.predicate === statusPred);
+    const updatedFact = freshFacts.find((f) => f.predicate === updatedAtPred);
+    const oldStatus = statusFact?.object.trim() ?? 'none';
+
+    if (oldStatus !== newStatus) {
+      if (expected && (!statusFact?.ref || oldStatus !== expected.status)) {
+        throw new Error('The task status changed during workspace creation.');
+      }
+      if (statusFact?.ref) {
+        await this.gomindAuth.callTool(
+          project.id,
+          'update',
+          {
+            subject: taskSubject,
+            predicate: statusPred,
+            ref: statusFact.ref,
+            if_object: statusFact.object,
+            new_object: newStatus,
+            collection,
+          },
+          project.gomind?.mcpUrl
+        );
+      } else {
+        await this.gomindAuth.callTool(
+          project.id,
+          'remember',
+          {
+            subject: taskSubject,
+            predicate: statusPred,
+            object: newStatus,
+            collection,
+          },
+          project.gomind?.mcpUrl
+        );
+      }
+
+      const changePred = config.gomind.writes.changeStatusPredicate;
+      if (changePred) {
+        await this.gomindAuth.callTool(
+          project.id,
+          'remember',
+          {
+            subject: taskSubject,
+            predicate: changePred,
+            object: JSON.stringify({
+              from: oldStatus || 'none',
+              to: newStatus,
+              at: new Date().toISOString(),
+              by: author,
+            }),
+            collection,
+          },
+          project.gomind?.mcpUrl
+        );
+      }
+
+      await this.writeUpdatedDate(project, config, taskSubject, updatedFact);
+    }
+  }
+
+  async updateTaskStatus(
+    project: ProjectConfig,
+    req: TaskStatusUpdateRequest,
+    expected?: { task: GomindTaskInfo; config: WorkflowConfig }
+  ): Promise<{ ok: boolean; task: GomindTaskInfo | null; error: string | null }> {
+    const { config, error } = this.resolveConfig(project);
+    if (!config) {
+      return { ok: false, task: null, error: error ?? 'Workflow YAML is not configured.' };
+    }
+    const newStatus = req.newStatus.trim();
+    if (!newStatus) {
+      return { ok: false, task: null, error: 'New status cannot be empty.' };
+    }
+
+    try {
+      const taskSubject = this.syncedTask(project, config, req.taskId).subject;
+      if (
+        expected &&
+        (taskSubject !== expected.task.subject || !isDeepStrictEqual(config, expected.config))
+      ) {
+        throw new Error('The task or workflow changed during workspace creation.');
+      }
+      if (req.comment?.trim() && !config.gomind.fields.comments?.subjectPattern) {
+        throw new Error('This workflow does not support posting comments.');
+      }
+      const updatedAtPred = config.gomind.fields.updatedAt?.predicate;
+      const author = await this.resolveAuthor(project, config, req.author);
+      await this.writeStatus(project, config, taskSubject, newStatus, author, expected?.task);
+
+      let addedComment: GomindTaskComment | null = null;
+      if (req.comment?.trim()) {
+        const cRes = await this.addTaskComment(project, {
+          projectId: project.id,
+          taskId: req.taskId,
+          text: req.comment.trim(),
+          author,
+        });
+        if (cRes.ok) addedComment = cRes.comment;
+      }
+
+      const today = todayYyyyMmDd();
+      let updatedTask: GomindTaskInfo | null = null;
+      const latestSnap = this.snapshots.get(project.id);
+      if (latestSnap) {
+        const nextTasks = latestSnap.tasks.map((t) => {
+          if (t.subject !== taskSubject) return t;
+          updatedTask = {
+            ...t,
+            status: newStatus,
+            lifecycle: getTaskLifecycleBucket(newStatus, config),
+            updatedAt: updatedAtPred ? today : t.updatedAt,
+            latestComment: addedComment ?? t.latestComment,
+          };
+          return updatedTask;
+        });
+        const nextSnap: ProjectTasksSnapshot = { ...latestSnap, tasks: nextTasks };
+        this.snapshots.set(project.id, nextSnap);
+        this.onUpdate(nextSnap);
+      }
+
+      return { ok: true, task: updatedTask, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        task: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async addTaskComment(
+    project: ProjectConfig,
+    req: TaskCommentAddRequest
+  ): Promise<{ ok: boolean; comment: GomindTaskComment | null; error: string | null }> {
+    const { config, error } = this.resolveConfig(project);
+    if (!config) {
+      return { ok: false, comment: null, error: error ?? 'Workflow YAML is not configured.' };
+    }
+    const text = req.text.trim();
+    if (!text) {
+      return { ok: false, comment: null, error: 'Comment text cannot be empty.' };
+    }
+
+    try {
+      const collection = config.gomind.collection;
+      const snap = this.snapshots.get(project.id);
+      const cCfg = config.gomind.fields.comments;
+      const sequence = commentSequence(cCfg?.subjectPattern ?? null, req.taskId);
+      if (!cCfg || !sequence) throw new Error('This workflow does not support posting comments.');
+      const taskSubject = this.syncedTask(project, config, req.taskId).subject;
+      const updatedAtPred = config.gomind.fields.updatedAt?.predicate;
+      const author = await this.resolveAuthor(project, config, req.author);
+      const today = todayYyyyMmDd();
+
+      // Determine next comment index k
+      const linksRes = await this.gomindAuth.callTool(
+        project.id,
+        'recall',
+        {
+          query: taskSubject,
+          predicates: updatedAtPred ? [cCfg.linkPredicate, updatedAtPred] : [cCfg.linkPredicate],
+          sort_by: 'created_at',
+          sort_order: 'desc',
+          depth: 0,
+          limit: 100,
+          collection,
+        },
+        project.gomind?.mcpUrl
+      );
+      const facts = normalizeRecalledFacts(linksRes.parsed).filter(
+        (f) => f.subject === taskSubject
+      );
+      const indexes = facts
+        .filter((fact) => fact.predicate === cCfg.linkPredicate)
+        .map((fact) => sequence.index(fact.object.trim()));
+      const nextIdx = Math.max(0, ...indexes) + 1;
+      const commentSubject = sequence.subject(nextIdx);
+      const formattedBody = formatLocalizedText(text, cCfg.bilingualLocales);
+
+      const commentFacts = [
+        { predicate: cCfg.bodyPredicate, object: formattedBody },
+        { predicate: cCfg.authorPredicate, object: author },
+        { predicate: cCfg.createdAtPredicate, object: today },
+        { predicate: cCfg.backlinkPredicate, object: taskSubject },
+      ];
+      await Promise.all(
+        commentFacts
+          .filter((fact) => fact.predicate)
+          .map((fact) =>
+            this.gomindAuth.callTool(
+              project.id,
+              'remember',
+              { subject: commentSubject, ...fact, collection },
+              project.gomind?.mcpUrl
+            )
+          )
+      );
+      await this.gomindAuth.callTool(
+        project.id,
+        'remember',
+        { subject: taskSubject, predicate: cCfg.linkPredicate, object: commentSubject, collection },
+        project.gomind?.mcpUrl
+      );
+      await this.writeUpdatedDate(
+        project,
+        config,
+        taskSubject,
+        facts.find((f) => f.predicate === updatedAtPred)
+      );
+
+      const comment: GomindTaskComment = {
+        subject: commentSubject,
+        index: nextIdx,
+        body: text,
+        author: cCfg.authorPredicate ? author : null,
+        createdAt: cCfg.createdAtPredicate ? today : null,
+      };
+      this.commentCache.set(this.commentKey(project.id, collection, commentSubject), comment);
+
+      if (snap) {
+        const nextSnap: ProjectTasksSnapshot = {
+          ...snap,
+          tasks: snap.tasks.map((t) =>
+            t.subject === taskSubject
+              ? {
+                  ...t,
+                  updatedAt: updatedAtPred ? today : t.updatedAt,
+                  commentSubjects: [...t.commentSubjects, commentSubject],
+                  latestComment: comment,
+                }
+              : t
+          ),
+        };
+        this.snapshots.set(project.id, nextSnap);
+        this.onUpdate(nextSnap);
+      }
+
+      return { ok: true, comment, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        comment: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+}

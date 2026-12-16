@@ -1,0 +1,23 @@
+node_modules/
+dist/
+dist-electron/
+release/
+relay/target/
+electron/relay/bin/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# Local project data, authentication and signing material
+gomind-auth.json
+gomind-auth.json.tmp
+projects.json
+projects.json.tmp
+projects.json.*.tmp
+*.p8
+*.p12
+*.pem
+*.key
+*.provisionprofile

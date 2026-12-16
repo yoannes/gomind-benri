@@ -1,0 +1,1729 @@
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AccountLoginEvent,
+  AccountLoginStartRequest,
+  AgentMessageResult,
+  ContainerInfo,
+  ContainerRuntimeStatus,
+  HostMetrics,
+  InspectorStreamEvent,
+  InspectorSubscribeRequest,
+  OrcaAgentInfo,
+  OrcaTerminalInfo,
+  ProjectConfig,
+  ProviderKind,
+  RelayAccountInfo,
+  RelayAccountsListResult,
+  RelayStatus,
+  TerminalInput,
+  TerminalInputRequest,
+  TerminalInputResult,
+  TerminalStatus,
+} from '../../src/shared/types';
+import { PROVIDER_KINDS } from '../../src/shared/types';
+import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
+import { resolveProjectDiskPath } from './docker';
+import {
+  fetchAgentTranscript,
+  fetchTerminalScreen,
+  parseTerminalReceipt,
+  parseTerminalScreenJson,
+} from './orca';
+import { relayAgent, relayLoginEvent, relayStreamEvent, relayTerminal } from './relay-events';
+import {
+  buildPersistentSshInvocation,
+  execLocal,
+  execRemote,
+  execRemoteWithStdin,
+  getAugmentedEnv,
+  shellQuote,
+} from './ssh';
+
+const REMOTE_RELAY_DIR = '$HOME/.local/share/benri';
+const REMOTE_RELAY_BIN = '$HOME/.local/share/benri/benri-relay';
+const REMOTE_RELAY_SHA = '$HOME/.local/share/benri/benri-relay.sha256';
+
+export const RELAY_VERSION = '2.8.1';
+
+export function isBenriAgentId(id: string | null | undefined): boolean {
+  return typeof id === 'string' && id.startsWith('benri-agent-');
+}
+
+export function isBenriTerminalHandle(handle: string | null | undefined): boolean {
+  return typeof handle === 'string' && handle.startsWith('benri-term-');
+}
+
+interface RelayAccountUsage
+  extends Pick<AccountUsage, 'accountId' | 'plan' | 'updatedAt' | 'error'> {
+  windows: Array<Omit<UsageWindow, 'resetsAt'> & { resetsAt: number | string | null }>;
+}
+
+export function getRelayServerKey(
+  project: Pick<
+    ProjectConfig,
+    | 'connectionType'
+    | 'serverAddress'
+    | 'sshUser'
+    | 'sshPort'
+    | 'sshIdentityFile'
+    | 'useTailscaleSsh'
+  >
+): string {
+  return JSON.stringify([
+    project.connectionType,
+    project.serverAddress.trim().toLowerCase(),
+    (project.sshUser ?? '').trim(),
+    project.sshPort ?? 22,
+    (project.sshIdentityFile ?? '').trim(),
+    Boolean(project.useTailscaleSsh),
+  ]);
+}
+
+export function getRelayAccountsCacheKey(
+  project: Pick<
+    ProjectConfig,
+    | 'connectionType'
+    | 'serverAddress'
+    | 'sshUser'
+    | 'sshPort'
+    | 'sshIdentityFile'
+    | 'useTailscaleSsh'
+  >,
+  ownerUserId: string
+): string {
+  return `${getRelayServerKey(project)}\0${ownerUserId.trim()}`;
+}
+
+export interface RelayBinaryInfo {
+  artifactName: string;
+  binaryPath: string;
+  buffer: Buffer;
+  sha256: string;
+  version: string;
+}
+
+const cachedBinaries = new Map<string, RelayBinaryInfo>();
+
+export function mapRemotePlatformToArtifact(unameS: string, unameM: string): string | null {
+  const os = unameS.trim().toLowerCase();
+  const arch = unameM.trim().toLowerCase();
+
+  if (os === 'linux') {
+    if (arch === 'x86_64' || arch === 'amd64') return 'benri-relay-linux-x86_64';
+    if (arch === 'aarch64' || arch === 'arm64') return 'benri-relay-linux-aarch64';
+  }
+  if (os === 'darwin') {
+    if (arch === 'arm64' || arch === 'aarch64') return 'benri-relay-darwin-arm64';
+    if (arch === 'x86_64' || arch === 'amd64') return 'benri-relay-darwin-x86_64';
+  }
+  return null;
+}
+
+export function loadRelayBinary(artifactName: string): RelayBinaryInfo {
+  const cached = cachedBinaries.get(artifactName);
+  if (cached) return cached;
+
+  const candidates = [
+    path.join(__dirname, '..', 'relay', 'bin', artifactName),
+    ...(process.resourcesPath
+      ? [path.join(process.resourcesPath, 'relay', 'bin', artifactName)]
+      : []),
+    path.join(__dirname, '..', '..', '..', 'electron', 'relay', 'bin', artifactName),
+    path.join(process.cwd(), 'electron', 'relay', 'bin', artifactName),
+  ];
+
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (!found) {
+    throw new Error(
+      `Bundled Rust relay binary "${artifactName}" not found. Run \`bun run build:relay\` first.`
+    );
+  }
+
+  const buffer = fs.readFileSync(found);
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+
+  const info: RelayBinaryInfo = {
+    artifactName,
+    binaryPath: found,
+    buffer,
+    sha256,
+    version: RELAY_VERSION,
+  };
+  cachedBinaries.set(artifactName, info);
+  return info;
+}
+
+export interface HostContainersPayload {
+  reason: string;
+  host: HostMetrics | null;
+  containerRuntime: ContainerRuntimeStatus;
+  containers: ContainerInfo[];
+}
+
+export interface ProjectRelayCallbacks {
+  onStatus: (projectId: string, status: RelayStatus) => void;
+  onHostContainers: (projectId: string, payload: HostContainersPayload) => void;
+  onStreamEvent: (event: InspectorStreamEvent) => void;
+  onAccountLoginEvent?: (event: AccountLoginEvent) => void;
+  resolveOwnerUserId?: (projectId: string) => Promise<string | null>;
+  getOwnerUserIdSync?: (projectId: string) => string | null;
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+function parseRemoteInfo(stdout: string) {
+  let unameS = '';
+  let unameM = '';
+  let remoteSha: string | null = null;
+  for (const rawLine of stdout.split('\n')) {
+    const line = rawLine.trim();
+    if (line.startsWith('UNAME_S=')) unameS = line.slice(8).trim();
+    else if (line.startsWith('UNAME_M=')) unameM = line.slice(8).trim();
+    else if (line.startsWith('SHA=')) remoteSha = line.slice(4).trim();
+  }
+  return { unameS, unameM, remoteSha };
+}
+
+class ProjectRelayConnection {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private stopped = false;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectAttempt = 0;
+  private stdoutBuffer = '';
+  private status: RelayStatus;
+  private diskPath: string | null | undefined;
+  private readonly activeRemoteSubs = new Map<string, Record<string, unknown>>();
+  private readonly pendingRpcs = new Map<string, PendingRpc>();
+
+  private project: ProjectConfig;
+  private readonly callbacks: ProjectRelayCallbacks;
+
+  constructor(project: ProjectConfig, callbacks: ProjectRelayCallbacks) {
+    this.project = project;
+    this.callbacks = callbacks;
+    this.status = {
+      state: 'connecting',
+      version: RELAY_VERSION,
+      sha256Short: null,
+      installAction: null,
+      error: null,
+      connectedAt: null,
+    };
+  }
+
+  getStatus(): RelayStatus {
+    return { ...this.status };
+  }
+
+  getProject(): ProjectConfig {
+    return this.project;
+  }
+
+  updateProject(next: ProjectConfig): boolean {
+    const connChanged =
+      next.connectionType !== this.project.connectionType ||
+      next.serverAddress !== this.project.serverAddress ||
+      next.sshUser !== this.project.sshUser ||
+      next.sshPort !== this.project.sshPort ||
+      next.sshIdentityFile !== this.project.sshIdentityFile ||
+      next.useTailscaleSsh !== this.project.useTailscaleSsh;
+
+    this.project = next;
+
+    if (connChanged) {
+      this.restart();
+      return true;
+    }
+
+    void this.configure();
+    return false;
+  }
+
+  private async configure(refreshPathOnly = false): Promise<void> {
+    if (this.status.state !== 'connected') return;
+    const { project, proc } = this;
+    if (!refreshPathOnly) this.diskPath = undefined;
+    const diskPath = await resolveProjectDiskPath(project);
+    if (project !== this.project || proc !== this.proc) return;
+    if (refreshPathOnly && diskPath === this.diskPath) return;
+    this.diskPath = diskPath;
+    this.sendCommand({
+      type: 'configure',
+      pollIntervalSec: Math.max(5, project.pollIntervalSec || 5),
+      diskPath,
+    });
+  }
+
+  private setStatus(partial: Partial<RelayStatus>): void {
+    const connected = this.status.state === 'connected';
+    this.status = { ...this.status, ...partial };
+    if (connected && this.status.state !== 'connected') {
+      for (const [subId, sub] of this.activeRemoteSubs) {
+        if (sub.type === 'subscribe_terminal') {
+          this.callbacks.onStreamEvent({
+            subId,
+            kind: 'terminal',
+            error: 'Terminal disconnected. Reconnecting…',
+          });
+        }
+      }
+    }
+    this.callbacks.onStatus(this.project.id, this.getStatus());
+  }
+
+  start(): void {
+    this.stopped = false;
+    void this.connect();
+  }
+
+  restart(): void {
+    this.teardownProc();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempt = 0;
+    if (!this.stopped) {
+      void this.connect();
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.activeRemoteSubs.clear();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.teardownProc();
+    this.setStatus({ state: 'disconnected', error: null });
+  }
+
+  private teardownProc(): void {
+    const p = this.proc;
+    this.proc = null;
+    for (const [id, pending] of this.pendingRpcs.entries()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error('Relay connection closed'));
+      this.pendingRpcs.delete(id);
+    }
+    if (!p) return;
+    try {
+      p.stdin.write('{"type":"shutdown"}\n');
+      p.stdin.end();
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      if (p.exitCode === null) {
+        try {
+          p.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+    }, 300);
+  }
+
+  sendCommand(cmd: Record<string, unknown>): boolean {
+    if (!this.proc || this.proc.killed || !this.proc.stdin.writable) return false;
+    try {
+      this.proc.stdin.write(`${JSON.stringify(cmd)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  subscribeRemote(subId: string, cmd: Record<string, unknown>): void {
+    this.activeRemoteSubs.set(subId, cmd);
+    this.sendCommand(cmd);
+  }
+
+  unsubscribeRemote(subId: string): void {
+    if (this.activeRemoteSubs.delete(subId)) {
+      this.sendCommand({ type: 'unsubscribe', subId });
+    }
+  }
+
+  callRpc<T = unknown>(cmd: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
+    if (this.status.state !== 'connected') {
+      return Promise.reject(
+        new Error(`Server relay is ${this.status.state} (wait for Relay to connect first).`)
+      );
+    }
+    const reqId = crypto.randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(reqId);
+        reject(new Error(`Relay RPC timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      this.pendingRpcs.set(reqId, {
+        resolve: (v) => resolve(v as T),
+        reject,
+        timer,
+      });
+
+      const sent = this.sendCommand({ ...cmd, reqId });
+      if (!sent) {
+        clearTimeout(timer);
+        this.pendingRpcs.delete(reqId);
+        reject(new Error('Failed to send command to server relay'));
+      }
+    });
+  }
+
+  private async ensureInstalled(): Promise<{
+    ok: boolean;
+    action: 'installed' | 'updated' | 'up-to-date' | null;
+    binary: RelayBinaryInfo | null;
+    error: string | null;
+  }> {
+    const checkScript = `
+printf 'UNAME_S=%s\\n' "$(uname -s 2>/dev/null || echo unknown)"
+printf 'UNAME_M=%s\\n' "$(uname -m 2>/dev/null || echo unknown)"
+if [ -x "${REMOTE_RELAY_BIN}" ] && [ -f "${REMOTE_RELAY_SHA}" ]; then
+  printf 'SHA=%s\\n' "$(cat "${REMOTE_RELAY_SHA}" 2>/dev/null | tr -d '[:space:]')"
+else
+  printf 'MISSING\\n'
+fi
+`.trim();
+
+    const checkRes = await execRemote(this.project, checkScript, 12000);
+    if (!checkRes.ok) {
+      return {
+        ok: false,
+        action: null,
+        binary: null,
+        error: checkRes.error ?? 'SSH connection failed',
+      };
+    }
+
+    const { unameS, unameM, remoteSha } = parseRemoteInfo(checkRes.stdout);
+
+    const artifactName = mapRemotePlatformToArtifact(unameS, unameM);
+    if (!artifactName) {
+      return {
+        ok: false,
+        action: null,
+        binary: null,
+        error: `Unsupported remote platform for benri-relay: ${unameS} ${unameM}`,
+      };
+    }
+
+    let binary: RelayBinaryInfo;
+    try {
+      binary = loadRelayBinary(artifactName);
+    } catch (err) {
+      return {
+        ok: false,
+        action: null,
+        binary: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    this.setStatus({
+      version: binary.version,
+      sha256Short: binary.sha256.slice(0, 8),
+    });
+
+    if (remoteSha === binary.sha256) {
+      return { ok: true, action: 'up-to-date', binary, error: null };
+    }
+
+    const action: 'installed' | 'updated' = remoteSha ? 'updated' : 'installed';
+    this.setStatus({
+      state: action === 'installed' ? 'installing' : 'updating',
+      installAction: action,
+      error: null,
+    });
+
+    // Multiple projects on one host can update their relay at the same time.
+    const uploadPath = `${REMOTE_RELAY_BIN}.tmp.${crypto.randomUUID()}`;
+    const installScript = `
+mkdir -p "${REMOTE_RELAY_DIR}" && \
+cat > "${uploadPath}" && \
+chmod 700 "${uploadPath}" && \
+mv -f "${uploadPath}" "${REMOTE_RELAY_BIN}" && \
+printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
+`.trim();
+
+    const uploadRes = await execRemoteWithStdin(this.project, installScript, binary.buffer, 30000);
+    if (!uploadRes.ok) {
+      return {
+        ok: false,
+        action: null,
+        binary: null,
+        error: `Failed to ${action === 'installed' ? 'install' : 'update'} ${artifactName}: ${uploadRes.error ?? 'unknown error'}`,
+      };
+    }
+
+    return { ok: true, action, binary, error: null };
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped) return;
+    this.setStatus({
+      state: 'connecting',
+      version: RELAY_VERSION,
+      error: null,
+    });
+
+    const installed = await this.ensureInstalled();
+    if (this.stopped) return;
+
+    if (!installed.ok) {
+      this.setStatus({
+        state: 'error',
+        error: installed.error ?? 'Failed to initialize server relay',
+      });
+      this.scheduleReconnect();
+      return;
+    }
+
+    const { bin, args } = await buildPersistentSshInvocation(
+      this.project,
+      `exec "${REMOTE_RELAY_BIN}"`
+    );
+    if (this.stopped) return;
+
+    const proc = spawn(bin, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: getAugmentedEnv(),
+    });
+    this.proc = proc;
+    this.stdoutBuffer = '';
+
+    let stderrTail = '';
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      if (this.proc !== proc) return;
+      this.stdoutBuffer += chunk.toString('utf8');
+      let nl = this.stdoutBuffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = this.stdoutBuffer.slice(0, nl).trim();
+        this.stdoutBuffer = this.stdoutBuffer.slice(nl + 1);
+        if (line) {
+          this.handleRelayLine(line, installed.action);
+        }
+        nl = this.stdoutBuffer.indexOf('\n');
+      }
+    });
+
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-1000);
+    });
+
+    proc.on('error', (err) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      if (!this.stopped) {
+        this.setStatus({ state: 'error', error: err.message });
+        this.scheduleReconnect();
+      }
+    });
+
+    proc.on('close', (code) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      if (!this.stopped) {
+        const reason = stderrTail.trim() || `Relay SSH stream closed (exit ${code ?? 'unknown'})`;
+        this.setStatus({ state: 'reconnecting', error: reason });
+        this.scheduleReconnect();
+      }
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    const delayMs = Math.min(15000, 2000 * 2 ** this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.stopped) {
+        void this.connect();
+      }
+    }, delayMs);
+  }
+
+  private onContainers(msg: Record<string, unknown>) {
+    const host = (msg.host as HostMetrics | null) ?? null;
+    // Ignore a probe that started before a change of project folder.
+    if (host && host.diskPath !== this.diskPath) return;
+    if (msg.reason === 'poll' && !this.project.repositoryPath && !this.project.orcaRepoPath)
+      void this.configure(true);
+    this.callbacks.onHostContainers(this.project.id, {
+      reason: typeof msg.reason === 'string' ? msg.reason : 'poll',
+      host,
+      containerRuntime: (msg.containerRuntime as ContainerRuntimeStatus) ?? {
+        available: false,
+        runtime: null,
+        error: null,
+      },
+      containers: Array.isArray(msg.containers) ? (msg.containers as ContainerInfo[]) : [],
+    });
+  }
+
+  private onRpcResult(msg: Record<string, unknown>) {
+    const reqId = String(msg.reqId ?? '');
+    const pending = this.pendingRpcs.get(reqId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingRpcs.delete(reqId);
+      if (msg.ok) {
+        pending.resolve(msg.result);
+      } else {
+        pending.reject(new Error(String(msg.error ?? 'Relay RPC failed')));
+      }
+    }
+  }
+
+  private handleRelayLine(
+    line: string,
+    installAction: 'installed' | 'updated' | 'up-to-date' | null
+  ): void {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = msg.type;
+    if (type === 'hello') {
+      this.reconnectAttempt = 0;
+      this.setStatus({
+        state: 'connected',
+        version: typeof msg.version === 'string' ? msg.version : this.status.version,
+        installAction,
+        error: null,
+        connectedAt: new Date().toISOString(),
+      });
+      void this.configure();
+      // Re-attach any active remote inspector subscriptions after reconnect
+      for (const cmd of this.activeRemoteSubs.values()) {
+        this.sendCommand(cmd);
+      }
+      return;
+    }
+
+    if (type === 'host_containers') {
+      this.onContainers(msg);
+      return;
+    }
+    if (type === 'rpc_result') {
+      this.onRpcResult(msg);
+      return;
+    }
+    if (type === 'account_login_event') {
+      this.callbacks.onAccountLoginEvent?.(relayLoginEvent(msg, this.project.id));
+      return;
+    }
+    const event = relayStreamEvent(msg);
+    if (event) this.callbacks.onStreamEvent(event);
+  }
+}
+
+interface LocalSubEntry {
+  stop: () => void;
+  refresh?: () => void;
+}
+
+function isValidTerminalInput(input: TerminalInput, allowResize = false): boolean {
+  if (input?.kind === 'interrupt') return true;
+  if (input?.kind === 'resize') {
+    return (
+      allowResize &&
+      typeof input.cols === 'number' &&
+      typeof input.rows === 'number' &&
+      Number.isInteger(input.cols) &&
+      Number.isInteger(input.rows) &&
+      input.cols >= 20 &&
+      input.cols <= 400 &&
+      input.rows >= 5 &&
+      input.rows <= 200
+    );
+  }
+  if (typeof input?.text !== 'string' || input.text.includes('\0')) return false;
+  if (input.kind === 'line') return !/[\r\n]/.test(input.text);
+  return input.kind === 'keys' && input.text.length > 0;
+}
+
+export class RelayManager {
+  private readonly relays = new Map<string, ProjectRelayConnection>();
+  private readonly localSubs = new Map<string, LocalSubEntry>();
+  private readonly remoteSubOwner = new Map<string, string>();
+  private readonly terminalSubs = new Map<
+    string,
+    { project: ProjectConfig; handle: string; busy: boolean }
+  >();
+  private readonly accountsCache = new Map<string, RelayAccountsListResult>();
+  private readonly accountsInflight = new Map<string, Promise<RelayAccountsListResult>>();
+  private readonly accountsGen = new Map<string, number>();
+  private readonly usageInflight = new Map<string, Promise<UsageSnapshot>>();
+  private readonly relayCallbacks: ProjectRelayCallbacks;
+
+  private readonly callbacks: ProjectRelayCallbacks;
+
+  constructor(callbacks: ProjectRelayCallbacks) {
+    this.callbacks = callbacks;
+    this.relayCallbacks = {
+      onStatus: (projectId, status) => {
+        this.callbacks.onStatus(projectId, status);
+        if (status.state === 'connected') {
+          this.warmAccountsCache(projectId);
+        }
+      },
+      onHostContainers: (projectId, payload) => {
+        this.callbacks.onHostContainers(projectId, payload);
+      },
+      onStreamEvent: (event) => {
+        this.callbacks.onStreamEvent(event);
+      },
+      onAccountLoginEvent: (event) => {
+        if (event.event === 'completed' && event.account) {
+          this.upsertCachedAccount(event.projectId, event.account);
+        }
+        this.callbacks.onAccountLoginEvent?.(event);
+      },
+    };
+  }
+
+  private bumpAccountsGen(key: string): number {
+    const next = (this.accountsGen.get(key) ?? 0) + 1;
+    this.accountsGen.set(key, next);
+    this.accountsInflight.delete(key);
+    return next;
+  }
+
+  private warmAccountsCache(projectId: string): void {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') return;
+    void (async () => {
+      const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? null;
+      if (!ownerUserId) return;
+      const latestRelay = this.relays.get(projectId);
+      if (latestRelay?.getStatus().state !== 'connected') return;
+      const key = getRelayAccountsCacheKey(latestRelay.getProject(), ownerUserId);
+      if (this.accountsCache.has(key) || this.accountsInflight.has(key)) return;
+      void this.listAccounts(projectId, true);
+    })();
+  }
+
+  onProjectOwnerChanged(projectId: string): void {
+    this.warmAccountsCache(projectId);
+  }
+
+  private upsertCachedAccount(projectId: string, account: RelayAccountInfo): void {
+    const relay = this.relays.get(projectId);
+    if (!relay) return;
+    const ownerUserId =
+      account.ownerUserId?.trim() || this.callbacks.getOwnerUserIdSync?.(projectId)?.trim() || '';
+    if (!ownerUserId) return;
+    const key = getRelayAccountsCacheKey(relay.getProject(), ownerUserId);
+    this.bumpAccountsGen(key);
+    const existing = this.accountsCache.get(key);
+    if (!existing) return;
+    const nextAccounts = existing.accounts.some((a) => a.id === account.id)
+      ? existing.accounts.map((a) => (a.id === account.id ? account : a))
+      : [...existing.accounts, account];
+    this.accountsCache.set(key, { ...existing, accounts: nextAccounts });
+  }
+
+  syncProjects(projects: ProjectConfig[]): void {
+    const activeIds = new Set(projects.map((p) => p.id));
+    const activeServerKeys = new Set(projects.map((p) => getRelayServerKey(p)));
+
+    for (const [id, relay] of this.relays.entries()) {
+      if (!activeIds.has(id)) {
+        relay.stop();
+        this.relays.delete(id);
+      }
+    }
+
+    for (const key of this.accountsCache.keys()) {
+      const serverKey = key.split('\0', 1)[0];
+      if (!activeServerKeys.has(serverKey)) {
+        this.accountsCache.delete(key);
+        this.accountsInflight.delete(key);
+        this.accountsGen.delete(key);
+      }
+    }
+
+    for (const project of projects) {
+      const existing = this.relays.get(project.id);
+      if (existing) {
+        existing.updateProject(project);
+      } else {
+        const relay = new ProjectRelayConnection(project, this.relayCallbacks);
+        this.relays.set(project.id, relay);
+        relay.start();
+      }
+    }
+  }
+
+  async getProjectUsage(projectId: string, includeUnselected: boolean): Promise<UsageSnapshot> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { accounts: [], error: 'Waiting for the project relay to connect.' };
+    }
+    const project = relay.getProject();
+    const roster = await this.listAccounts(projectId);
+    const ownerUserId = roster.ownerUserId;
+    if (!roster.ok || !ownerUserId) {
+      return { accounts: [], error: roster.error ?? 'Could not list AI provider accounts.' };
+    }
+    if (relay !== this.relays.get(projectId) || relay.getProject() !== project) {
+      return { accounts: [], error: 'Project settings changed. Reload usage.' };
+    }
+
+    const accounts: AccountUsage[] = roster.accounts.map((account) => ({
+      accountId: account.id,
+      accountLabel: account.label,
+      provider: account.provider,
+      plan: account.plan,
+      selected: project[`${account.provider}AccountId`] === account.id,
+      windows: [],
+      updatedAt: null,
+      error: account.loggedIn ? null : 'Sign in again in AI providers.',
+    }));
+    accounts.sort(
+      (left, right) =>
+        PROVIDER_KINDS.indexOf(left.provider) - PROVIDER_KINDS.indexOf(right.provider) ||
+        Number(right.selected) - Number(left.selected)
+    );
+    const accountIds = accounts
+      .filter((account) => !account.error && (account.selected || includeUnselected))
+      .map((account) => account.accountId);
+    if (!accountIds.length) return { accounts, error: null };
+
+    const key = JSON.stringify([projectId, project.updatedAt, ownerUserId, accountIds]);
+    const inflight = this.usageInflight.get(key);
+    if (inflight) return inflight;
+
+    const request = relay
+      .callRpc<{ accounts: RelayAccountUsage[] }>(
+        {
+          type: 'account_usage',
+          ownerUserId,
+          accountIds,
+        },
+        24_000
+      )
+      .then((result): UsageSnapshot => {
+        const usageById = new Map(result.accounts.map((usage) => [usage.accountId, usage]));
+        return {
+          accounts: accounts.map((account) => {
+            const usage = usageById.get(account.accountId);
+            if (!usage) return account;
+            return {
+              ...account,
+              plan: usage.plan ?? account.plan,
+              error: usage.error,
+              updatedAt: usage.updatedAt,
+              windows: usage.windows.map((window) => {
+                const reset =
+                  typeof window.resetsAt === 'string'
+                    ? Date.parse(window.resetsAt)
+                    : window.resetsAt;
+                return {
+                  ...window,
+                  resetsAt: reset !== null && Number.isFinite(reset) ? reset : null,
+                };
+              }),
+            };
+          }),
+          error: null,
+        };
+      })
+      .catch(
+        (): UsageSnapshot => ({
+          accounts,
+          error: 'Could not read project account usage from the relay.',
+        })
+      )
+      .finally(() => {
+        this.usageInflight.delete(key);
+      });
+    this.usageInflight.set(key, request);
+    return request;
+  }
+
+  async listAccounts(projectId: string, force = false): Promise<RelayAccountsListResult> {
+    const emptyProviders = {
+      claude: { installed: false, binary: null, version: null },
+      codex: { installed: false, binary: null, version: null },
+      antigravity: { installed: false, binary: null, version: null },
+    };
+    const relay = this.relays.get(projectId);
+    if (!relay) {
+      return {
+        ok: false,
+        providers: emptyProviders,
+        accounts: [],
+        ownerUserId: null,
+        error: 'Save the project first so its server relay can connect.',
+      };
+    }
+
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? null;
+    if (!ownerUserId) {
+      return {
+        ok: false,
+        requiresAuth: true,
+        ownerUserId: null,
+        providers: emptyProviders,
+        accounts: [],
+        error:
+          'Sign in with Gomind on this project to manage your private AI accounts on this server.',
+      };
+    }
+
+    const key = getRelayAccountsCacheKey(relay.getProject(), ownerUserId);
+    if (!force) {
+      const cached = this.accountsCache.get(key);
+      if (cached) {
+        return { ...cached, cached: true };
+      }
+    }
+
+    const inflight = this.accountsInflight.get(key);
+    if (inflight) {
+      return inflight;
+    }
+
+    const gen = this.accountsGen.get(key) ?? 0;
+    const reqPromise: Promise<RelayAccountsListResult> = relay
+      .callRpc<{
+        ownerUserId?: string;
+        providers: RelayAccountsListResult['providers'];
+        accounts: RelayAccountInfo[];
+      }>({ type: 'accounts_list', ownerUserId }, 18000)
+      .then((res): RelayAccountsListResult => {
+        const result: RelayAccountsListResult = {
+          ok: true,
+          ownerUserId: res.ownerUserId ?? ownerUserId,
+          providers: res.providers ?? emptyProviders,
+          accounts: Array.isArray(res.accounts) ? res.accounts : [],
+          error: null,
+          cached: false,
+        };
+        if ((this.accountsGen.get(key) ?? 0) === gen) {
+          this.accountsCache.set(key, result);
+        }
+        return result;
+      })
+      .catch(
+        (err): RelayAccountsListResult => ({
+          ok: false,
+          ownerUserId,
+          providers: emptyProviders,
+          accounts: [],
+          error: err instanceof Error ? err.message : String(err),
+          cached: false,
+        })
+      )
+      .finally(() => {
+        if (this.accountsInflight.get(key) === reqPromise) {
+          this.accountsInflight.delete(key);
+        }
+      });
+
+    this.accountsInflight.set(key, reqPromise);
+    return reqPromise;
+  }
+
+  async deleteAccount(
+    projectId: string,
+    accountId: string
+  ): Promise<{ ok: boolean; error: string | null }> {
+    const relay = this.relays.get(projectId);
+    if (!relay) {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? null;
+    if (!ownerUserId) {
+      return { ok: false, error: 'Sign in with Gomind on this project first.' };
+    }
+    try {
+      await relay.callRpc({ type: 'account_delete', ownerUserId, accountId }, 15000);
+      const key = getRelayAccountsCacheKey(relay.getProject(), ownerUserId);
+      this.bumpAccountsGen(key);
+      const cached = this.accountsCache.get(key);
+      if (cached) {
+        this.accountsCache.set(key, {
+          ...cached,
+          accounts: cached.accounts.filter((a) => a.id !== accountId),
+        });
+      }
+      return { ok: true, error: null };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async runAccountPrompt(params: {
+    projectId: string;
+    accountId: string;
+    cwd?: string;
+    prompt: string;
+    timeoutSec?: number;
+  }): Promise<{
+    ok: boolean;
+    output: string;
+    provider: ProviderKind | null;
+    durationMs: number;
+    error: string | null;
+  }> {
+    const relay = this.relays.get(params.projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return {
+        ok: false,
+        output: '',
+        provider: null,
+        durationMs: 0,
+        error: `Server relay is ${relay?.getStatus().state ?? 'not connected'}. Wait for Relay to connect first.`,
+      };
+    }
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? null;
+    if (!ownerUserId) {
+      return {
+        ok: false,
+        output: '',
+        provider: null,
+        durationMs: 0,
+        error: 'Sign in with Gomind on this project first to run prompts with your relay account.',
+      };
+    }
+    const timeoutSec = Math.max(15, Math.min(240, params.timeoutSec ?? 120));
+    try {
+      const res = await relay.callRpc<{
+        output: string;
+        provider: ProviderKind;
+        durationMs: number;
+      }>(
+        {
+          type: 'account_run_prompt',
+          ownerUserId,
+          accountId: params.accountId,
+          cwd: params.cwd ?? '',
+          prompt: params.prompt,
+          timeoutSec,
+        },
+        (timeoutSec + 15) * 1000
+      );
+      return {
+        ok: true,
+        output: res.output ?? '',
+        provider: res.provider ?? null,
+        durationMs: res.durationMs ?? 0,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        output: '',
+        provider: null,
+        durationMs: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async startAccountLogin(
+    req: AccountLoginStartRequest
+  ): Promise<{ loginId: string; error: string | null }> {
+    const loginId = req.loginId || crypto.randomUUID();
+    const relay = this.relays.get(req.projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return {
+        loginId,
+        error: `Server relay is ${relay?.getStatus().state ?? 'not connected'}. Wait for Relay to connect first.`,
+      };
+    }
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(req.projectId)) ?? null;
+    if (!ownerUserId) {
+      return {
+        loginId,
+        error: 'Sign in with Gomind on this project first to save your private AI account.',
+      };
+    }
+    const ok = relay.sendCommand({
+      type: 'account_login_start',
+      loginId,
+      ownerUserId,
+      provider: req.provider,
+      accountId: req.accountId ?? '',
+      authMode: req.authMode ?? '',
+    });
+    return { loginId, error: ok ? null : 'Failed to start login session on server relay.' };
+  }
+
+  sendAccountLoginInput(projectId: string, loginId: string, text: string): { ok: boolean } {
+    const relay = this.relays.get(projectId);
+    if (!relay) return { ok: false };
+    const ownerUserId = this.callbacks.getOwnerUserIdSync?.(projectId) ?? '';
+    return {
+      ok: relay.sendCommand({ type: 'account_login_input', ownerUserId, loginId, text }),
+    };
+  }
+
+  cancelAccountLogin(projectId: string, loginId: string): { ok: boolean } {
+    const relay = this.relays.get(projectId);
+    if (!relay) return { ok: false };
+    const ownerUserId = this.callbacks.getOwnerUserIdSync?.(projectId) ?? '';
+    return {
+      ok: relay.sendCommand({ type: 'account_login_cancel', ownerUserId, loginId }),
+    };
+  }
+
+  isConnected(projectId: string): boolean {
+    return this.relays.get(projectId)?.getStatus().state === 'connected';
+  }
+
+  async listBenriSessions(projectId: string): Promise<{
+    ok: boolean;
+    agents: OrcaAgentInfo[];
+    terminals: OrcaTerminalInfo[];
+    error?: string | null;
+  }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, agents: [], terminals: [], error: 'Server relay is not connected.' };
+    }
+    try {
+      const ownerUserId =
+        this.callbacks.getOwnerUserIdSync?.(projectId) ??
+        (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+        '';
+      const res = await relay.callRpc<{
+        agents?: Array<Record<string, unknown>>;
+        terminals?: Array<Record<string, unknown>>;
+      }>({ type: 'benri_sessions_list', ownerUserId }, 10000);
+      const agents = (Array.isArray(res?.agents) ? res.agents : []).map(relayAgent);
+      const terminals = (Array.isArray(res?.terminals) ? res.terminals : [])
+        .map(relayTerminal)
+        .filter((term) => Boolean(term.handle));
+      return { ok: true, agents, terminals, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        agents: [],
+        terminals: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async startBenriAgent(params: {
+    projectId: string;
+    provider: ProviderKind;
+    worktreePath: string;
+    title: string;
+    prompt: string;
+    accountId?: string;
+  }): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
+    const relay = this.relays.get(params.projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId = params.accountId
+      ? ((await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? '')
+      : (this.callbacks.getOwnerUserIdSync?.(params.projectId) ?? '');
+    if (params.accountId && !ownerUserId) {
+      return {
+        ok: false,
+        error: 'Sign in with Gomind on this project to use a private relay account.',
+      };
+    }
+    try {
+      const res = await relay.callRpc<{ sessionId: string }>(
+        {
+          type: 'benri_agent_start',
+          ownerUserId,
+          accountId: params.accountId ?? '',
+          provider: params.provider,
+          worktreePath: params.worktreePath,
+          title: params.title,
+          prompt: params.prompt,
+        },
+        20000
+      );
+      if (!res?.sessionId) {
+        return { ok: false, error: 'Relay did not confirm the agent session ID.' };
+      }
+      return { ok: true, sessionId: res.sessionId };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async sendBenriAgentMessage(
+    projectId: string,
+    sessionId: string,
+    text: string
+  ): Promise<AgentMessageResult> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? '';
+    try {
+      const res = await relay.callRpc<{ ok?: boolean; queued?: boolean }>(
+        {
+          type: 'benri_agent_send',
+          ownerUserId,
+          sessionId,
+          text,
+        },
+        20000
+      );
+      return { ok: true, queued: Boolean(res?.queued) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async stopBenriAgent(
+    projectId: string,
+    sessionId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId =
+      (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+      this.callbacks.getOwnerUserIdSync?.(projectId) ??
+      '';
+    try {
+      await relay.callRpc({ type: 'benri_agent_stop', ownerUserId, sessionId }, 10000);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async createBenriTerminal(params: {
+    projectId: string;
+    worktreePath: string;
+    title?: string;
+    command?: string;
+  }): Promise<{ ok: true; terminal: OrcaTerminalInfo } | { ok: false; error: string }> {
+    const relay = this.relays.get(params.projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    try {
+      const res = await relay.callRpc<{ handle: string; meta?: Record<string, unknown> }>(
+        {
+          type: 'benri_terminal_create',
+          worktreePath: params.worktreePath,
+          title: params.title ?? '',
+          command: params.command ?? '',
+          cols: 120,
+          rows: 36,
+        },
+        15000
+      );
+      if (!res?.handle) {
+        return { ok: false, error: 'Relay did not return a terminal handle.' };
+      }
+      const meta = res.meta ?? {};
+      return {
+        ok: true,
+        terminal: {
+          handle: res.handle,
+          source: 'benri',
+          worktreeId: null,
+          worktreePath: params.worktreePath,
+          title: typeof meta.title === 'string' ? meta.title : params.title || 'Terminal',
+          paneTitle: null,
+          tabTitle: null,
+          status: 'running',
+          agentIdentity: null,
+          agentState: null,
+          agentSessionId: null,
+          lastPrompt: null,
+          lastReply: null,
+          preview: null,
+          cwd: params.worktreePath,
+          command: typeof meta.command === 'string' ? meta.command : (params.command ?? null),
+          tabId: null,
+          leafId: null,
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async killBenriTerminal(
+    projectId: string,
+    handle: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    try {
+      await relay.callRpc({ type: 'benri_terminal_kill', handle }, 10000);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async archiveBenriSession(
+    projectId: string,
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId =
+      (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+      this.callbacks.getOwnerUserIdSync?.(projectId) ??
+      '';
+    try {
+      await relay.callRpc({ type: 'benri_session_archive', ownerUserId, id }, 12000);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async deleteBenriSession(
+    projectId: string,
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId =
+      (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+      this.callbacks.getOwnerUserIdSync?.(projectId) ??
+      '';
+    try {
+      await relay.callRpc({ type: 'benri_session_delete', ownerUserId, id }, 12000);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private async sendRemoteInput(
+    project: ProjectConfig,
+    { subId, handle, input }: TerminalInputRequest
+  ): Promise<TerminalInputResult> {
+    const relay = this.relays.get(project.id);
+    if (
+      !relay ||
+      this.remoteSubOwner.get(subId) !== project.id ||
+      relay.getStatus().state !== 'connected'
+    ) {
+      return {
+        ok: false,
+        error:
+          input.kind === 'resize'
+            ? 'Wait for the relay to reconnect before resizing.'
+            : 'Wait for the relay to reconnect before sending input.',
+      };
+    }
+    const raw = await relay.callRpc<string>(
+      { type: 'terminal_input', subId, input },
+      input.kind === 'resize' ? 5000 : undefined
+    );
+    return parseTerminalReceipt(handle, raw);
+  }
+
+  private async sendLocalInput(
+    project: ProjectConfig,
+    subId: string,
+    handle: string,
+    input: Exclude<TerminalInput, { kind: 'resize' }>
+  ) {
+    const args = ['terminal', 'send', '--terminal', handle, '--json'];
+    if (input.kind === 'interrupt') {
+      args.push('--interrupt');
+    } else {
+      if (input.text) args.push(`--text=${input.text}`);
+      if (input.kind === 'line') args.push('--enter');
+    }
+    const env = project.orcaEnvironment?.trim();
+    if (env) args.push('--environment', env);
+    const res = await execLocal(project.orcaBinaryPath?.trim() || 'orca', args, 12000);
+    const raw = res.stdout || res.stderr;
+    this.localSubs.get(subId)?.refresh?.();
+    return parseTerminalReceipt(handle, raw);
+  }
+
+  async sendTerminalInput(
+    project: ProjectConfig,
+    req: TerminalInputRequest
+  ): Promise<TerminalInputResult> {
+    const { subId, handle, input } = req;
+    const sub = this.terminalSubs.get(subId);
+    if (
+      !sub ||
+      sub.project.id !== project.id ||
+      req.projectId !== project.id ||
+      !handle ||
+      sub.handle !== handle
+    ) {
+      return { ok: false, error: 'Open a live terminal to send input.' };
+    }
+    if (sub.project.updatedAt !== project.updatedAt) {
+      return {
+        ok: false,
+        error: 'Project settings changed. Reopen this terminal before sending input.',
+      };
+    }
+    const benriTerminal = isBenriTerminalHandle(handle);
+    if (!isValidTerminalInput(input, benriTerminal)) {
+      return { ok: false, error: 'Invalid terminal input.' };
+    }
+    if (input.kind === 'resize') {
+      try {
+        return await this.sendRemoteInput(project, req);
+      } catch {
+        return { ok: false, error: 'Terminal resize failed.' };
+      }
+    }
+    if (sub.busy) return { ok: false, error: 'The previous input is still being sent.' };
+
+    sub.busy = true;
+    try {
+      if (benriTerminal || project.orcaMode !== 'local-environment')
+        return await this.sendRemoteInput(project, req);
+      return await this.sendLocalInput(project, subId, handle, input);
+    } catch {
+      // A missing receipt is ambiguous. Never replay a write on reconnect.
+      return { ok: false, error: 'Input unconfirmed. Check the terminal before sending it again.' };
+    } finally {
+      sub.busy = false;
+    }
+  }
+
+  private subscribeRemote(
+    project: ProjectConfig,
+    subId: string,
+    req: InspectorSubscribeRequest,
+    relay: ProjectRelayConnection | undefined
+  ) {
+    if (!relay) {
+      this.callbacks.onStreamEvent({
+        subId,
+        kind: req.kind,
+        error: 'Server relay is not connected.',
+      });
+      return { subId };
+    }
+    this.remoteSubOwner.set(subId, project.id);
+    if (req.kind === 'container') {
+      relay.subscribeRemote(subId, {
+        type: 'subscribe_logs',
+        subId,
+        containerId: req.containerId,
+        tail: req.tail ?? 200,
+      });
+    } else if (req.kind === 'terminal') {
+      relay.subscribeRemote(subId, {
+        type: 'subscribe_terminal',
+        subId,
+        handle: req.handle,
+        mode: req.mode ?? (isBenriTerminalHandle(req.handle) ? 'pty' : 'screen'),
+        orcaBinaryPath: project.orcaBinaryPath ?? '',
+        intervalMs: 800,
+      });
+    } else {
+      const ownerUserId = isBenriAgentId(req.sessionId)
+        ? (this.callbacks.getOwnerUserIdSync?.(project.id) ?? '')
+        : '';
+      relay.subscribeRemote(subId, {
+        type: 'subscribe_agent',
+        subId,
+        sessionId: req.sessionId,
+        ownerUserId,
+        orcaBinaryPath: project.orcaBinaryPath ?? '',
+        intervalMs: 1000,
+      });
+    }
+    return { subId };
+  }
+
+  subscribeInspector(project: ProjectConfig, req: InspectorSubscribeRequest): { subId: string } {
+    const subId = req.subId || crypto.randomUUID();
+    this.unsubscribeInspector(subId);
+
+    const relay = this.relays.get(project.id);
+    const benriTerminal = req.kind === 'terminal' && isBenriTerminalHandle(req.handle);
+    const benriAgent = req.kind === 'agent' && isBenriAgentId(req.sessionId);
+
+    if (req.kind === 'terminal') {
+      if ((benriTerminal || project.orcaMode !== 'local-environment') && !relay) {
+        throw new Error('Server relay is not connected.');
+      }
+      this.terminalSubs.set(subId, { project, handle: req.handle, busy: false });
+    }
+
+    if (
+      req.kind === 'container' ||
+      benriTerminal ||
+      benriAgent ||
+      (project.orcaMode === 'remote-ssh' && relay)
+    ) {
+      return this.subscribeRemote(project, subId, req, relay);
+    }
+
+    // 3. Local Paired Environment mode (e.g. `lab`): diff-only local Orca streamer
+    if (req.kind === 'terminal') {
+      this.startLocalTerminalStream(
+        subId,
+        project,
+        req.handle,
+        req.mode === 'stream' ? 'stream' : 'screen'
+      );
+    } else {
+      this.startLocalAgentStream(subId, project, req.sessionId);
+    }
+
+    return { subId };
+  }
+
+  unsubscribeInspector(subId: string): void {
+    this.terminalSubs.delete(subId);
+    const local = this.localSubs.get(subId);
+    if (local) {
+      local.stop();
+      this.localSubs.delete(subId);
+    }
+    const ownerProjectId = this.remoteSubOwner.get(subId);
+    if (ownerProjectId) {
+      this.remoteSubOwner.delete(subId);
+      this.relays.get(ownerProjectId)?.unsubscribeRemote(subId);
+    }
+  }
+
+  private startLocalTerminalStream(
+    subId: string,
+    project: ProjectConfig,
+    handle: string,
+    mode: 'screen' | 'stream'
+  ): void {
+    let stopped = false;
+    let timer: NodeJS.Timeout | null = null;
+    let lastHash: string | null = null;
+    let cursor: string | number | null = null;
+    let lastStatus: TerminalStatus | null = null;
+    let refreshRequested = false;
+
+    const readDelta = async () => {
+      const envName = project.orcaEnvironment?.trim();
+      const envFlags = envName ? ['--environment', envName] : [];
+      const bin = project.orcaBinaryPath?.trim() || 'orca';
+      const cursorFlags =
+        cursor !== null ? ['--cursor', String(cursor), '--limit', '300'] : ['--limit', '150'];
+      const res = await execLocal(
+        bin,
+        ['terminal', 'read', '--terminal', handle, ...cursorFlags, ...envFlags, '--json'],
+        12000
+      );
+      return parseTerminalScreenJson(handle, res.stdout || res.stderr);
+    };
+    const readStream = async () => {
+      const parsed = await readDelta();
+      if (stopped) return;
+      if (!parsed.ok) {
+        lastStatus = null;
+        this.callbacks.onStreamEvent({
+          subId,
+          kind: 'terminal',
+          mode: 'stream',
+          error: parsed.error ?? 'Failed to read terminal stream',
+        });
+        return;
+      }
+      const isReset = cursor === null;
+      if (isReset || parsed.lines.length > 0 || lastStatus !== parsed.status) {
+        lastStatus = parsed.status;
+        this.callbacks.onStreamEvent({
+          subId,
+          kind: 'terminal',
+          mode: 'stream',
+          reset: isReset,
+          lines: parsed.lines,
+          terminalStatus: parsed.status,
+          source: 'stream (delta cursor)',
+          error: null,
+        });
+      }
+      if (parsed.nextCursor !== null && parsed.nextCursor !== undefined) {
+        cursor = parsed.nextCursor;
+      }
+    };
+    const readScreen = async () => {
+      const res = await fetchTerminalScreen(project, handle);
+      if (stopped) return;
+      if (!res.ok) {
+        lastHash = null;
+        this.callbacks.onStreamEvent({
+          subId,
+          kind: 'terminal',
+          mode: 'screen',
+          error: res.error ?? 'Failed to read terminal screen',
+        });
+        return;
+      }
+      const hash = crypto
+        .createHash('sha256')
+        .update(`${res.status}\n${res.lines.join('\n')}`)
+        .digest('hex');
+      if (hash !== lastHash) {
+        lastHash = hash;
+        this.callbacks.onStreamEvent({
+          subId,
+          kind: 'terminal',
+          mode: 'screen',
+          reset: true,
+          lines: res.lines,
+          terminalStatus: res.status,
+          source: res.source ? `${res.source} (live)` : 'screen (live)',
+          error: null,
+        });
+      }
+    };
+    const tick = async () => {
+      if (stopped) return;
+      timer = null;
+      refreshRequested = false;
+      try {
+        if (mode === 'stream') await readStream();
+        else await readScreen();
+      } catch (err) {
+        if (!stopped) {
+          lastHash = null;
+          lastStatus = null;
+          this.callbacks.onStreamEvent({
+            subId,
+            kind: 'terminal',
+            mode,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (!stopped) {
+          timer = setTimeout(() => void tick(), refreshRequested ? 0 : 1500);
+        }
+      }
+    };
+
+    this.localSubs.set(subId, {
+      refresh: () => {
+        if (timer) {
+          clearTimeout(timer);
+          void tick();
+        } else {
+          refreshRequested = true;
+        }
+      },
+      stop: () => {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+      },
+    });
+    void tick();
+  }
+
+  private startLocalAgentStream(subId: string, project: ProjectConfig, sessionId: string): void {
+    let stopped = false;
+    let timer: NodeJS.Timeout | null = null;
+    let lastHash: string | null = null;
+
+    const readTranscript = async () => {
+      const res = await fetchAgentTranscript(project, sessionId);
+      if (stopped) return 2000;
+      if (!res.ok) {
+        // A successful read must clear the chat error even if no messages changed.
+        lastHash = null;
+        this.callbacks.onStreamEvent({
+          subId,
+          kind: 'agent',
+          error: res.error ?? 'Failed to read agent transcript',
+        });
+        return 3000;
+      }
+      const hash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ state: res.state, entries: res.entries, limited: res.limited }))
+        .digest('hex');
+      if (hash !== lastHash) {
+        lastHash = hash;
+        this.callbacks.onStreamEvent({
+          subId,
+          kind: 'agent',
+          reset: true,
+          entries: res.entries,
+          agentState: res.state,
+          limited: res.limited,
+          source: res.source ? `${res.source} (live)` : 'chat (live)',
+          error: null,
+        });
+      }
+      return res.state === 'working' ? 1500 : 3500;
+    };
+    const tick = async () => {
+      if (stopped) return;
+      let nextDelayMs = 2000;
+      try {
+        nextDelayMs = await readTranscript();
+      } catch (err) {
+        if (!stopped) {
+          lastHash = null;
+          this.callbacks.onStreamEvent({
+            subId,
+            kind: 'agent',
+            error: err instanceof Error ? err.message : String(err),
+          });
+          nextDelayMs = 3000;
+        }
+      } finally {
+        if (!stopped) {
+          timer = setTimeout(() => void tick(), nextDelayMs);
+        }
+      }
+    };
+
+    this.localSubs.set(subId, {
+      stop: () => {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+      },
+    });
+    void tick();
+  }
+
+  stopAll(): void {
+    for (const entry of this.localSubs.values()) {
+      entry.stop();
+    }
+    this.localSubs.clear();
+    this.terminalSubs.clear();
+    this.remoteSubOwner.clear();
+    for (const relay of this.relays.values()) {
+      relay.stop();
+    }
+    this.relays.clear();
+  }
+}

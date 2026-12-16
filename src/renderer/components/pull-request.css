@@ -1,0 +1,143 @@
+.pr-chip-anchor {
+  display: inline-flex;
+}
+
+.pr-chip.failing,
+.pr-chip.conflicts {
+  color: var(--red);
+}
+
+.pr-chip.pending {
+  color: var(--amber);
+}
+
+.pr-chip.passing {
+  color: var(--green);
+}
+
+.pr-popover.above {
+  transform: translateY(-100%);
+}
+
+.pr-popover {
+  margin: 0;
+  position: fixed;
+  z-index: 50;
+  width: min(360px, calc(100vw - 24px));
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #12161f;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  color: var(--text-primary);
+}
+
+.pr-popover-kicker {
+  margin-bottom: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.pr-popover-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.pr-popover-title span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pr-popover-title svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--green);
+}
+
+.pr-popover-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pr-popover-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pr-popover-state.failing,
+.pr-popover-state.conflicts {
+  color: var(--red);
+}
+
+.pr-popover-state.pending {
+  color: var(--amber);
+}
+
+.pr-popover-state.passing {
+  color: var(--green);
+}
+
+.pr-popover-repo {
+  color: var(--text-muted);
+}
+
+.pr-popover-note {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pr-popover-note.warn {
+  color: var(--amber);
+}
+
+.pr-checks {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.pr-checks button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--red);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-checks button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-popover :is(button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

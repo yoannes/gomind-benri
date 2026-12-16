@@ -1,0 +1,787 @@
+import path from 'node:path';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { isSkillName } from '../src/shared/skills';
+import type {
+  AccountLoginEvent,
+  AccountLoginStartRequest,
+  AgentMessageRequest,
+  BenriTerminalCreateRequest,
+  GomindAuthStatus,
+  InspectorStreamEvent,
+  InspectorSubscribeRequest,
+  OrcaAgentInfo,
+  ProjectInput,
+  ProjectSnapshot,
+  ProjectTasksSnapshot,
+  ProviderKind,
+  TaskCommentAddRequest,
+  TaskStatusUpdateRequest,
+  TaskWorkspaceRequest,
+  TerminalInputRequest,
+  WorkspaceAgentCreateRequest,
+  WorkspaceAgentCreateResult,
+  WorkspaceSkillRequest,
+  WorkspaceTerminalCreateRequest,
+} from '../src/shared/types';
+import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
+import { installAppUpdates } from './services/app-updates';
+import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
+import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
+import { GomindTasksService } from './services/gomind-tasks';
+import { FactoryMonitor, testProjectConnection } from './services/monitor';
+import {
+  closeOrcaTerminal,
+  createOrcaTerminal,
+  createOrcaWorkspaceAgent,
+  installedOrcaAgents,
+  listOrcaRepos,
+  openTerminalInOrca,
+  sendAgentMessage,
+} from './services/orca';
+import { PullRequestCache } from './services/pull-requests';
+import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
+import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
+import { ProjectFileError, ProjectStore } from './services/store';
+import { listTailscalePeers } from './services/tailscale';
+import { TaskWorkspaceService } from './services/task-workspace';
+import { draftProjectWorkflowYaml } from './services/workflow-draft';
+import { readRepoWorkflow } from './services/workflow-file';
+
+let mainWindow: BrowserWindow | null = null;
+let store: ProjectStore;
+let monitor: FactoryMonitor;
+let relayManager: RelayManager;
+let gomindAuth: GomindAuthService;
+let gomindTasks: GomindTasksService;
+// Closing the last macOS window suspends polling without changing this preference.
+let autoRefreshEnabled = true;
+const pullRequests = new PullRequestCache();
+
+function broadcastSnapshot(snapshot: ProjectSnapshot): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('monitor:snapshot-update', snapshot);
+  }
+}
+
+function broadcastTasksSnapshot(snapshot: ProjectTasksSnapshot): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('gomind:tasks-update', snapshot);
+  }
+}
+
+function broadcastGomindStatus(projectId: string, status: GomindAuthStatus): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('gomind:status-update', { projectId, status });
+  }
+}
+
+function broadcastPollState(projectId: string, polling: boolean): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('monitor:poll-state', { projectId, polling });
+  }
+}
+
+function broadcastStreamEvent(event: InspectorStreamEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('inspector:stream-event', event);
+  }
+}
+
+function broadcastAccountLoginEvent(event: AccountLoginEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('relay:account-login-event', event);
+  }
+}
+
+function openMainWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 880,
+    minWidth: 980,
+    minHeight: 640,
+    backgroundColor: '#0b0e14',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 14 },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
+  const isDev = !app.isPackaged && process.env.BENRI_DEV === '1';
+
+  if (isDev) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  void gomindAuth.hydrateMissingUsers();
+  relayManager.syncProjects(store.list());
+  applyAutoRefresh();
+  if (autoRefreshEnabled) void monitor.refreshAll();
+}
+
+function applyAutoRefresh(): void {
+  monitor.setAutoRefresh(autoRefreshEnabled);
+  gomindTasks.setAutoRefresh(autoRefreshEnabled);
+}
+
+function stopServices(): void {
+  monitor?.stop();
+  gomindTasks?.stop();
+  relayManager?.stopAll();
+  gomindAuth?.stopAll();
+}
+
+function resolveWorkspace(projectId: string, workspaceId: string) {
+  const project = store.get(projectId);
+  const snapshot = project && monitor.getAllSnapshots()[project.id];
+  const workspace = snapshot?.workspaces.find((ws) => ws.id === workspaceId);
+  if (!project || !workspace?.path) return null;
+  const orcaAvailable = !project.repositoryPath && Boolean(snapshot?.orcaRuntime.running);
+  return { project, workspace, orcaAvailable };
+}
+
+type ResolvedWorkspace = NonNullable<ReturnType<typeof resolveWorkspace>>;
+async function startOrcaWorkspaceAgent(
+  { project, workspace, orcaAvailable }: ResolvedWorkspace,
+  agent: string,
+  prompt: string,
+  accountId?: string
+): Promise<WorkspaceAgentCreateResult> {
+  if (accountId) {
+    return { ok: false, error: 'Private Benri accounts can only be used with the Benri runtime.' };
+  }
+  if (!orcaAvailable) {
+    return { ok: false, error: 'Orca is not available for this project.' };
+  }
+  const created = await createOrcaWorkspaceAgent(project, workspace, agent, prompt || undefined);
+  if (created.ok) {
+    if (created.surface === 'chat') {
+      monitor.applyWorkspaceAgent(project, { ...created.agent, worktreeId: workspace.id });
+    } else {
+      monitor.applyWorkspaceTerminal(project, { ...created.terminal, worktreeId: workspace.id });
+    }
+    void monitor.pollProject(project, true).catch(() => {});
+  }
+  return created;
+}
+
+async function startBenriWorkspaceAgent(
+  { project, workspace }: ResolvedWorkspace,
+  agent: string,
+  prompt: string,
+  request: WorkspaceAgentCreateRequest
+): Promise<WorkspaceAgentCreateResult> {
+  if (!isCliAgent(agent)) {
+    return { ok: false, error: 'Benri chat mode supports Claude, Codex, and Antigravity.' };
+  }
+  if (!prompt) {
+    return { ok: false, error: 'Enter an initial prompt to start a Benri agent chat.' };
+  }
+  if (request.accountId) {
+    try {
+      await accountEnvironment(
+        project,
+        { name: 'chat', arguments: '', agent, accountId: request.accountId },
+        relayManager
+      );
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  const title = request.title?.trim() || prompt.split('\n', 1)[0].slice(0, 80);
+  const started = await relayManager.startBenriAgent({
+    projectId: project.id,
+    provider: agent,
+    worktreePath: workspace.path,
+    title,
+    prompt,
+    accountId: request.accountId,
+  });
+  if (!started.ok) return started;
+  const createdAgent: OrcaAgentInfo = {
+    sessionId: started.sessionId,
+    source: 'benri',
+    kind: 'chat',
+    agentType: agent,
+    state: 'working',
+    title,
+    worktreeId: workspace.id,
+    worktreePath: workspace.path,
+    terminalHandle: null,
+    paneKey: null,
+    lastPrompt: prompt,
+    lastReply: null,
+    createdAt: Date.now() / 1000,
+    updatedAt: Date.now() / 1000,
+  };
+  monitor.applyWorkspaceAgent(project, createdAgent);
+  void monitor.pollProject(project, true).catch(() => {});
+  return {
+    ok: true,
+    surface: 'chat',
+    agent: createdAgent,
+  };
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('projects:list', () => store.list());
+
+  ipcMain.handle('projects:add', (_event, input: ProjectInput, presetId?: string) => {
+    const created = store.add(input, presetId);
+    relayManager.syncProjects(store.list());
+    monitor.syncSchedules();
+    gomindTasks.syncSchedules();
+    void monitor.pollProject(created);
+    return created;
+  });
+
+  ipcMain.handle('projects:update', (_event, id: string, input: ProjectInput) => {
+    const updated = store.update(id, input);
+    relayManager.syncProjects(store.list());
+    monitor.syncSchedules();
+    gomindTasks.syncSchedules();
+    void monitor.pollProject(updated, true);
+    void gomindTasks.syncProject(updated);
+    return updated;
+  });
+
+  ipcMain.handle('projects:delete', (_event, id: string) => {
+    const ok = store.delete(id);
+    gomindAuth.deleteProject(id);
+    relayManager.syncProjects(store.list());
+    monitor.syncSchedules();
+    gomindTasks.syncSchedules();
+    return { ok };
+  });
+
+  ipcMain.handle('monitor:test-connection', (_event, input: ProjectInput) =>
+    testProjectConnection(input)
+  );
+
+  ipcMain.handle('tailscale:peers', () => listTailscalePeers());
+
+  ipcMain.handle('ssh:config-hosts', () => listSshConfigHosts());
+
+  ipcMain.handle('orca:environments', () => listOrcaEnvironments());
+
+  ipcMain.handle('orca:repos', (_event, input: ProjectInput) => listOrcaRepos(input));
+
+  const taskWorkspaces = new TaskWorkspaceService(
+    (id) => store.get(id),
+    gomindTasks,
+    monitor,
+    relayManager
+  );
+  ipcMain.handle('workspaces:create-for-task', (_event, request: TaskWorkspaceRequest) =>
+    taskWorkspaces.create(request)
+  );
+
+  ipcMain.handle('monitor:get-snapshots', () => monitor.getAllSnapshots());
+
+  ipcMain.handle('monitor:get-auto-refresh', () => autoRefreshEnabled);
+
+  ipcMain.handle('monitor:set-auto-refresh', (_event, enabled: boolean) => {
+    if (typeof enabled !== 'boolean') throw new Error('Expected a boolean auto-sync setting.');
+    autoRefreshEnabled = enabled;
+    if (mainWindow) applyAutoRefresh();
+    return { enabled };
+  });
+
+  ipcMain.handle('inspector:subscribe', (_event, req: InspectorSubscribeRequest) => {
+    const project = store.get(req.projectId);
+    if (!project) throw new Error(`Project not found: ${req.projectId}`);
+    return relayManager.subscribeInspector(project, req);
+  });
+
+  ipcMain.handle('inspector:unsubscribe', (_event, subId: string) => {
+    relayManager.unsubscribeInspector(subId);
+    return { ok: true };
+  });
+
+  ipcMain.handle('orca:agent-send', async (_event, request: AgentMessageRequest) => {
+    const project = store.get(request.projectId);
+    if (!project) {
+      return { ok: false, error: 'This chat is no longer available in the selected project.' };
+    }
+    if (isBenriAgentId(request.sessionId)) {
+      const result = await relayManager.sendBenriAgentMessage(
+        project.id,
+        request.sessionId,
+        request.text
+      );
+      if (result.ok) void monitor.pollProject(project, true).catch(() => {});
+      return result;
+    }
+    const snapshot = monitor.getAllSnapshots()[project.id];
+    const chat = snapshot?.workspaces.some((workspace) =>
+      workspace.agents.some(
+        (agent) => agent.kind === 'chat' && agent.sessionId === request.sessionId
+      )
+    );
+    if (!chat) {
+      return { ok: false, error: 'This chat is no longer available in the selected project.' };
+    }
+    return sendAgentMessage(project, request);
+  });
+
+  ipcMain.handle('benri:sessions-list', async (_event, projectId: string) => {
+    const project = store.get(projectId);
+    if (!project) return { ok: false, agents: [], terminals: [], error: 'Project not found.' };
+    return relayManager.listBenriSessions(project.id);
+  });
+
+  ipcMain.handle('benri:agent-stop', async (_event, projectId: string, sessionId: string) => {
+    const project = store.get(projectId);
+    if (!project) return { ok: false, error: 'Project not found.' };
+    const result = await relayManager.stopBenriAgent(projectId, sessionId);
+    if (result.ok) void monitor.pollProject(project, true).catch(() => {});
+    return result;
+  });
+
+  ipcMain.handle('benri:terminal-create', async (_event, request: BenriTerminalCreateRequest) => {
+    const project = store.get(request.projectId);
+    const snapshot = project && monitor.getAllSnapshots()[project.id];
+    const workspace = snapshot?.workspaces.find((ws) => ws.id === request.workspaceId);
+    if (!project || !workspace?.path) {
+      return { ok: false, error: 'Workspace not found in the selected project.' };
+    }
+    const created = await relayManager.createBenriTerminal({
+      projectId: project.id,
+      worktreePath: workspace.path,
+      title: request.title,
+      command: request.command,
+    });
+    if (!created.ok) return created;
+    const terminal = { ...created.terminal, worktreeId: workspace.id };
+    monitor.applyWorkspaceTerminal(project, terminal);
+    void monitor.pollProject(project, true).catch(() => {});
+    return { ok: true, terminal };
+  });
+
+  ipcMain.handle('benri:terminal-kill', async (_event, projectId: string, handle: string) => {
+    const project = store.get(projectId);
+    if (!project) return { ok: false, error: 'Project not found.' };
+    const result = await relayManager.killBenriTerminal(projectId, handle);
+    if (result.ok) void monitor.pollProject(project, true).catch(() => {});
+    return result;
+  });
+
+  ipcMain.handle('terminals:close', async (_event, projectId: string, handle: string) => {
+    const project = store.get(projectId);
+    if (!project) return { ok: false, error: 'Project not found.' };
+    const result = isBenriTerminalHandle(handle)
+      ? await relayManager.archiveBenriSession(projectId, handle)
+      : await closeOrcaTerminal(project, handle);
+    if (result.ok) {
+      monitor.removeWorkspaceTerminal(project, handle);
+      void monitor.pollProject(project, true).catch(() => {});
+    }
+    return result;
+  });
+
+  ipcMain.handle('benri:session-delete', async (_event, projectId: string, sessionId: string) => {
+    const project = store.get(projectId);
+    if (!project) return { ok: false, error: 'Project not found.' };
+    const result = await relayManager.deleteBenriSession(projectId, sessionId);
+    if (result.ok) {
+      if (isBenriTerminalHandle(sessionId)) {
+        monitor.removeWorkspaceTerminal(project, sessionId);
+      } else {
+        monitor.removeWorkspaceAgent(project, sessionId);
+      }
+      void monitor.pollProject(project, true).catch(() => {});
+    }
+    return result;
+  });
+
+  ipcMain.handle(
+    'workspaces:list-agents',
+    async (_event, projectId: string, workspaceId: string) => {
+      const target = resolveWorkspace(projectId, workspaceId);
+      if (!target) {
+        return {
+          ok: false,
+          benriAgents: [],
+          orcaAgents: [],
+          orcaAvailable: false,
+          error: 'Workspace not found.',
+        };
+      }
+      const { project, workspace, orcaAvailable } = target;
+      const [cliRes, orcaRes] = await Promise.all([
+        installedCliAgents(project).catch(() => []),
+        orcaAvailable
+          ? installedOrcaAgents(project, workspace.path).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      return {
+        ok: true,
+        benriAgents: cliRes.filter(isCliAgent),
+        orcaAgents: orcaRes.filter(isSkillName),
+        orcaAvailable,
+        error: null,
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'workspaces:create-terminal',
+    async (_event, request: WorkspaceTerminalCreateRequest) => {
+      const target = resolveWorkspace(request.projectId, request.workspaceId);
+      if (!target) {
+        return { ok: false, error: 'Workspace not found in the selected project.' };
+      }
+      const { project, workspace, orcaAvailable } = target;
+      const title = request.title?.trim() || undefined;
+      const command = request.command?.trim() || undefined;
+      if (request.runtime === 'orca') {
+        if (!orcaAvailable) {
+          return { ok: false, error: 'Orca is not available for this project.' };
+        }
+        const created = await createOrcaTerminal(project, workspace, { title, command });
+        if (created.ok) {
+          monitor.applyWorkspaceTerminal(project, {
+            ...created.terminal,
+            worktreeId: workspace.id,
+          });
+          void monitor.pollProject(project, true).catch(() => {});
+        }
+        return created;
+      }
+      const created = await relayManager.createBenriTerminal({
+        projectId: project.id,
+        worktreePath: workspace.path,
+        title,
+        command,
+      });
+      if (!created.ok) return created;
+      const terminal = { ...created.terminal, worktreeId: workspace.id };
+      monitor.applyWorkspaceTerminal(project, terminal);
+      void monitor.pollProject(project, true).catch(() => {});
+      return { ok: true, terminal };
+    }
+  );
+
+  ipcMain.handle(
+    'workspaces:create-agent',
+    async (_event, request: WorkspaceAgentCreateRequest) => {
+      const target = resolveWorkspace(request.projectId, request.workspaceId);
+      if (!target) {
+        return { ok: false, error: 'Workspace not found in the selected project.' };
+      }
+      const agent = request.agent?.trim();
+      if (!agent || !isSkillName(agent)) {
+        return { ok: false, error: 'Select a valid agent.' };
+      }
+      const prompt = request.prompt?.trim() ?? '';
+      return request.runtime === 'orca'
+        ? startOrcaWorkspaceAgent(target, agent, prompt, request.accountId)
+        : startBenriWorkspaceAgent(target, agent, prompt, request);
+    }
+  );
+
+  ipcMain.handle('orca:terminal-input', (_event, request: TerminalInputRequest) => {
+    const project = store.get(request.projectId);
+    if (!project) {
+      return { ok: false, error: 'This terminal is no longer running in the selected project.' };
+    }
+    if (isBenriTerminalHandle(request.handle)) {
+      return relayManager.sendTerminalInput(project, request);
+    }
+    const snapshot = monitor.getAllSnapshots()[project.id];
+    const terminal = snapshot?.workspaces
+      .flatMap((ws) => ws.terminals)
+      .concat(snapshot.orphanTerminals)
+      .find((item) => item.handle === request.handle);
+    if (terminal?.status !== 'running') {
+      return { ok: false, error: 'This terminal is no longer running in the selected project.' };
+    }
+    return relayManager.sendTerminalInput(project, request);
+  });
+
+  ipcMain.handle('orca:terminal-open', (_event, projectId: string, handle: string) => {
+    const project = store.get(projectId);
+    if (!project) throw new Error(`Project not found: ${projectId}`);
+    return openTerminalInOrca(project, handle);
+  });
+
+  ipcMain.handle('gomind:status', async (_event, projectId: string) => {
+    const project = store.get(projectId);
+    const current = gomindAuth.getStatus(projectId, project?.gomind?.mcpUrl);
+    if (current.connected && !current.user?.id) {
+      await gomindAuth.ensureUserInfo(projectId);
+      return gomindAuth.getStatus(projectId, project?.gomind?.mcpUrl);
+    }
+    return current;
+  });
+
+  ipcMain.handle('gomind:all-statuses', () => gomindAuth.getAllStatuses());
+
+  ipcMain.handle(
+    'gomind:connect',
+    (
+      _event,
+      params: { projectId: string; projectName?: string; mcpUrl: string; collection?: string }
+    ) => gomindAuth.connect(params)
+  );
+
+  ipcMain.handle('gomind:cancel-connect', (_event, projectId: string) => {
+    gomindAuth.cancelConnect(projectId);
+    return { ok: true };
+  });
+
+  ipcMain.handle(
+    'gomind:verify',
+    (_event, projectId: string, mcpUrl?: string, collection?: string) =>
+      gomindAuth.verify(projectId, mcpUrl, collection)
+  );
+
+  ipcMain.handle('gomind:disconnect', (_event, projectId: string) =>
+    gomindAuth.disconnect(projectId)
+  );
+
+  ipcMain.handle('gomind:list-collections', (_event, projectId: string) =>
+    gomindTasks.listCollections(projectId)
+  );
+
+  ipcMain.handle('gomind:tasks-get', (_event, projectId: string) => {
+    const project = store.get(projectId);
+    if (!project) {
+      return {
+        projectId,
+        collection: null,
+        configured: false,
+        config: null,
+        tasks: [],
+        fetchedAt: null,
+        syncing: false,
+        error: null,
+      };
+    }
+    return gomindTasks.getSnapshot(project);
+  });
+
+  ipcMain.handle('gomind:tasks-sync', (_event, projectId: string) => {
+    const project = store.get(projectId);
+    if (!project) throw new Error(`Project not found: ${projectId}`);
+    return gomindTasks.syncProject(project);
+  });
+
+  ipcMain.handle('gomind:task-comments', (_event, projectId: string, taskId: string) => {
+    const project = store.get(projectId);
+    if (!project) return { ok: false, comments: [], error: `Project not found: ${projectId}` };
+    return gomindTasks.getTaskComments(project, taskId);
+  });
+
+  ipcMain.handle('gomind:task-update-status', (_event, req: TaskStatusUpdateRequest) => {
+    const project = store.get(req.projectId);
+    if (!project) return { ok: false, task: null, error: `Project not found: ${req.projectId}` };
+    return gomindTasks.updateTaskStatus(project, req);
+  });
+
+  ipcMain.handle('gomind:task-add-comment', (_event, req: TaskCommentAddRequest) => {
+    const project = store.get(req.projectId);
+    if (!project) return { ok: false, comment: null, error: `Project not found: ${req.projectId}` };
+    return gomindTasks.addTaskComment(project, req);
+  });
+
+  ipcMain.handle(
+    'gomind:workflow-draft',
+    (_event, params: { projectId: string; collection?: string; provider?: ProviderKind }) => {
+      const project = store.get(params.projectId);
+      if (!project) {
+        return {
+          ok: false,
+          yaml: null,
+          summary: null,
+          provider: null,
+          durationMs: 0,
+          error: 'Save the project first before drafting workflow YAML with AI.',
+        };
+      }
+      return draftProjectWorkflowYaml({
+        project,
+        gomindTasks,
+        relayManager,
+        collection: params.collection,
+        provider: params.provider,
+      });
+    }
+  );
+
+  ipcMain.handle('gomind:workflow-default', (_event, collection?: string) =>
+    buildDefaultWorkflowYaml(collection)
+  );
+
+  ipcMain.handle('workflow:read', (_event, projectId: string) => {
+    const project = store.get(projectId);
+    if (!project) {
+      return {
+        ok: false,
+        root: null,
+        path: null,
+        yaml: null,
+        error: 'Save the project before reading benri.yaml from the repository.',
+      };
+    }
+    return readRepoWorkflow(project);
+  });
+
+  ipcMain.handle('relay:accounts-list', (_event, projectId: string, force?: boolean) =>
+    relayManager.listAccounts(projectId, Boolean(force))
+  );
+  ipcMain.handle('relay:project-usage', (_event, projectId: string, includeUnselected: boolean) =>
+    relayManager.getProjectUsage(projectId, includeUnselected === true)
+  );
+
+  ipcMain.handle('relay:account-delete', (_event, projectId: string, accountId: string) =>
+    relayManager.deleteAccount(projectId, accountId)
+  );
+
+  ipcMain.handle('relay:account-login-start', (_event, req: AccountLoginStartRequest) =>
+    relayManager.startAccountLogin(req)
+  );
+
+  ipcMain.handle(
+    'relay:account-login-input',
+    (_event, projectId: string, loginId: string, text: string) =>
+      relayManager.sendAccountLoginInput(projectId, loginId, text)
+  );
+
+  ipcMain.handle('relay:account-login-cancel', (_event, projectId: string, loginId: string) =>
+    relayManager.cancelAccountLogin(projectId, loginId)
+  );
+
+  ipcMain.handle('github:pr-statuses', (_event, urls: string[]) =>
+    pullRequests.getMany(Array.isArray(urls) ? urls : [])
+  );
+
+  ipcMain.handle('skills:list', (_event, projectId: string, repoId?: string) =>
+    taskWorkspaces.listSkills(projectId, repoId)
+  );
+  ipcMain.handle('skills:run', (_event, request: WorkspaceSkillRequest) =>
+    taskWorkspaces.runSkill(request)
+  );
+
+  ipcMain.handle('shell:open-external', async (_event, url: string) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
+      return { ok: true };
+    }
+    return { ok: false };
+  });
+}
+
+async function openProjectStore(userDataDir: string): Promise<ProjectStore | null> {
+  const file = path.join(userDataDir, 'projects.json');
+  while (true) {
+    try {
+      return new ProjectStore(userDataDir);
+    } catch (error) {
+      const reason =
+        error instanceof ProjectFileError ? error.message : 'Check the file permissions.';
+      const { response } = await dialog.showMessageBox({
+        type: 'error',
+        message: 'Benri couldn’t open your saved projects',
+        detail: `${reason} Benri left the file unchanged.\n\n${file}\n\nFix the problem or restore a backup, then retry. To start fresh, move the file aside and keep it for recovery.`,
+        buttons: ['Retry', 'Show File and Quit', 'Quit'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      });
+      if (response === 0) continue;
+      if (response === 1) shell.showItemInFolder(file);
+      return null;
+    }
+  }
+}
+
+app.whenReady().then(async () => {
+  const userDataDir = app.getPath('userData');
+  const projects = await openProjectStore(userDataDir);
+  if (!projects) {
+    app.quit();
+    return;
+  }
+  store = projects;
+  const cipher: SecretCipher = {
+    async encrypt(plain) {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+      if (process.platform === 'linux') {
+        // Electron can report an available encryptor without an OS secret store.
+        const backend = safeStorage.getSelectedStorageBackend();
+        if (backend === 'basic_text' || backend === 'unknown') return null;
+      }
+      const encrypted = await safeStorage.encryptStringAsync(plain);
+      if (process.platform === 'linux') {
+        // Chromium can fall back to its fixed POSIX key (v10) even with a keyring
+        // selected. Only persist keyring (v11) or Secret portal (v12) ciphertext.
+        const provider = encrypted.subarray(0, 3).toString('utf8');
+        if (provider !== 'v11' && provider !== 'v12') return null;
+      }
+      return encrypted.toString('base64');
+    },
+    async decrypt(data) {
+      const { result } = await safeStorage.decryptStringAsync(Buffer.from(data, 'base64'));
+      return result;
+    },
+  };
+  gomindAuth = new GomindAuthService(
+    userDataDir,
+    (url) => shell.openExternal(url),
+    cipher,
+    (projectId, status) => {
+      broadcastGomindStatus(projectId, status);
+      relayManager?.onProjectOwnerChanged(projectId);
+      if (status.connected) gomindTasks.syncSchedules();
+    }
+  );
+  try {
+    await gomindAuth.ready;
+  } catch {
+    dialog.showErrorBox(
+      'Could not secure saved GoMind sign-ins',
+      'Benri could not read or update gomind-auth.json. Check the file and its permissions before restarting.'
+    );
+    app.quit();
+    return;
+  }
+  gomindTasks = new GomindTasksService(() => store.list(), gomindAuth, broadcastTasksSnapshot);
+  monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState);
+  relayManager = new RelayManager({
+    onStatus: (projectId, status) => monitor.applyRelayStatus(projectId, status),
+    onHostContainers: (projectId, payload) => monitor.applyRelayHostContainers(projectId, payload),
+    onStreamEvent: broadcastStreamEvent,
+    onAccountLoginEvent: broadcastAccountLoginEvent,
+    resolveOwnerUserId: async (projectId) =>
+      (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
+    getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
+  });
+  monitor.setBenriSessionsProvider((projectId) => relayManager.listBenriSessions(projectId));
+
+  registerIpcHandlers();
+  openMainWindow();
+  installAppUpdates();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      openMainWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform === 'darwin') stopServices();
+  else app.quit();
+});
+
+app.on('before-quit', stopServices);

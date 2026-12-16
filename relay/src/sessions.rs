@@ -1,0 +1,2552 @@
+mod transcript;
+use crate::accounts::AccountManager;
+use crate::protocol::{
+    augmented_path, home_dir, random_hex, send, sha256_hex, strip_ansi, unix_ts_secs, which,
+    SHUTDOWN,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use transcript::parse_agent_stream_line;
+
+pub const AGENT_PREFIX: &str = "benri-agent-";
+pub const TERMINAL_PREFIX: &str = "benri-term-";
+
+pub fn is_benri_agent_id(id: &str) -> bool {
+    is_valid_session_id(id, AGENT_PREFIX)
+}
+
+pub fn is_benri_terminal_handle(handle: &str) -> bool {
+    is_valid_session_id(handle, TERMINAL_PREFIX)
+}
+
+fn is_valid_session_id(id: &str, prefix: &str) -> bool {
+    let Some(rest) = id.strip_prefix(prefix) else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.len() <= 64
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn sessions_root() -> PathBuf {
+    home_dir().join(".local/share/benri/sessions")
+}
+
+fn session_dir_for(id: &str) -> Result<PathBuf, String> {
+    if !is_benri_agent_id(id) && !is_benri_terminal_handle(id) {
+        return Err("Invalid Benri session ID.".to_string());
+    }
+    Ok(sessions_root().join(id))
+}
+
+fn ensure_dir_0700(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    Ok(())
+}
+
+fn validate_worktree_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('/') || trimmed.contains('\0') {
+        return Err("Workspace path must be an absolute path.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_dir() {
+        return Err(format!("Workspace directory does not exist: {}", trimmed));
+    }
+    Ok(path)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMeta {
+    pub id: String,
+    pub kind: String, // "agent" | "terminal"
+    pub provider: Option<String>,
+    pub owner_user_id: Option<String>,
+    pub account_id: Option<String>,
+    pub title: String,
+    pub worktree_path: String,
+    pub command: Option<String>,
+    pub provider_session_id: Option<String>,
+    pub state: String, // agent: "working"|"done"|"exited"; terminal: "running"|"exited"
+    pub pid: Option<i32>,
+    pub exit_code: Option<i32>,
+    pub last_prompt: Option<String>,
+    pub last_reply: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentTurnSpec {
+    prompt: String,
+    provider: String,
+    worktree_path: String,
+    env_overrides: HashMap<String, Option<String>>,
+    resume_session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalSpec {
+    worktree_path: String,
+    command: String,
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptLogEvent {
+    pub ts: f64,
+    pub kind: String, // "message" | "tool"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuedPrompt {
+    text: String,
+    ts: f64,
+}
+
+fn meta_path(dir: &Path) -> PathBuf {
+    dir.join("meta.json")
+}
+
+fn events_path(dir: &Path) -> PathBuf {
+    dir.join("events.jsonl")
+}
+
+fn raw_log_path(dir: &Path) -> PathBuf {
+    dir.join("raw.jsonl")
+}
+
+fn queue_path(dir: &Path) -> PathBuf {
+    dir.join("queue.jsonl")
+}
+
+fn turn_spec_path(dir: &Path) -> PathBuf {
+    dir.join("turn.json")
+}
+
+fn term_spec_path(dir: &Path) -> PathBuf {
+    dir.join("term.json")
+}
+
+fn term_output_path(dir: &Path) -> PathBuf {
+    dir.join("output.log")
+}
+
+fn term_socket_dir() -> PathBuf {
+    // SAFETY: geteuid only queries the process and takes no pointers.
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/benri-{}", uid))
+}
+
+fn term_socket_path(dir: &Path) -> PathBuf {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("term");
+    term_socket_dir().join(format!("{}.sock", name))
+}
+
+fn ensure_socket_dir() -> Result<(), String> {
+    let dir = term_socket_dir();
+    // SAFETY: geteuid only queries the process and takes no pointers.
+    let uid = unsafe { libc::geteuid() };
+    if let Ok(md) = fs::symlink_metadata(&dir) {
+        if md.file_type().is_symlink() || !md.is_dir() {
+            return Err("Unsafe terminal socket directory.".to_string());
+        }
+        use std::os::unix::fs::MetadataExt;
+        if md.uid() != uid {
+            return Err("Terminal socket directory owned by another user.".to_string());
+        }
+    } else {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    Ok(())
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), random_hex(4)));
+    let data = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn read_meta(dir: &Path) -> Option<SessionMeta> {
+    let raw = fs::read_to_string(meta_path(dir)).ok()?;
+    serde_json::from_str::<SessionMeta>(&raw).ok()
+}
+
+fn is_pid_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: pid is positive and signal zero only checks existence and permissions.
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    matches!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EPERM)
+    )
+}
+
+fn write_worker_meta(dir: &Path, meta: &mut SessionMeta) {
+    if !dir.exists() {
+        return;
+    }
+    if let Some(disk) = read_meta(dir) {
+        if disk.archived {
+            meta.archived = true;
+        }
+    }
+    let _ = write_json_atomic(&meta_path(dir), meta);
+}
+
+fn read_reconciled_meta(dir: &Path) -> Option<SessionMeta> {
+    let mut meta = read_meta(dir)?;
+    let active = (meta.kind == "agent" && meta.state == "working")
+        || (meta.kind == "terminal" && meta.state == "running");
+    if active {
+        let alive = meta.pid.map(is_pid_alive).unwrap_or(false);
+        if !alive {
+            // Avoid racing with freshly spawned workers that haven't existed for 2s yet.
+            if unix_ts_secs() - meta.updated_at > 2.0 {
+                meta.state = "exited".to_string();
+                meta.pid = None;
+                meta.updated_at = unix_ts_secs();
+                let _ = write_json_atomic(&meta_path(dir), &meta);
+                if meta.kind == "terminal" {
+                    let _ = fs::remove_file(term_socket_path(dir));
+                }
+            }
+        }
+    }
+    Some(meta)
+}
+
+fn append_jsonl<T: Serialize>(path: &Path, item: &T) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    let line = serde_json::to_string(item).map_err(|e| e.to_string())?;
+    writeln!(file, "{}", line).map_err(|e| e.to_string())?;
+    let _ = file.flush();
+    Ok(())
+}
+
+fn append_raw_line(dir: &Path, stream: &str, line: &str) {
+    let _ = append_jsonl(
+        &raw_log_path(dir),
+        &json!({
+            "ts": unix_ts_secs(),
+            "stream": stream,
+            "line": line,
+        }),
+    );
+}
+
+fn pop_queued_prompt(dir: &Path) -> Option<String> {
+    let path = queue_path(dir);
+    let raw = fs::read_to_string(&path).ok()?;
+    let mut lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let first = lines.remove(0);
+    let remaining = if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    };
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if fs::write(&tmp, remaining).is_ok() {
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        let _ = fs::rename(&tmp, &path);
+    }
+    serde_json::from_str::<QueuedPrompt>(first)
+        .ok()
+        .map(|q| q.text)
+}
+
+fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Result<i32, String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Could not locate relay binary: {}", e))?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["--worker", worker_kind])
+        .arg(session_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: After fork the callback only calls setsid and returns without allocating.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn detached {} worker: {}", worker_kind, e))?;
+    let pid = i32::try_from(child.id()).map_err(|_| "Worker PID is out of range")?;
+    // Reap the worker if the relay remains connected; if the relay disconnects, PID 1 adopts it.
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+fn provider_cli_name(provider: &str) -> Result<&'static str, String> {
+    match provider {
+        "claude" => Ok("claude"),
+        "codex" => Ok("codex"),
+        "antigravity" => Ok("agy"),
+        other => Err(format!("Unsupported agent provider: {}", other)),
+    }
+}
+
+/// Read normalized transcript entries from `events.jsonl`, coalescing tool state updates by `id`.
+pub fn read_agent_entries(dir: &Path) -> Vec<Value> {
+    let Ok(file) = File::open(events_path(dir)) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let mut entries: Vec<Value> = Vec::new();
+    let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
+
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<TranscriptLogEvent>(trimmed) else {
+            continue;
+        };
+        if ev.kind == "tool" {
+            if let Some(ref tid) = ev.id {
+                if let Some(&idx) = tool_index_by_id.get(tid) {
+                    if let Some(obj) = entries[idx].as_object_mut() {
+                        if let Some(ref st) = ev.state {
+                            obj.insert("state".into(), json!(st));
+                        }
+                        if let Some(ref name) = ev.name {
+                            if !name.is_empty() {
+                                obj.insert("name".into(), json!(name));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                tool_index_by_id.insert(tid.clone(), entries.len());
+            }
+            entries.push(json!({
+                "kind": "tool",
+                "name": ev.name.unwrap_or_else(|| "tool".to_string()),
+                "state": ev.state.unwrap_or_else(|| "completed".to_string()),
+            }));
+        } else if let Some(text) = ev.text {
+            if text.is_empty() {
+                continue;
+            }
+            entries.push(json!({
+                "kind": "message",
+                "role": ev.role.unwrap_or_else(|| "assistant".to_string()),
+                "text": text,
+            }));
+        }
+    }
+    entries
+}
+
+fn clean_terminal_lines(raw: &str) -> Vec<String> {
+    let stripped = strip_ansi(raw);
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in stripped.split('\n') {
+        let trimmed_nl = raw_line.trim_end_matches('\r');
+        // Resolve carriage returns used by interactive prompts/spinners
+        let effective = if let Some(pos) = trimmed_nl.rfind('\r') {
+            &trimmed_nl[pos + 1..]
+        } else {
+            trimmed_nl
+        };
+        lines.push(effective.to_string());
+    }
+    if lines.last().map(|s| s.is_empty()).unwrap_or(false) && raw.ends_with('\n') {
+        lines.pop();
+    }
+    lines
+}
+
+fn read_terminal_preview(dir: &Path) -> Option<String> {
+    let path = term_output_path(dir);
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(4096);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    clean_terminal_lines(&text)
+        .into_iter()
+        .rev()
+        .map(|l| l.trim().to_string())
+        .find(|l| !l.is_empty())
+}
+
+// ---------- Detached worker entrypoints (`benri-relay --worker <kind> <dir>`) ----------
+
+pub fn run_worker(kind: &str, dir_arg: &str) {
+    let dir = PathBuf::from(dir_arg);
+    match kind {
+        "agent" => run_agent_worker(&dir),
+        "terminal" => run_terminal_worker(&dir),
+        _ => {}
+    }
+}
+
+fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool), String> {
+    let mut cmd = Command::new(bin_path);
+    cmd.current_dir(&spec.worktree_path)
+        .env("PATH", augmented_path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut send_prompt_stdin = true;
+    match spec.provider.as_str() {
+        "claude" => {
+            cmd.args([
+                "--print",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--permission-mode",
+                "acceptEdits",
+            ]);
+            if let Some(ref sid) = spec.resume_session_id {
+                cmd.args(["--resume", sid]);
+            }
+            cmd.stdin(Stdio::piped());
+        }
+        "codex" => {
+            if let Some(ref sid) = spec.resume_session_id {
+                cmd.args([
+                    "exec",
+                    "resume",
+                    "--json",
+                    "--skip-git-repo-check",
+                    sid,
+                    "-",
+                ]);
+            } else {
+                cmd.args([
+                    "exec",
+                    "--json",
+                    "--sandbox",
+                    "workspace-write",
+                    "--skip-git-repo-check",
+                    "-",
+                ]);
+            }
+            cmd.stdin(Stdio::piped());
+        }
+        "antigravity" => {
+            cmd.args(["--output-format", "stream-json", "--mode", "auto"]);
+            if let Some(ref sid) = spec.resume_session_id {
+                cmd.args(["--resume", sid]);
+            }
+            cmd.arg(format!("--print={}", spec.prompt));
+            cmd.stdin(Stdio::null());
+            send_prompt_stdin = false;
+        }
+        other => return Err(format!("Unsupported provider: {other}")),
+    }
+    for (k, v) in &spec.env_overrides {
+        match v {
+            Some(val) => {
+                cmd.env(k, val);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
+    }
+    Ok((cmd, send_prompt_stdin))
+}
+
+fn record_agent_output(
+    dir: &Path,
+    meta: &mut SessionMeta,
+    provider: &str,
+    pipe: std::process::ChildStdout,
+) -> bool {
+    let mut emitted_assistant = false;
+    let reader = BufReader::new(pipe);
+    for line in reader.lines().map_while(Result::ok) {
+        append_raw_line(dir, "stdout", &line);
+        let parsed = parse_agent_stream_line(provider, &line, emitted_assistant);
+        let mut meta_dirty = false;
+        if let Some(sid) = parsed.session_id {
+            if meta.provider_session_id.as_deref() != Some(sid.as_str()) {
+                meta.provider_session_id = Some(sid);
+                meta_dirty = true;
+            }
+        }
+        if parsed.emitted_assistant_text {
+            emitted_assistant = true;
+        }
+        for ev in parsed.events {
+            if ev.kind == "message" && ev.role.as_deref() == Some("assistant") {
+                if let Some(ref txt) = ev.text {
+                    meta.last_reply = Some(txt.clone());
+                    meta_dirty = true;
+                }
+            }
+            let _ = append_jsonl(&events_path(dir), &ev);
+        }
+        if meta_dirty {
+            meta.updated_at = unix_ts_secs();
+            let _ = write_json_atomic(&meta_path(dir), meta);
+        }
+    }
+    emitted_assistant
+}
+
+fn run_agent_worker(dir: &Path) {
+    let Some(mut meta) = read_meta(dir) else {
+        return;
+    };
+    let spec_raw = match fs::read_to_string(turn_spec_path(dir)) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let _ = fs::remove_file(turn_spec_path(dir));
+    let Ok(mut spec) = serde_json::from_str::<AgentTurnSpec>(&spec_raw) else {
+        return;
+    };
+
+    meta.pid = i32::try_from(std::process::id()).ok();
+    meta.state = "working".to_string();
+    meta.updated_at = unix_ts_secs();
+    let _ = write_json_atomic(&meta_path(dir), &meta);
+
+    loop {
+        let bin_name = match provider_cli_name(&spec.provider) {
+            Ok(b) => b,
+            Err(e) => {
+                record_worker_failure(dir, &mut meta, &e, 1);
+                return;
+            }
+        };
+        let Some(bin_path) = which(bin_name) else {
+            record_worker_failure(
+                dir,
+                &mut meta,
+                &format!("`{}` CLI is not installed on this server.", bin_name),
+                127,
+            );
+            return;
+        };
+
+        let (mut cmd, send_prompt_stdin) = match agent_command(&bin_path, &spec) {
+            Ok(command) => command,
+            Err(message) => {
+                record_worker_failure(dir, &mut meta, &message, 1);
+                return;
+            }
+        };
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                record_worker_failure(
+                    dir,
+                    &mut meta,
+                    &format!("Failed to start {}: {}", bin_name, e),
+                    1,
+                );
+                return;
+            }
+        };
+
+        if send_prompt_stdin {
+            if let Some(mut stdin) = child.stdin.take() {
+                let bytes = spec.prompt.clone().into_bytes();
+                thread::spawn(move || {
+                    let _ = stdin.write_all(&bytes);
+                });
+            }
+        }
+
+        let stderr_dir = dir.to_path_buf();
+        let stderr_handle = child.stderr.take().map(|pipe| {
+            thread::spawn(move || {
+                let reader = BufReader::new(pipe);
+                let mut tail = String::new();
+                for line in reader.lines().map_while(Result::ok) {
+                    append_raw_line(&stderr_dir, "stderr", &line);
+                    if !line.trim().is_empty() {
+                        if !tail.is_empty() {
+                            tail.push('\n');
+                        }
+                        tail.push_str(&line);
+                        if tail.len() > 4096 {
+                            let cut = tail.len() - 4096;
+                            tail = tail.split_off(tail.floor_char_boundary(cut));
+                        }
+                    }
+                }
+                tail
+            })
+        });
+
+        let emitted_assistant = child
+            .stdout
+            .take()
+            .is_some_and(|pipe| record_agent_output(dir, &mut meta, &spec.provider, pipe));
+
+        let status = child.wait();
+        let exit_code = status.ok().and_then(|s| s.code()).unwrap_or(1);
+        let stderr_tail = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        if exit_code != 0 && !emitted_assistant {
+            let clean_err = strip_ansi(&stderr_tail).trim().to_string();
+            let err_msg = if clean_err.is_empty() {
+                format!("{} exited with code {}", spec.provider, exit_code)
+            } else {
+                clean_err
+            };
+            let _ = append_jsonl(
+                &events_path(dir),
+                &TranscriptLogEvent {
+                    ts: unix_ts_secs(),
+                    kind: "message".to_string(),
+                    id: None,
+                    role: Some("system".to_string()),
+                    text: Some(err_msg.clone()),
+                    name: None,
+                    state: None,
+                },
+            );
+            meta.last_reply = Some(err_msg);
+        }
+
+        // If a follow-up message was queued while working and we have a session ID to resume, run it next.
+        if exit_code == 0 {
+            if let Some(ref sid) = meta.provider_session_id {
+                if let Some(next_prompt) = pop_queued_prompt(dir) {
+                    let _ = append_jsonl(
+                        &events_path(dir),
+                        &TranscriptLogEvent {
+                            ts: unix_ts_secs(),
+                            kind: "message".to_string(),
+                            id: None,
+                            role: Some("user".to_string()),
+                            text: Some(next_prompt.clone()),
+                            name: None,
+                            state: None,
+                        },
+                    );
+                    meta.last_prompt = Some(next_prompt.clone());
+                    meta.updated_at = unix_ts_secs();
+                    let _ = write_json_atomic(&meta_path(dir), &meta);
+                    spec.prompt = next_prompt;
+                    spec.resume_session_id = Some(sid.clone());
+                    continue;
+                }
+            }
+        }
+
+        meta.state = if exit_code == 0 {
+            "done".to_string()
+        } else {
+            "exited".to_string()
+        };
+        meta.exit_code = Some(exit_code);
+        meta.pid = None;
+        meta.updated_at = unix_ts_secs();
+        let _ = write_json_atomic(&meta_path(dir), &meta);
+        break;
+    }
+}
+
+fn record_worker_failure(dir: &Path, meta: &mut SessionMeta, message: &str, code: i32) {
+    let _ = append_jsonl(
+        &events_path(dir),
+        &TranscriptLogEvent {
+            ts: unix_ts_secs(),
+            kind: "message".to_string(),
+            id: None,
+            role: Some("system".to_string()),
+            text: Some(message.to_string()),
+            name: None,
+            state: None,
+        },
+    );
+    meta.last_reply = Some(message.to_string());
+    meta.state = "exited".to_string();
+    meta.exit_code = Some(code);
+    meta.pid = None;
+    meta.updated_at = unix_ts_secs();
+    let _ = write_json_atomic(&meta_path(dir), meta);
+}
+
+fn spawn_terminal_pty(
+    bin_path: &str,
+    argv: &[String],
+    cwd: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<(libc::c_int, libc::pid_t), String> {
+    let ws = libc::winsize {
+        ws_row: rows.max(10),
+        ws_col: cols.max(20),
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+
+    let c_bin = CString::new(bin_path).map_err(|e| e.to_string())?;
+    let c_cwd = CString::new(cwd).map_err(|e| e.to_string())?;
+    let c_argv: Vec<CString> = argv
+        .iter()
+        .map(|a| CString::new(a.as_str()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut argv_ptrs: Vec<*const libc::c_char> = c_argv.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+
+    let mut env_map: HashMap<String, String> = std::env::vars().collect();
+    env_map.insert("PATH".to_string(), augmented_path());
+    env_map.insert("TERM".to_string(), "xterm-256color".to_string());
+    env_map.insert("COLORTERM".to_string(), "truecolor".to_string());
+    env_map.insert("COLUMNS".to_string(), cols.max(20).to_string());
+    env_map.insert("LINES".to_string(), rows.max(10).to_string());
+
+    let c_envp: Vec<CString> = env_map
+        .iter()
+        .map(|(k, v)| CString::new(format!("{}={}", k, v)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut envp_ptrs: Vec<*const libc::c_char> = c_envp.iter().map(|s| s.as_ptr()).collect();
+    envp_ptrs.push(std::ptr::null());
+
+    let (master_fd, slave_name) = crate::pty::open_master()?;
+    // SAFETY: The master is open and ws is an initialized winsize borrowed for this ioctl.
+    unsafe {
+        libc::ioctl(master_fd, libc::TIOCSWINSZ as _, &ws);
+    }
+    // SAFETY: All buffers are prepared. The child only sets up its descriptors and calls execve or _exit.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        // SAFETY: Fork failed, leaving this process as the sole owner of the master.
+        unsafe { libc::close(master_fd) };
+        return Err("fork failed".to_string());
+    }
+    if pid == 0 {
+        // SAFETY: The child owns its descriptor copies. The C strings, null-terminated pointer lists and winsize live through execve.
+        unsafe {
+            libc::close(master_fd);
+            libc::setsid();
+            let slave_fd = libc::open(slave_name.as_ptr(), libc::O_RDWR);
+            if slave_fd < 0 {
+                libc::_exit(126);
+            }
+            libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0);
+            libc::ioctl(slave_fd, libc::TIOCSWINSZ as _, &ws);
+            let _ = libc::chdir(c_cwd.as_ptr());
+            libc::dup2(slave_fd, 0);
+            libc::dup2(slave_fd, 1);
+            libc::dup2(slave_fd, 2);
+            if slave_fd > 2 {
+                libc::close(slave_fd);
+            }
+            libc::execve(c_bin.as_ptr(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+            libc::_exit(127);
+        }
+    }
+
+    Ok((master_fd, pid))
+}
+
+fn terminal_command(spec: &TerminalSpec) -> (String, Vec<String>, String, Option<String>) {
+    let default_shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .or_else(|| which("zsh"))
+        .or_else(|| which("bash"))
+        .unwrap_or_else(|| "/bin/sh".to_string());
+
+    let trimmed_cmd = spec.command.trim();
+    let direct_binary = !trimmed_cmd.is_empty()
+        && !trimmed_cmd.contains(char::is_whitespace)
+        && Path::new(trimmed_cmd).is_file();
+
+    if direct_binary {
+        (
+            trimmed_cmd.to_string(),
+            vec![trimmed_cmd.to_string()],
+            trimmed_cmd.to_string(),
+            None,
+        )
+    } else {
+        // Always spawn an interactive shell so ~/.zshrc / ~/.bashrc aliases and prompt
+        // load properly, and the terminal stays alive after any startup command completes.
+        let shell_argv = if default_shell.ends_with("/zsh") {
+            vec![default_shell.clone(), "-l".to_string(), "-i".to_string()]
+        } else if default_shell.ends_with("/bash") {
+            vec![default_shell.clone(), "-i".to_string()]
+        } else {
+            vec![default_shell.clone()]
+        };
+        let startup = if trimmed_cmd.is_empty() {
+            None
+        } else {
+            let normalized = trimmed_cmd.replace("\r\n", "\r").replace('\n', "\r");
+            Some(format!("{}\r", normalized.trim_end_matches('\r')))
+        };
+        let label = if trimmed_cmd.is_empty() {
+            default_shell.clone()
+        } else {
+            trimmed_cmd.to_string()
+        };
+        (default_shell, shell_argv, label, startup)
+    }
+}
+
+fn drain_pty(
+    master_fd: libc::c_int,
+    out_file: &mut File,
+    buf: &mut [u8],
+    mut on_output: impl FnMut(),
+) -> bool {
+    loop {
+        match crate::pty::read(master_fd, buf) {
+            Ok(0) => return true,
+            Ok(n) => {
+                let _ = out_file.write_all(&buf[..n]);
+                let _ = out_file.flush();
+                on_output();
+            }
+            Err(err) => return err.kind() != std::io::ErrorKind::WouldBlock,
+        }
+    }
+}
+
+fn accept_terminal_commands(
+    listener: &UnixListener,
+    master_fd: libc::c_int,
+    child_pid: libc::pid_t,
+) {
+    while let Ok((mut stream, _)) = listener.accept() {
+        // Accepted sockets inherit O_NONBLOCK from the listener on macOS/BSD.
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let mut req_line = String::new();
+        let mut reader = BufReader::new(&stream);
+        if reader.read_line(&mut req_line).is_ok() && !req_line.trim().is_empty() {
+            let resp = handle_terminal_socket_cmd(master_fd, child_pid, req_line.trim());
+            let _ = writeln!(stream, "{}", resp);
+            let _ = stream.flush();
+        }
+    }
+}
+
+fn run_terminal_worker(dir: &Path) {
+    let Some(mut meta) = read_meta(dir) else {
+        return;
+    };
+    let Ok(spec_raw) = fs::read_to_string(term_spec_path(dir)) else {
+        return;
+    };
+    let _ = fs::remove_file(term_spec_path(dir));
+    let Ok(spec) = serde_json::from_str::<TerminalSpec>(&spec_raw) else {
+        return;
+    };
+
+    let sock_path = term_socket_path(dir);
+    if let Err(e) = ensure_socket_dir() {
+        meta.state = "exited".to_string();
+        meta.exit_code = Some(1);
+        meta.pid = None;
+        let _ = fs::write(
+            term_output_path(dir),
+            format!("Failed to prepare control socket: {}\n", e),
+        );
+        let _ = write_json_atomic(&meta_path(dir), &meta);
+        return;
+    }
+    let _ = fs::remove_file(&sock_path);
+    let listener = match UnixListener::bind(&sock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            meta.state = "exited".to_string();
+            meta.exit_code = Some(1);
+            meta.pid = None;
+            let _ = fs::write(
+                term_output_path(dir),
+                format!("Failed to bind control socket: {}\n", e),
+            );
+            let _ = write_json_atomic(&meta_path(dir), &meta);
+            return;
+        }
+    };
+    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+    let _ = listener.set_nonblocking(true);
+
+    let (exec_bin, argv, display_cmd, mut pending_startup_cmd) = terminal_command(&spec);
+
+    let (master_fd, child_pid) =
+        match spawn_terminal_pty(&exec_bin, &argv, &spec.worktree_path, spec.cols, spec.rows) {
+            Ok(pair) => pair,
+            Err(e) => {
+                meta.state = "exited".to_string();
+                meta.exit_code = Some(1);
+                meta.pid = None;
+                let _ = fs::write(
+                    term_output_path(dir),
+                    format!("Failed to start terminal: {}\n", e),
+                );
+                let _ = write_json_atomic(&meta_path(dir), &meta);
+                let _ = fs::remove_file(&sock_path);
+                return;
+            }
+        };
+
+    // Set master_fd non-blocking
+    // SAFETY: master_fd remains open and F_SETFL takes the integer flags read by F_GETFL.
+    unsafe {
+        let flags = libc::fcntl(master_fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(master_fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+
+    meta.pid = i32::try_from(std::process::id()).ok();
+    meta.command = Some(display_cmd);
+    meta.state = "running".to_string();
+    meta.updated_at = unix_ts_secs();
+    let _ = write_json_atomic(&meta_path(dir), &meta);
+
+    let mut out_file = match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(term_output_path(dir))
+    {
+        Ok(f) => {
+            let _ = fs::set_permissions(term_output_path(dir), fs::Permissions::from_mode(0o600));
+            f
+        }
+        Err(_) => {
+            // SAFETY: child_pid came from a successful fork. No other thread owns this master descriptor.
+            unsafe {
+                libc::kill(-child_pid, libc::SIGTERM);
+                libc::close(master_fd);
+            }
+            let _ = fs::remove_file(&sock_path);
+            return;
+        }
+    };
+
+    let exit_code: Option<i32>;
+    let started_at = Instant::now();
+    let mut first_output_at: Option<Instant> = None;
+    let mut last_meta_touch = Instant::now();
+    let mut buf = [0u8; 8192];
+
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: master_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+
+        let poll_ms = if pending_startup_cmd.is_some() {
+            40
+        } else {
+            150
+        };
+        // SAFETY: fds contains exactly two initialized pollfd entries, writable for the call.
+        let _ = unsafe { libc::poll(fds.as_mut_ptr(), 2, poll_ms) };
+
+        // 1. Drain PTY output
+        let pty_eof = drain_pty(master_fd, &mut out_file, &mut buf, || {
+            if first_output_at.is_none() {
+                first_output_at = Some(Instant::now());
+            }
+            if last_meta_touch.elapsed() >= Duration::from_secs(1) {
+                meta.updated_at = unix_ts_secs();
+                write_worker_meta(dir, &mut meta);
+                last_meta_touch = Instant::now();
+            }
+        });
+
+        // 1b. Feed any initial startup command once the interactive shell is ready.
+        if let Some(ref startup_cmd) = pending_startup_cmd {
+            let ready_after_output = first_output_at
+                .map(|t| t.elapsed() >= Duration::from_millis(120))
+                .unwrap_or(false);
+            let ready_after_timeout = started_at.elapsed() >= Duration::from_millis(600);
+            if ready_after_output || ready_after_timeout {
+                let _ = write_all_fd(master_fd, startup_cmd.as_bytes());
+                pending_startup_cmd = None;
+            }
+        }
+
+        // 2. Accept control commands on Unix socket
+        accept_terminal_commands(&listener, master_fd, child_pid);
+
+        // 3. Reap exited child
+        let mut wstatus: libc::c_int = 0;
+        // SAFETY: child_pid is the forked shell and wstatus is writable until waitpid returns.
+        let waited = unsafe { libc::waitpid(child_pid, &raw mut wstatus, libc::WNOHANG) };
+        if waited == child_pid {
+            exit_code = Some(if libc::WIFEXITED(wstatus) {
+                libc::WEXITSTATUS(wstatus)
+            } else if libc::WIFSIGNALED(wstatus) {
+                128 + libc::WTERMSIG(wstatus)
+            } else {
+                1
+            });
+            // Drain any trailing bytes buffered in PTY
+            drain_pty(master_fd, &mut out_file, &mut buf, || {});
+            break;
+        }
+        if pty_eof {
+            // SAFETY: The child was not reaped above and wstatus remains valid for this blocking wait.
+            let _ = unsafe { libc::waitpid(child_pid, &raw mut wstatus, 0) };
+            exit_code = Some(if libc::WIFEXITED(wstatus) {
+                libc::WEXITSTATUS(wstatus)
+            } else {
+                0
+            });
+            break;
+        }
+    }
+
+    // SAFETY: The polling loop is finished and this worker owns the master descriptor.
+    unsafe {
+        libc::close(master_fd);
+    }
+    let _ = fs::remove_file(&sock_path);
+    meta.state = "exited".to_string();
+    meta.exit_code = exit_code;
+    meta.pid = None;
+    meta.updated_at = unix_ts_secs();
+    write_worker_meta(dir, &mut meta);
+}
+
+fn write_all_fd(fd: libc::c_int, bytes: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        // SAFETY: offset is inside bytes and the count matches the remaining initialized slice.
+        let n = unsafe {
+            libc::write(
+                fd,
+                bytes[offset..].as_ptr().cast::<libc::c_void>(),
+                bytes.len() - offset,
+            )
+        };
+        if n > 0 {
+            offset += n.unsigned_abs();
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EAGAIN)
+                || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+            {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            return false;
+        }
+    }
+    true
+}
+
+fn handle_terminal_socket_cmd(master_fd: libc::c_int, child_pid: libc::pid_t, raw: &str) -> Value {
+    let Ok(cmd) = serde_json::from_str::<Value>(raw) else {
+        return json!({ "ok": false, "error": "Invalid terminal command." });
+    };
+    match cmd.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+        "interrupt" => {
+            if write_all_fd(master_fd, &[0x03]) {
+                json!({ "ok": true })
+            } else {
+                json!({ "ok": false, "error": "Failed to send interrupt to terminal." })
+            }
+        }
+        "line" => {
+            let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if text.contains('\0') || text.contains(['\r', '\n']) {
+                return json!({ "ok": false, "error": "Invalid line input." });
+            }
+            let payload = format!("{}\r", text);
+            if write_all_fd(master_fd, payload.as_bytes()) {
+                json!({ "ok": true })
+            } else {
+                json!({ "ok": false, "error": "Failed to write line to terminal." })
+            }
+        }
+        "keys" => {
+            let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if text.is_empty() || text.contains('\0') {
+                return json!({ "ok": false, "error": "Invalid keys input." });
+            }
+            if write_all_fd(master_fd, text.as_bytes()) {
+                json!({ "ok": true })
+            } else {
+                json!({ "ok": false, "error": "Failed to write keys to terminal." })
+            }
+        }
+        "resize" => {
+            let cols = cmd
+                .get("cols")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(120);
+            let rows = cmd
+                .get("rows")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(36);
+            let ws = libc::winsize {
+                ws_row: rows.max(5),
+                ws_col: cols.max(20),
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: The worker holds the master open and ws has the layout required by TIOCSWINSZ.
+            unsafe {
+                libc::ioctl(master_fd, libc::TIOCSWINSZ as _, &ws);
+            }
+            json!({ "ok": true })
+        }
+        "kill" => {
+            // SAFETY: The positive child PID identifies the new session leader and its process group.
+            unsafe {
+                libc::kill(-child_pid, libc::SIGTERM);
+            }
+            json!({ "ok": true })
+        }
+        _ => json!({ "ok": false, "error": "Unknown terminal command." }),
+    }
+}
+
+fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
+    let has_private_account = meta
+        .account_id
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_private_account {
+        return false;
+    }
+    let caller = caller_owner_user_id.trim();
+    let owner = meta.owner_user_id.as_deref().map(str::trim).unwrap_or("");
+    caller.is_empty() || owner.is_empty() || caller != owner
+}
+
+// ---------- Relay RPC handlers ----------
+
+pub fn handle_list_sessions(req_id: String, caller_owner_user_id: String) {
+    thread::spawn(move || {
+        let root = sessions_root();
+        let mut agents = Vec::new();
+        let mut terminals = Vec::new();
+
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(meta) = read_reconciled_meta(&path) else {
+                    continue;
+                };
+                if meta.kind == "agent" {
+                    let read_only = is_session_read_only_for(&meta, &caller_owner_user_id);
+                    agents.push(json!({
+                        "sessionId": meta.id,
+                        "providerSessionId": meta.provider_session_id,
+                        "kind": "chat",
+                        "source": "benri",
+                        "readOnly": read_only,
+                        "archived": meta.archived,
+                        "agentType": meta.provider,
+                        "state": meta.state,
+                        "title": meta.title,
+                        "worktreePath": meta.worktree_path,
+                        "lastPrompt": meta.last_prompt,
+                        "lastReply": meta.last_reply,
+                        "createdAt": meta.created_at,
+                        "updatedAt": meta.updated_at,
+                    }));
+                } else if meta.kind == "terminal" {
+                    let preview = read_terminal_preview(&path);
+                    terminals.push(json!({
+                        "handle": meta.id,
+                        "source": "benri",
+                        "archived": meta.archived,
+                        "worktreePath": meta.worktree_path,
+                        "title": meta.title,
+                        "status": meta.state,
+                        "cwd": meta.worktree_path,
+                        "command": meta.command,
+                        "preview": preview,
+                        "createdAt": meta.created_at,
+                        "updatedAt": meta.updated_at,
+                    }));
+                }
+            }
+        }
+
+        // Most recently updated first
+        agents.sort_by(|a, b| {
+            let ta = a["updatedAt"].as_f64().unwrap_or(0.0);
+            let tb = b["updatedAt"].as_f64().unwrap_or(0.0);
+            tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        terminals.sort_by(|a, b| {
+            let ta = a["updatedAt"].as_f64().unwrap_or(0.0);
+            let tb = b["updatedAt"].as_f64().unwrap_or(0.0);
+            tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        send(&json!({
+            "type": "rpc_result",
+            "reqId": req_id,
+            "ok": true,
+            "result": {
+                "agents": agents,
+                "terminals": terminals,
+            },
+        }));
+    });
+}
+
+pub struct AgentStart {
+    pub owner_user_id: String,
+    pub account_id: String,
+    pub provider: String,
+    pub worktree_path: String,
+    pub title: String,
+    pub prompt: String,
+}
+
+pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request: AgentStart) {
+    let AgentStart {
+        owner_user_id,
+        account_id,
+        provider,
+        worktree_path,
+        title,
+        prompt,
+    } = request;
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let bin_name = provider_cli_name(&provider)?;
+            if which(bin_name).is_none() {
+                return Err(format!("Install `{}` on the project server.", bin_name));
+            }
+            let wt = validate_worktree_path(&worktree_path)?;
+            if prompt.trim().is_empty() || prompt.contains('\0') {
+                return Err("Enter a prompt to start an agent.".to_string());
+            }
+            let env_overrides =
+                accounts.resolve_account_env(&owner_user_id, &provider, &account_id)?;
+
+            let session_id = format!("{}{}", AGENT_PREFIX, random_hex(8));
+            let dir = session_dir_for(&session_id)?;
+            ensure_dir_0700(&sessions_root())?;
+            ensure_dir_0700(&dir)?;
+
+            let now = unix_ts_secs();
+            let clean_title = if title.trim().is_empty() {
+                prompt
+                    .lines()
+                    .next()
+                    .unwrap_or(&provider)
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect()
+            } else {
+                title.trim().to_string()
+            };
+
+            let mut meta = SessionMeta {
+                id: session_id.clone(),
+                kind: "agent".to_string(),
+                provider: Some(provider.clone()),
+                owner_user_id: (!owner_user_id.trim().is_empty())
+                    .then(|| owner_user_id.trim().to_string()),
+                account_id: (!account_id.trim().is_empty()).then(|| account_id.trim().to_string()),
+                title: clean_title,
+                worktree_path: wt.to_string_lossy().into_owned(),
+                command: None,
+                provider_session_id: None,
+                state: "working".to_string(),
+                pid: None,
+                exit_code: None,
+                last_prompt: Some(prompt.clone()),
+                last_reply: None,
+                archived: false,
+                created_at: now,
+                updated_at: now,
+            };
+            write_json_atomic(&meta_path(&dir), &meta)?;
+            append_jsonl(
+                &events_path(&dir),
+                &TranscriptLogEvent {
+                    ts: now,
+                    kind: "message".to_string(),
+                    id: None,
+                    role: Some("user".to_string()),
+                    text: Some(prompt.clone()),
+                    name: None,
+                    state: None,
+                },
+            )?;
+            write_json_atomic(
+                &turn_spec_path(&dir),
+                &AgentTurnSpec {
+                    prompt,
+                    provider,
+                    worktree_path: meta.worktree_path.clone(),
+                    env_overrides,
+                    resume_session_id: None,
+                },
+            )?;
+
+            let pid = spawn_detached_worker("agent", &dir)?;
+            meta.pid = Some(pid);
+            let _ = write_json_atomic(&meta_path(&dir), &meta);
+            Ok(json!({ "sessionId": session_id, "meta": meta }))
+        };
+
+        match run() {
+            Ok(result) => send(&json!({
+                "type": "rpc_result",
+                "reqId": req_id,
+                "ok": true,
+                "result": result,
+            })),
+            Err(error) => send(&json!({
+                "type": "rpc_result",
+                "reqId": req_id,
+                "ok": false,
+                "error": error,
+            })),
+        }
+    });
+}
+
+pub fn handle_agent_send(
+    accounts: Arc<AccountManager>,
+    req_id: String,
+    owner_user_id: String,
+    session_id: String,
+    text: String,
+) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            if !is_benri_agent_id(&session_id) {
+                return Err("Invalid Benri agent session ID.".to_string());
+            }
+            if text.trim().is_empty() || text.contains('\0') {
+                return Err("Enter a text message.".to_string());
+            }
+            let dir = session_dir_for(&session_id)?;
+            let Some(mut meta) = read_reconciled_meta(&dir) else {
+                return Err("Agent session not found on server.".to_string());
+            };
+            if meta.kind != "agent" {
+                return Err("Target session is not an agent.".to_string());
+            }
+            if is_session_read_only_for(&meta, &owner_user_id) {
+                return Err(
+                    "This session uses another user's private AI account and is read-only for you."
+                        .to_string(),
+                );
+            }
+
+            if meta.state == "working" {
+                append_jsonl(
+                    &queue_path(&dir),
+                    &QueuedPrompt {
+                        text,
+                        ts: unix_ts_secs(),
+                    },
+                )?;
+                return Ok(json!({ "ok": true, "queued": true }));
+            }
+
+            let provider = meta
+                .provider
+                .clone()
+                .ok_or_else(|| "Agent provider metadata is missing.".to_string())?;
+            let resume_sid = meta.provider_session_id.clone().ok_or_else(|| {
+                "This agent session did not report a resumable session ID.".to_string()
+            })?;
+            let account_id = meta.account_id.clone().unwrap_or_default();
+            let env_overrides =
+                accounts.resolve_account_env(owner_user_id.trim(), &provider, &account_id)?;
+
+            let now = unix_ts_secs();
+            append_jsonl(
+                &events_path(&dir),
+                &TranscriptLogEvent {
+                    ts: now,
+                    kind: "message".to_string(),
+                    id: None,
+                    role: Some("user".to_string()),
+                    text: Some(text.clone()),
+                    name: None,
+                    state: None,
+                },
+            )?;
+            write_json_atomic(
+                &turn_spec_path(&dir),
+                &AgentTurnSpec {
+                    prompt: text.clone(),
+                    provider,
+                    worktree_path: meta.worktree_path.clone(),
+                    env_overrides,
+                    resume_session_id: Some(resume_sid),
+                },
+            )?;
+
+            meta.state = "working".to_string();
+            meta.last_prompt = Some(text);
+            meta.updated_at = now;
+            write_json_atomic(&meta_path(&dir), &meta)?;
+
+            let pid = spawn_detached_worker("agent", &dir)?;
+            meta.pid = Some(pid);
+            let _ = write_json_atomic(&meta_path(&dir), &meta);
+            Ok(json!({ "ok": true, "queued": false }))
+        };
+
+        match run() {
+            Ok(result) => send(&json!({
+                "type": "rpc_result",
+                "reqId": req_id,
+                "ok": true,
+                "result": result,
+            })),
+            Err(error) => send(&json!({
+                "type": "rpc_result",
+                "reqId": req_id,
+                "ok": false,
+                "error": error,
+            })),
+        }
+    });
+}
+
+pub fn handle_agent_stop(req_id: String, owner_user_id: String, session_id: String) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let dir = session_dir_for(&session_id)?;
+            let Some(mut meta) = read_reconciled_meta(&dir) else {
+                return Err("Agent session not found.".to_string());
+            };
+            if is_session_read_only_for(&meta, &owner_user_id) {
+                return Err(
+                    "This session uses another user's private AI account and is read-only for you."
+                        .to_string(),
+                );
+            }
+            if let Some(pid) = meta.pid {
+                if is_pid_alive(pid) {
+                    // SAFETY: is_pid_alive verified a positive worker PID. Negative targets its detached group.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGTERM);
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                }
+            }
+            meta.state = "exited".to_string();
+            meta.pid = None;
+            meta.updated_at = unix_ts_secs();
+            write_json_atomic(&meta_path(&dir), &meta)?;
+            Ok(json!({ "ok": true }))
+        };
+        match run() {
+            Ok(result) => send(
+                &json!({ "type": "rpc_result", "reqId": req_id, "ok": true, "result": result }),
+            ),
+            Err(error) => {
+                send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": error }))
+            }
+        }
+    });
+}
+
+pub fn handle_terminal_create(
+    req_id: String,
+    worktree_path: String,
+    title: String,
+    command: String,
+    cols: u16,
+    rows: u16,
+) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let wt = validate_worktree_path(&worktree_path)?;
+            if command.contains('\0') {
+                return Err("Invalid terminal startup command.".to_string());
+            }
+            let handle = format!("{}{}", TERMINAL_PREFIX, random_hex(8));
+            let dir = session_dir_for(&handle)?;
+            ensure_dir_0700(&sessions_root())?;
+            ensure_dir_0700(&dir)?;
+
+            let now = unix_ts_secs();
+            let default_title = wt
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| format!("{} shell", n))
+                .unwrap_or_else(|| "Terminal".to_string());
+            let clean_title = if title.trim().is_empty() {
+                default_title
+            } else {
+                title.trim().to_string()
+            };
+
+            let mut meta = SessionMeta {
+                id: handle.clone(),
+                kind: "terminal".to_string(),
+                provider: None,
+                owner_user_id: None,
+                account_id: None,
+                title: clean_title,
+                worktree_path: wt.to_string_lossy().into_owned(),
+                command: (!command.trim().is_empty()).then(|| command.trim().to_string()),
+                provider_session_id: None,
+                state: "running".to_string(),
+                pid: None,
+                exit_code: None,
+                last_prompt: None,
+                last_reply: None,
+                archived: false,
+                created_at: now,
+                updated_at: now,
+            };
+            write_json_atomic(&meta_path(&dir), &meta)?;
+            write_json_atomic(
+                &term_spec_path(&dir),
+                &TerminalSpec {
+                    worktree_path: meta.worktree_path.clone(),
+                    command,
+                    cols: cols.clamp(40, 300),
+                    rows: rows.clamp(10, 120),
+                },
+            )?;
+
+            let pid = spawn_detached_worker("terminal", &dir)?;
+            meta.pid = Some(pid);
+            let _ = write_json_atomic(&meta_path(&dir), &meta);
+            Ok(json!({ "handle": handle, "meta": meta }))
+        };
+
+        match run() {
+            Ok(result) => send(
+                &json!({ "type": "rpc_result", "reqId": req_id, "ok": true, "result": result }),
+            ),
+            Err(error) => {
+                send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": error }))
+            }
+        }
+    });
+}
+
+fn stop_session_process(dir: &Path, meta: &SessionMeta) {
+    if meta.kind == "terminal" {
+        let sock = term_socket_path(dir);
+        if let Ok(mut stream) = UnixStream::connect(&sock) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let _ = writeln!(stream, "{}", json!({ "kind": "kill" }));
+        }
+    }
+    if let Some(pid) = meta.pid {
+        if is_pid_alive(pid) {
+            // SAFETY: The worker PID is positive. Signal the detached group and the worker itself.
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+                libc::kill(pid, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            while is_pid_alive(pid) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(30));
+            }
+            if is_pid_alive(pid) {
+                // SAFETY: The worker is still live after the grace period. Its positive PID can be negated safely.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    if meta.kind == "terminal" {
+        let _ = fs::remove_file(term_socket_path(dir));
+    }
+}
+
+pub fn handle_terminal_kill(req_id: String, handle: String) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let dir = session_dir_for(&handle)?;
+            let sock = term_socket_path(&dir);
+            if let Ok(mut stream) = UnixStream::connect(&sock) {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = writeln!(stream, "{}", json!({ "kind": "kill" }));
+            } else if let Some(meta) = read_reconciled_meta(&dir) {
+                stop_session_process(&dir, &meta);
+            }
+            Ok(json!({ "ok": true }))
+        };
+        match run() {
+            Ok(result) => send(
+                &json!({ "type": "rpc_result", "reqId": req_id, "ok": true, "result": result }),
+            ),
+            Err(error) => {
+                send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": error }))
+            }
+        }
+    });
+}
+
+fn archive_session_dir(dir: &Path, owner_user_id: &str) -> Result<SessionMeta, String> {
+    let Some(meta) = read_reconciled_meta(dir) else {
+        return Err("Session not found on server.".to_string());
+    };
+    if is_session_read_only_for(&meta, owner_user_id) {
+        return Err(
+            "This session uses another user's private AI account and cannot be modified by you."
+                .to_string(),
+        );
+    }
+    stop_session_process(dir, &meta);
+    let mut updated = read_reconciled_meta(dir).unwrap_or(meta);
+    updated.archived = true;
+    updated.state = "exited".to_string();
+    updated.pid = None;
+    updated.updated_at = unix_ts_secs();
+    write_json_atomic(&meta_path(dir), &updated)?;
+    Ok(updated)
+}
+
+fn delete_session_dir(dir: &Path, owner_user_id: &str) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if let Some(meta) = read_reconciled_meta(dir) {
+        if is_session_read_only_for(&meta, owner_user_id) {
+            return Err(
+                "This session uses another user's private AI account and cannot be deleted by you."
+                    .to_string(),
+            );
+        }
+        stop_session_process(dir, &meta);
+    }
+    let _ = fs::remove_file(term_socket_path(dir));
+    fs::remove_dir_all(dir).map_err(|e| format!("Failed to delete session logs: {}", e))
+}
+
+pub fn handle_session_archive(req_id: String, owner_user_id: String, id: String) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let dir = session_dir_for(&id)?;
+            archive_session_dir(&dir, &owner_user_id)?;
+            Ok(json!({ "ok": true, "archived": true }))
+        };
+        match run() {
+            Ok(result) => send(
+                &json!({ "type": "rpc_result", "reqId": req_id, "ok": true, "result": result }),
+            ),
+            Err(error) => {
+                send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": error }))
+            }
+        }
+    });
+}
+
+pub fn handle_session_delete(req_id: String, owner_user_id: String, id: String) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let dir = session_dir_for(&id)?;
+            delete_session_dir(&dir, &owner_user_id)?;
+            Ok(json!({ "ok": true, "deleted": true }))
+        };
+        match run() {
+            Ok(result) => send(
+                &json!({ "type": "rpc_result", "reqId": req_id, "ok": true, "result": result }),
+            ),
+            Err(error) => {
+                send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": error }))
+            }
+        }
+    });
+}
+
+pub fn send_benri_terminal_input(handle: &str, input: &Value) -> Result<String, String> {
+    let dir = session_dir_for(handle)?;
+    let sock = term_socket_path(&dir);
+    let mut stream = UnixStream::connect(&sock)
+        .map_err(|_| "This terminal is no longer running.".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let payload = serde_json::to_string(input).map_err(|e| e.to_string())?;
+    writeln!(stream, "{}", payload).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+
+    let mut resp_line = String::new();
+    let mut reader = BufReader::new(stream);
+    reader
+        .read_line(&mut resp_line)
+        .map_err(|e| e.to_string())?;
+    let resp: Value = serde_json::from_str(resp_line.trim())
+        .map_err(|_| "Unconfirmed terminal input.".to_string())?;
+    if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(json!({
+            "ok": true,
+            "result": { "send": { "accepted": true, "handle": handle } }
+        })
+        .to_string())
+    } else {
+        Err(resp
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Terminal rejected input.")
+            .to_string())
+    }
+}
+
+// ---------- Live Subscriptions ----------
+
+fn wait_stop(stop: &AtomicBool, dur: Duration) {
+    let deadline = Instant::now() + dur;
+    while !stop.load(Ordering::SeqCst)
+        && !SHUTDOWN.load(Ordering::SeqCst)
+        && Instant::now() < deadline
+    {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(rem.min(Duration::from_millis(80)));
+    }
+}
+
+pub fn start_benri_agent_sub(
+    sub_id: String,
+    session_id: String,
+    caller_owner_user_id: String,
+    stop: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        let dir = match session_dir_for(&session_id) {
+            Ok(d) => d,
+            Err(e) => {
+                send(&json!({ "type": "agent_error", "subId": sub_id, "error": e }));
+                return;
+            }
+        };
+
+        let mut last_hash: Option<String> = None;
+        while !stop.load(Ordering::SeqCst) && !SHUTDOWN.load(Ordering::SeqCst) {
+            let Some(meta) = read_reconciled_meta(&dir) else {
+                send(&json!({
+                    "type": "agent_error",
+                    "subId": sub_id,
+                    "error": "Benri agent session not found on server.",
+                }));
+                return;
+            };
+            let entries = read_agent_entries(&dir);
+            let read_only = is_session_read_only_for(&meta, &caller_owner_user_id);
+            let payload = json!({
+                "state": meta.state,
+                "providerSessionId": meta.provider_session_id,
+                "readOnly": read_only,
+                "entries": entries,
+            });
+            let digest = sha256_hex(payload.to_string().as_bytes());
+            if last_hash.as_deref() != Some(digest.as_str()) {
+                last_hash = Some(digest);
+                send(&json!({
+                    "type": "benri_agent_state",
+                    "subId": sub_id,
+                    "sessionId": session_id,
+                    "providerSessionId": meta.provider_session_id,
+                    "readOnly": read_only,
+                    "state": meta.state,
+                    "entries": payload["entries"],
+                    "limited": false,
+                    "source": "benri session log",
+                }));
+            }
+            let delay = if meta.state == "working" {
+                Duration::from_millis(350)
+            } else {
+                Duration::from_millis(1200)
+            };
+            wait_stop(&stop, delay);
+        }
+    });
+}
+
+/// Decode raw PTY bytes into a valid UTF-8 string while preserving all ANSI/VT escape sequences.
+/// When `hold_incomplete` is true, an incomplete 1..3-byte UTF-8 sequence at the tail is left
+/// unconsumed so the next read can complete it cleanly without producing U+FFFD.
+fn decode_pty_utf8_prefix(bytes: &[u8], hold_incomplete: bool) -> (String, usize) {
+    let mut out = String::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        match std::str::from_utf8(&bytes[pos..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pos = bytes.len();
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&bytes[pos..pos + valid_len]) {
+                        out.push_str(valid);
+                    }
+                    pos += valid_len;
+                }
+                match err.error_len() {
+                    Some(bad_len) => {
+                        out.push('\u{FFFD}');
+                        pos += bad_len;
+                    }
+                    None => {
+                        if hold_incomplete {
+                            break;
+                        }
+                        out.push('\u{FFFD}');
+                        pos = bytes.len();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (out, pos)
+}
+
+fn read_pty_chunk(
+    out_path: &Path,
+    sent_initial: bool,
+    mut last_offset: u64,
+    status: &str,
+) -> (String, u64, bool) {
+    let mut has_more = false;
+    const MAX_REPLAY_BYTES: u64 = 256 * 1024;
+    const MAX_CHUNK_BYTES: usize = 64 * 1024;
+
+    let mut raw_bytes = Vec::new();
+    let mut truncated_initial = false;
+    if let Ok(mut f) = File::open(out_path) {
+        if let Ok(md) = f.metadata() {
+            let len = md.len();
+            if !sent_initial {
+                let start = len.saturating_sub(MAX_REPLAY_BYTES);
+                truncated_initial = start > 0;
+                last_offset = start;
+            }
+            if len > last_offset {
+                let avail = usize::try_from(len - last_offset).unwrap_or(usize::MAX);
+                let to_read = avail.min(MAX_CHUNK_BYTES);
+                has_more = avail > to_read;
+                raw_bytes.resize(to_read, 0);
+                if f.seek(SeekFrom::Start(last_offset)).is_ok() {
+                    if let Ok(n) = f.read(&mut raw_bytes) {
+                        raw_bytes.truncate(n);
+                    } else {
+                        raw_bytes.clear();
+                    }
+                } else {
+                    raw_bytes.clear();
+                }
+            }
+        }
+    }
+
+    // When truncating a large initial log, advance to the first newline so
+    // replay never begins mid-ANSI escape sequence or mid-UTF-8 character.
+    let mut slice_start = 0usize;
+    if truncated_initial && !raw_bytes.is_empty() {
+        let scan_limit = raw_bytes.len().min(2048);
+        if let Some(nl) = raw_bytes[..scan_limit].iter().position(|&b| b == b'\n') {
+            slice_start = nl + 1;
+            last_offset += slice_start as u64;
+        }
+    }
+
+    let hold_incomplete = status == "running" || has_more;
+    let (raw_chunk, consumed) = if slice_start < raw_bytes.len() {
+        decode_pty_utf8_prefix(&raw_bytes[slice_start..], hold_incomplete)
+    } else {
+        (String::new(), 0)
+    };
+    last_offset += consumed as u64;
+    (raw_chunk, last_offset, has_more)
+}
+
+fn read_terminal_lines(
+    out_path: &Path,
+    sent_initial: bool,
+    mut last_offset: u64,
+) -> (Vec<String>, u64) {
+    let mut new_bytes = Vec::new();
+    if let Ok(mut f) = File::open(out_path) {
+        if let Ok(md) = f.metadata() {
+            let len = md.len();
+            if !sent_initial {
+                let start = len.saturating_sub(256 * 1024);
+                let _ = f.seek(SeekFrom::Start(start));
+                let _ = f.read_to_end(&mut new_bytes);
+                last_offset = len;
+            } else if len > last_offset {
+                let _ = f.seek(SeekFrom::Start(last_offset));
+                let _ = f.read_to_end(&mut new_bytes);
+                last_offset = len;
+            }
+        }
+    }
+    let lines = if new_bytes.is_empty() {
+        Vec::new()
+    } else {
+        clean_terminal_lines(&String::from_utf8_lossy(&new_bytes))
+    };
+    (lines, last_offset)
+}
+
+fn terminal_screen(out_path: &Path) -> Vec<String> {
+    let mut buf = Vec::new();
+    if let Ok(mut f) = File::open(out_path) {
+        if let Ok(md) = f.metadata() {
+            let start = md.len().saturating_sub(128 * 1024);
+            let _ = f.seek(SeekFrom::Start(start));
+            let _ = f.read_to_end(&mut buf);
+        }
+    }
+    let all_lines = clean_terminal_lines(&String::from_utf8_lossy(&buf));
+    if all_lines.len() > 250 {
+        all_lines[all_lines.len() - 250..].to_vec()
+    } else {
+        all_lines
+    }
+}
+
+pub fn start_benri_terminal_sub(
+    sub_id: String,
+    handle: String,
+    mode: String,
+    stop: Arc<AtomicBool>,
+) -> thread::Thread {
+    let reader = thread::spawn(move || {
+        let dir = match session_dir_for(&handle) {
+            Ok(d) => d,
+            Err(e) => {
+                send(&json!({ "type": "terminal_error", "subId": sub_id, "error": e }));
+                return;
+            }
+        };
+
+        let mut last_hash: Option<String> = None;
+        let mut last_offset: u64 = 0;
+        let mut last_status: Option<String> = None;
+        let mut cached_status: Option<String> = None;
+        let mut last_meta_check: Option<Instant> = None;
+        let mut sent_initial = false;
+
+        while !stop.load(Ordering::SeqCst) && !SHUTDOWN.load(Ordering::SeqCst) {
+            let need_meta = cached_status.is_none()
+                || last_meta_check
+                    .map(|t| t.elapsed() >= Duration::from_millis(400))
+                    .unwrap_or(true);
+            if need_meta {
+                let Some(meta) = read_reconciled_meta(&dir) else {
+                    send(&json!({
+                        "type": "terminal_error",
+                        "subId": sub_id,
+                        "error": "Benri terminal session not found on server.",
+                    }));
+                    return;
+                };
+                cached_status = Some(meta.state);
+                last_meta_check = Some(Instant::now());
+            }
+            let status = cached_status
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string());
+            let out_path = term_output_path(&dir);
+            let mut has_more = false;
+
+            if mode == "pty" {
+                let (raw_chunk, next_offset, more) =
+                    read_pty_chunk(&out_path, sent_initial, last_offset, &status);
+                last_offset = next_offset;
+                has_more = more;
+
+                if !sent_initial
+                    || !raw_chunk.is_empty()
+                    || last_status.as_deref() != Some(status.as_str())
+                {
+                    let is_reset = !sent_initial;
+                    sent_initial = true;
+                    last_status = Some(status.clone());
+                    send(&json!({
+                        "type": "terminal_data",
+                        "subId": sub_id,
+                        "handle": handle,
+                        "mode": "pty",
+                        "reset": is_reset,
+                        "status": status,
+                        "source": "benri pty",
+                        "raw": raw_chunk,
+                    }));
+                }
+            } else if mode == "stream" {
+                let (lines, next_offset) =
+                    read_terminal_lines(&out_path, sent_initial, last_offset);
+                last_offset = next_offset;
+                if !sent_initial
+                    || !lines.is_empty()
+                    || last_status.as_deref() != Some(status.as_str())
+                {
+                    let is_reset = !sent_initial;
+                    sent_initial = true;
+                    last_status = Some(status.clone());
+                    send(&json!({
+                        "type": "terminal_data",
+                        "subId": sub_id,
+                        "handle": handle,
+                        "mode": "stream",
+                        "reset": is_reset,
+                        "status": status,
+                        "source": "benri pty log",
+                        "lines": lines,
+                    }));
+                }
+            } else {
+                let tail = terminal_screen(&out_path);
+                let digest_input = format!("{}\n{}", status, tail.join("\n"));
+                let digest = sha256_hex(digest_input.as_bytes());
+                if last_hash.as_deref() != Some(digest.as_str()) {
+                    last_hash = Some(digest);
+                    send(&json!({
+                        "type": "terminal_data",
+                        "subId": sub_id,
+                        "handle": handle,
+                        "mode": "screen",
+                        "reset": true,
+                        "status": status,
+                        "source": "benri pty screen",
+                        "lines": tail,
+                    }));
+                }
+            }
+
+            if has_more {
+                continue;
+            }
+            let delay = if status == "running" {
+                if mode == "pty" {
+                    Duration::from_millis(35)
+                } else {
+                    Duration::from_millis(250)
+                }
+            } else {
+                Duration::from_millis(1000)
+            };
+            thread::park_timeout(delay);
+        }
+    });
+    reader.thread().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_benri_session_and_terminal_ids() {
+        assert!(is_benri_agent_id("benri-agent-0123abcd"));
+        assert!(is_benri_terminal_handle("benri-term-99ff0011"));
+        assert!(!is_benri_agent_id("benri-agent-../etc"));
+        assert!(!is_benri_agent_id("orca_session_123"));
+        assert!(!is_benri_terminal_handle("benri-term-"));
+        assert!(!is_benri_terminal_handle("term-1"));
+    }
+
+    #[test]
+    fn parses_claude_stream_json_and_coalesces_tool_states() {
+        let dir = std::env::temp_dir().join(format!("benri-test-claude-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let lines = [
+            r#"{"type":"system","subtype":"init","session_id":"claude-sid-1"}"#,
+            r#"{"type":"assistant","session_id":"claude-sid-1","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","is_error":false}]}}"#,
+            r#"{"type":"assistant","session_id":"claude-sid-1","message":{"content":[{"type":"text","text":"All tests pass."}]}}"#,
+            r#"{"type":"result","session_id":"claude-sid-1","result":"All tests pass.","is_error":false}"#,
+        ];
+
+        let mut sid = None;
+        let mut emitted = false;
+        for line in lines {
+            let parsed = parse_agent_stream_line("claude", line, emitted);
+            if parsed.session_id.is_some() {
+                sid = parsed.session_id;
+            }
+            if parsed.emitted_assistant_text {
+                emitted = true;
+            }
+            for ev in parsed.events {
+                append_jsonl(&events_path(&dir), &ev).unwrap();
+            }
+        }
+
+        assert_eq!(sid.as_deref(), Some("claude-sid-1"));
+        let entries = read_agent_entries(&dir);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            json!({"kind": "tool", "name": "shell", "state": "completed"})
+        );
+        assert_eq!(
+            entries[1],
+            json!({"kind": "message", "role": "assistant", "text": "All tests pass."})
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_codex_jsonl_events_and_thread_id() {
+        let dir = std::env::temp_dir().join(format!("benri-test-codex-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let lines = [
+            r#"{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000001"}"#,
+            r#"{"type":"item.started","item":{"id":"cmd_1","type":"command_execution","command":"bun test"}}"#,
+            r#"{"type":"item.completed","item":{"id":"cmd_1","type":"command_execution","status":"failed","exit_code":1}}"#,
+            r#"{"type":"item.completed","item":{"id":"msg_1","type":"agent_message","text":"Fixed the failing assertion."}}"#,
+        ];
+
+        let mut sid = None;
+        let mut emitted = false;
+        for line in lines {
+            let parsed = parse_agent_stream_line("codex", line, emitted);
+            if parsed.session_id.is_some() {
+                sid = parsed.session_id;
+            }
+            if parsed.emitted_assistant_text {
+                emitted = true;
+            }
+            for ev in parsed.events {
+                append_jsonl(&events_path(&dir), &ev).unwrap();
+            }
+        }
+
+        assert_eq!(sid.as_deref(), Some("00000000-0000-4000-8000-000000000001"));
+        let entries = read_agent_entries(&dir);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            json!({"kind": "tool", "name": "shell", "state": "failed"})
+        );
+        assert_eq!(
+            entries[1],
+            json!({"kind": "message", "role": "assistant", "text": "Fixed the failing assertion."})
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marks_private_account_sessions_read_only_for_other_users() {
+        let now = unix_ts_secs();
+        let private_meta = SessionMeta {
+            id: "benri-agent-priv0001".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("claude".to_string()),
+            owner_user_id: Some("user-alice".to_string()),
+            account_id: Some("acc-1".to_string()),
+            title: "Task".to_string(),
+            worktree_path: "/tmp".to_string(),
+            command: None,
+            provider_session_id: Some("sid-1".to_string()),
+            state: "done".to_string(),
+            pid: None,
+            exit_code: Some(0),
+            last_prompt: None,
+            last_reply: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        assert!(!is_session_read_only_for(&private_meta, "user-alice"));
+        assert!(is_session_read_only_for(&private_meta, "user-bob"));
+        assert!(is_session_read_only_for(&private_meta, ""));
+
+        let server_default_meta = SessionMeta {
+            account_id: None,
+            ..private_meta
+        };
+        assert!(!is_session_read_only_for(&server_default_meta, "user-bob"));
+        assert!(!is_session_read_only_for(&server_default_meta, ""));
+    }
+
+    #[test]
+    fn cleans_ansi_and_carriage_returns_in_terminal_logs() {
+        let raw = "\x1b[32mhello\x1b[0m\r\nprogress 10%\rprogress 100%\r\n";
+        assert_eq!(clean_terminal_lines(raw), vec!["hello", "progress 100%"]);
+    }
+
+    #[test]
+    fn decodes_raw_pty_utf8_prefix_preserving_ansi_and_split_multibyte() {
+        // "\x1b[32m→\x1b[0m" where '→' is [0xE2, 0x86, 0x92]
+        let mut partial = b"\x1b[32mok ".to_vec();
+        partial.extend_from_slice(&[0xE2, 0x86]); // incomplete 3-byte char at end
+
+        // While running, hold back the incomplete 2 bytes
+        let (text, consumed) = decode_pty_utf8_prefix(&partial, true);
+        assert_eq!(text, "\x1b[32mok ");
+        assert_eq!(consumed, b"\x1b[32mok ".len());
+
+        // When the next byte arrives, decode the rest cleanly
+        let mut rest = partial[consumed..].to_vec();
+        rest.extend_from_slice(&[0x92, b'\x1b', b'[', b'0', b'm']);
+        let (text2, consumed2) = decode_pty_utf8_prefix(&rest, true);
+        assert_eq!(text2, "→\x1b[0m");
+        assert_eq!(consumed2, rest.len());
+
+        // Invalid interior byte is replaced with U+FFFD without stalling
+        let (text3, consumed3) = decode_pty_utf8_prefix(b"a\xffb", true);
+        assert_eq!(text3, "a\u{FFFD}b");
+        assert_eq!(consumed3, 3);
+    }
+
+    #[test]
+    fn parses_antigravity_stream_json_and_plain_text_fallback() {
+        let dir = std::env::temp_dir().join(format!("benri-test-agy-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let lines = [
+            r#"{"type":"system","conversationId":"agy-conv-42"}"#,
+            r#"{"type":"tool_call","id":"call_1","name":"read_file","state":"running"}"#,
+            r#"{"type":"tool_result","tool_use_id":"call_1","is_error":false}"#,
+            r#"{"type":"result","conversationId":"agy-conv-42","result":"Summary ready."}"#,
+            "plain text line",
+        ];
+
+        let mut sid = None;
+        let mut emitted = false;
+        for line in lines {
+            let parsed = parse_agent_stream_line("antigravity", line, emitted);
+            if parsed.session_id.is_some() {
+                sid = parsed.session_id;
+            }
+            if parsed.emitted_assistant_text {
+                emitted = true;
+            }
+            for ev in parsed.events {
+                append_jsonl(&events_path(&dir), &ev).unwrap();
+            }
+        }
+
+        assert_eq!(sid.as_deref(), Some("agy-conv-42"));
+        let entries = read_agent_entries(&dir);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[0],
+            json!({"kind": "tool", "name": "read_file", "state": "completed"})
+        );
+        assert_eq!(
+            entries[1],
+            json!({"kind": "message", "role": "assistant", "text": "Summary ready."})
+        );
+        assert_eq!(
+            entries[2],
+            json!({"kind": "message", "role": "assistant", "text": "plain text line"})
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runs_terminal_worker_with_pty_logging_and_socket_input() {
+        let dir = std::env::temp_dir().join(format!("benri-test-term-{}", random_hex(6)));
+        let wt = std::env::temp_dir().join(format!("benri-test-wt-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&wt).unwrap();
+
+        let now = unix_ts_secs();
+        let meta = SessionMeta {
+            id: "benri-term-test0001".to_string(),
+            kind: "terminal".to_string(),
+            provider: None,
+            owner_user_id: None,
+            account_id: None,
+            title: "Test shell".to_string(),
+            worktree_path: wt.to_string_lossy().into_owned(),
+            command: Some("/bin/sh".to_string()),
+            provider_session_id: None,
+            state: "running".to_string(),
+            pid: None,
+            exit_code: None,
+            last_prompt: None,
+            last_reply: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        write_json_atomic(
+            &term_spec_path(&dir),
+            &TerminalSpec {
+                worktree_path: wt.to_string_lossy().into_owned(),
+                command: "/bin/sh".to_string(),
+                cols: 80,
+                rows: 24,
+            },
+        )
+        .unwrap();
+
+        let worker_dir = dir.clone();
+        let handle = thread::spawn(move || run_terminal_worker(&worker_dir));
+
+        // Wait for input.sock to appear
+        let sock = term_socket_path(&dir);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !sock.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sock.exists(), "terminal socket did not appear");
+
+        // Send a command and exit over the control socket
+        let send_cmd = |payload: Value| {
+            let mut stream = UnixStream::connect(&sock).unwrap();
+            writeln!(stream, "{}", payload).unwrap();
+            let mut resp = String::new();
+            BufReader::new(stream).read_line(&mut resp).unwrap();
+            let parsed: Value = serde_json::from_str(resp.trim()).unwrap();
+            assert_eq!(parsed["ok"], json!(true));
+        };
+        send_cmd(json!({ "kind": "line", "text": "echo BENRI_PTY_MARKER" }));
+        send_cmd(json!({ "kind": "line", "text": "exit 0" }));
+
+        handle.join().unwrap();
+
+        let output = fs::read_to_string(term_output_path(&dir)).unwrap();
+        assert!(
+            output.contains("BENRI_PTY_MARKER"),
+            "output was: {}",
+            output
+        );
+        let final_meta = read_meta(&dir).unwrap();
+        assert_eq!(final_meta.state, "exited");
+        assert_eq!(final_meta.exit_code, Some(0));
+        assert!(!sock.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn runs_startup_command_in_interactive_shell_and_stays_alive() {
+        let dir = std::env::temp_dir().join(format!("benri-test-startup-{}", random_hex(6)));
+        let wt = std::env::temp_dir().join(format!("benri-test-wt-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&wt).unwrap();
+
+        let now = unix_ts_secs();
+        let meta = SessionMeta {
+            id: "benri-term-start001".to_string(),
+            kind: "terminal".to_string(),
+            provider: None,
+            owner_user_id: None,
+            account_id: None,
+            title: "Startup shell".to_string(),
+            worktree_path: wt.to_string_lossy().into_owned(),
+            command: Some("echo BENRI_STARTUP_OK".to_string()),
+            provider_session_id: None,
+            state: "running".to_string(),
+            pid: None,
+            exit_code: None,
+            last_prompt: None,
+            last_reply: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        write_json_atomic(
+            &term_spec_path(&dir),
+            &TerminalSpec {
+                worktree_path: wt.to_string_lossy().into_owned(),
+                command: "echo BENRI_STARTUP_OK".to_string(),
+                cols: 80,
+                rows: 24,
+            },
+        )
+        .unwrap();
+
+        let worker_dir = dir.clone();
+        let handle = thread::spawn(move || run_terminal_worker(&worker_dir));
+
+        let sock = term_socket_path(&dir);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(out) = fs::read_to_string(term_output_path(&dir)) {
+                if out.contains("BENRI_STARTUP_OK") {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+
+        // Terminal should STILL be running after the startup command completed!
+        assert!(
+            sock.exists(),
+            "terminal exited prematurely after startup command"
+        );
+        assert_eq!(read_meta(&dir).unwrap().state, "running");
+
+        let send_cmd = |payload: Value| {
+            let mut stream = UnixStream::connect(&sock).unwrap();
+            writeln!(stream, "{}", payload).unwrap();
+            let mut resp = String::new();
+            BufReader::new(stream).read_line(&mut resp).unwrap();
+            let parsed: Value = serde_json::from_str(resp.trim()).unwrap();
+            assert_eq!(parsed["ok"], json!(true));
+        };
+        send_cmd(json!({ "kind": "line", "text": "echo STILL_ALIVE_AFTER_STARTUP" }));
+        send_cmd(json!({ "kind": "line", "text": "exit 0" }));
+
+        handle.join().unwrap();
+
+        let output = fs::read_to_string(term_output_path(&dir)).unwrap();
+        assert!(
+            output.contains("BENRI_STARTUP_OK"),
+            "output was: {}",
+            output
+        );
+        assert!(
+            output.contains("STILL_ALIVE_AFTER_STARTUP"),
+            "output was: {}",
+            output
+        );
+        let final_meta = read_meta(&dir).unwrap();
+        assert_eq!(final_meta.state, "exited");
+        assert_eq!(final_meta.exit_code, Some(0));
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn archives_and_deletes_sessions_respecting_private_account_ownership() {
+        let dir = std::env::temp_dir().join(format!("benri-test-arch-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let now = unix_ts_secs();
+        let meta = SessionMeta {
+            id: "benri-term-arch0001".to_string(),
+            kind: "terminal".to_string(),
+            provider: None,
+            owner_user_id: None,
+            account_id: None,
+            title: "Disposable".to_string(),
+            worktree_path: "/tmp".to_string(),
+            command: Some("ls".to_string()),
+            provider_session_id: None,
+            state: "exited".to_string(),
+            pid: None,
+            exit_code: Some(0),
+            last_prompt: None,
+            last_reply: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        fs::write(term_output_path(&dir), "kept log\n").unwrap();
+
+        let archived = archive_session_dir(&dir, "").unwrap();
+        assert!(archived.archived);
+        assert!(term_output_path(&dir).exists());
+
+        delete_session_dir(&dir, "").unwrap();
+        assert!(!dir.exists());
+
+        // Private agent session refuses deletion by another user
+        let priv_dir = std::env::temp_dir().join(format!("benri-test-privdel-{}", random_hex(6)));
+        fs::create_dir_all(&priv_dir).unwrap();
+        let priv_meta = SessionMeta {
+            id: "benri-agent-privdel1".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("claude".to_string()),
+            owner_user_id: Some("alice".to_string()),
+            account_id: Some("acc-1".to_string()),
+            ..meta
+        };
+        write_json_atomic(&meta_path(&priv_dir), &priv_meta).unwrap();
+        assert!(delete_session_dir(&priv_dir, "bob").is_err());
+        assert!(priv_dir.exists());
+        assert!(delete_session_dir(&priv_dir, "alice").is_ok());
+        assert!(!priv_dir.exists());
+    }
+}

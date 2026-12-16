@@ -1,0 +1,158 @@
+import { Plus, Server } from 'lucide-react';
+import { lazy, Suspense } from 'react';
+import { ProjectHeader } from './components/ProjectHeader';
+import {
+  DashboardToolbar,
+  ProjectAlerts,
+  ProjectContainers,
+  ProjectTerminals,
+} from './components/ProjectPanels';
+import { ProjectSidebar } from './components/ProjectSidebar';
+import { SessionDialogs } from './components/SessionDialogs';
+import { UsageFooter } from './components/UsageFooter';
+import { WorkspaceNotices } from './components/WorkspaceCreation';
+import { WorkspaceSection } from './components/WorkspaceSection';
+import { formatTime } from './format-time';
+import { type ProjectViewProps, useDashboard } from './use-dashboard';
+
+const ProjectSettings = lazy(() =>
+  import('./components/ProjectSettings').then((module) => ({ default: module.ProjectSettings }))
+);
+
+function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
+  const {
+    workspaceCreation,
+    snapshot,
+    tasksSnap,
+    setSkillRun,
+    selectedGomindStatus,
+    autoRefresh,
+    isSelectedPolling,
+    setHistoryOpen,
+    setSettings,
+    handleDeleteProject,
+  } = dashboard;
+
+  return (
+    <>
+      <WorkspaceNotices
+        {...workspaceCreation}
+        onRetry={(taskId, workspaceId, previous) => {
+          const workspace = snapshot?.workspaces.find((item) => item.id === workspaceId);
+          const task = tasksSnap?.tasks.find((item) => item.id === taskId);
+          if (task && workspace)
+            setSkillRun({ projectId: selectedProject.id, task, workspace, previous });
+        }}
+      />
+      <ProjectHeader
+        key={selectedProject.id}
+        project={selectedProject}
+        snapshot={snapshot}
+        gomind={selectedGomindStatus}
+        autoRefresh={autoRefresh}
+        polling={isSelectedPolling}
+        updatedAt={formatTime(snapshot?.fetchedAt)}
+        onHistory={() => setHistoryOpen(true)}
+        onSettings={(section) => setSettings({ project: selectedProject, section })}
+        onDelete={() => void handleDeleteProject(selectedProject)}
+      />
+
+      <div className="main-scroll">
+        {/* Connection / Runtime alerts */}
+        <ProjectAlerts dashboard={dashboard} selectedProject={selectedProject} />
+
+        {/* Navigation Tabs + Search */}
+        <DashboardToolbar dashboard={dashboard} />
+
+        {/* Overview & Workspaces */}
+        <WorkspaceSection dashboard={dashboard} selectedProject={selectedProject} />
+
+        {/* Terminals Flat Table */}
+        <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />
+
+        {/* Overview & Containers */}
+        <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
+      </div>
+    </>
+  );
+}
+
+export function App() {
+  const dashboard = useDashboard();
+  const {
+    settings,
+    setSettings,
+    selectedProject,
+    snapshot,
+    selectedGomindUser,
+    autoRefresh,
+    nowMs,
+    refreshGomindStatuses,
+    handleSaveProject,
+  } = dashboard;
+  // Keep the dashboard mounted so returning restores scroll, expanded cards and chat drafts.
+  const shell = (
+    <div className="app-shell" hidden={!!settings}>
+      {/* Sidebar */}
+      <ProjectSidebar dashboard={dashboard} />
+
+      {/* Main Content */}
+      <main className="main-pane">
+        {!selectedProject ? (
+          <div className="empty-state">
+            <div className="empty-icon">
+              <Server size={26} />
+            </div>
+            <h2>Monitor Your Software Factory</h2>
+            <p>
+              Connect to remote build servers over SSH or Tailscale to track container health, Git
+              worktrees, and optional Orca terminals and agents from one dashboard.
+            </p>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setSettings({ project: null, section: 'connection' })}
+            >
+              <Plus size={15} />
+              Add Your First Project
+            </button>
+          </div>
+        ) : (
+          <SelectedProject dashboard={dashboard} selectedProject={selectedProject} />
+        )}
+        {selectedProject && (
+          <UsageFooter
+            project={selectedProject}
+            relayConnected={snapshot?.relay?.state === 'connected'}
+            ownerUserId={selectedGomindUser?.id ?? null}
+            visible={!settings}
+            autoRefresh={autoRefresh}
+            nowMs={nowMs}
+            onManageAccounts={() => setSettings({ project: selectedProject, section: 'providers' })}
+          />
+        )}
+      </main>
+
+      <SessionDialogs dashboard={dashboard} />
+    </div>
+  );
+
+  return (
+    <>
+      {shell}
+      {settings && (
+        <Suspense fallback={<output className="empty-state">Loading project settings…</output>}>
+          <ProjectSettings
+            initial={settings.project}
+            initialSection={settings.section}
+            onClose={() => {
+              setSettings(null);
+              void refreshGomindStatuses();
+            }}
+            onSave={handleSaveProject}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}

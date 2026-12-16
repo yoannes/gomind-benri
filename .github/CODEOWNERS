@@ -1,0 +1,25 @@
+# Review the project rules, release inputs and privileged interfaces.
+# Add another eligible maintainer before requiring approval on owner-authored PRs.
+/.github/                             @yoannes
+/.codex/                              @yoannes
+/.editorconfig                        @yoannes
+/biome.jsonc                          @yoannes
+/lefthook.toml                        @yoannes
+/code-review/                         @yoannes
+/AGENTS.md                            @yoannes
+/CLAUDE.md                            @yoannes
+/CONTRIBUTING.md                      @yoannes
+/CODE_OF_CONDUCT.md                   @yoannes
+/SECURITY.md                          @yoannes
+/LICENSE                              @yoannes
+/THIRD_PARTY_NOTICES.md               @yoannes
+/RELEASING.md                         @yoannes
+
+/scripts/                             @yoannes
+/package.json                         @yoannes
+/bun.lock                             @yoannes
+/tsconfig*.json                       @yoannes
+/vite.config.ts                       @yoannes
+/relay/                               @yoannes
+/electron/                            @yoannes
+/src/shared/types.ts                  @yoannes

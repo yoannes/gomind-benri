@@ -1,0 +1,109 @@
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { sendAgentMessage } from '../electron/services/orca';
+import * as ssh from '../electron/services/ssh';
+import type { AgentMessageRequest, ProjectConfig } from '../src/shared/types';
+
+const project: ProjectConfig = {
+  id: 'project',
+  name: 'Test',
+  connectionType: 'ssh',
+  serverAddress: '',
+  orcaMode: 'local-environment',
+  orcaEnvironment: 'Paired host',
+  orcaBinaryPath: '/mock/Orca CLI',
+  pollIntervalSec: 10,
+  createdAt: '',
+  updatedAt: '',
+};
+const request: AgentMessageRequest = {
+  projectId: project.id,
+  sessionId: 'session-1',
+  now: false,
+  text: "--now\nDon't expand $HOME or `pwd` or $(pwd).\n日本語",
+};
+const response: ssh.ExecResult = {
+  ok: true,
+  stdout: '{"ok":true,"result":{"accepted":true,"queued":true}}',
+  stderr: '',
+  exitCode: 0,
+  durationMs: 5,
+  error: null,
+};
+
+afterEach(() => mock.restore());
+
+describe('Orca chat replies', () => {
+  it('uses the selected session and paired environment and queues by default', async () => {
+    const local = spyOn(ssh, 'execLocal').mockResolvedValue(response);
+    expect(await sendAgentMessage(project, request)).toEqual({ ok: true, queued: true });
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(local.mock.calls[0][0]).toBe(project.orcaBinaryPath);
+    expect(local.mock.calls[0][1]).toEqual([
+      'agent',
+      'send',
+      '--id=session-1',
+      `--text=${request.text}`,
+      '--json',
+      '--environment',
+      'Paired host',
+    ]);
+  });
+
+  it('preserves the entire message as one argument over SSH and opts into steering explicitly', async () => {
+    // Run the generated remote script against an isolated shell function, without SSH.
+    const remote = spyOn(ssh, 'execRemote').mockResolvedValue(response);
+    await sendAgentMessage(
+      { ...project, orcaMode: 'remote-ssh', orcaBinaryPath: 'mock_orca' },
+      { ...request, now: true }
+    );
+    expect(remote).toHaveBeenCalledTimes(1);
+    const script = `mock_orca() { printf "%s\\0" "$@"; }\n${remote.mock.calls[0][1]}`;
+    const result = await ssh.execLocal('/bin/sh', ['-c', script]);
+    expect(result.stdout.split('\0')).toEqual([
+      'agent',
+      'send',
+      '--id=session-1',
+      `--text=${request.text}`,
+      '--json',
+      '--now',
+      '',
+    ]);
+  });
+
+  it('rejects empty text, missing sessions and mismatched projects before dispatch', async () => {
+    const local = spyOn(ssh, 'execLocal').mockResolvedValue(response);
+    for (const invalid of [
+      { text: ' \n' },
+      { text: 'a\0b' },
+      { sessionId: '' },
+      { projectId: 'other' },
+    ]) {
+      expect((await sendAgentMessage(project, { ...request, ...invalid })).ok).toBe(false);
+    }
+    expect(local).not.toHaveBeenCalled();
+  });
+
+  it('reports refusals and ambiguous delivery without retrying or leaking the command', async () => {
+    const local = spyOn(ssh, 'execLocal')
+      .mockResolvedValueOnce({
+        ...response,
+        ok: false,
+        stdout: '{"ok":false,"error":{"message":"Chat closed"}}',
+      })
+      .mockResolvedValueOnce({
+        ...response,
+        ok: false,
+        stdout: '',
+        error: `Command failed ${request.text}`,
+      })
+      .mockResolvedValueOnce({ ...response, stdout: '{"ok":true,"result":{"accepted":false}}' })
+      .mockResolvedValueOnce({ ...response, stdout: '{"unexpected":"response"}' });
+    expect(await sendAgentMessage(project, request)).toEqual({ ok: false, error: 'Chat closed' });
+    const unknown = await sendAgentMessage(project, request);
+    expect(unknown.ok).toBe(false);
+    expect(JSON.stringify(unknown)).not.toContain('Command failed');
+    expect((await sendAgentMessage(project, request)).ok).toBe(false);
+    expect((await sendAgentMessage(project, request)).ok).toBe(false);
+    expect(local).toHaveBeenCalledTimes(4);
+  });
+});

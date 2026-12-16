@@ -1,0 +1,371 @@
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+static WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+pub static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn send(msg: &Value) {
+    let lock = WRITE_LOCK.get_or_init(|| Mutex::new(()));
+    if let Ok(_guard) = lock.lock() {
+        let mut stdout = io::stdout().lock();
+        if let Ok(line) = serde_json::to_string(msg) {
+            if stdout.write_all(line.as_bytes()).is_err()
+                || stdout.write_all(b"\n").is_err()
+                || stdout.flush().is_err()
+            {
+                SHUTDOWN.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+pub fn random_hex(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    } else {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((t >> ((i % 16) * 8)) & 0xff) as u8;
+        }
+    }
+    let mut out = String::with_capacity(num_bytes * 2);
+    for b in buf {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+pub fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+pub fn expand_tilde(p: &str) -> PathBuf {
+    if let Some(rest) = p.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else if p == "~" {
+        home_dir()
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.is_file() {
+            return (meta.permissions().mode() & 0o111) != 0;
+        }
+    }
+    false
+}
+
+pub fn augmented_path() -> String {
+    let home = home_dir();
+    let mut parts: Vec<String> = vec![
+        home.join(".local/bin").to_string_lossy().into_owned(),
+        home.join(".bun/bin").to_string_lossy().into_owned(),
+        home.join(".npm-global/bin").to_string_lossy().into_owned(),
+        "/Applications/Orca.app/Contents/Resources/bin".to_string(),
+        "/opt/homebrew/bin".to_string(),
+        "/usr/local/bin".to_string(),
+        "/usr/bin".to_string(),
+        "/bin".to_string(),
+    ];
+    if let Ok(existing) = env::var("PATH") {
+        for p in existing.split(':') {
+            if !p.is_empty() && !parts.iter().any(|x| x == p) {
+                parts.push(p.to_string());
+            }
+        }
+    }
+    parts.join(":")
+}
+
+pub fn which(name: &str) -> Option<String> {
+    if name.contains('/') {
+        let p = expand_tilde(name);
+        return is_executable(&p).then(|| p.to_string_lossy().into_owned());
+    }
+    for dir in augmented_path().split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let cand = Path::new(dir).join(name);
+        if is_executable(&cand) {
+            return Some(cand.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+pub fn detect_container_runtime() -> Option<String> {
+    for rt in ["docker", "podman"] {
+        if which(rt).is_some() {
+            return Some(rt.to_string());
+        }
+    }
+    None
+}
+
+pub fn detect_orca_binary(custom: &str) -> Option<String> {
+    let trimmed = custom.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    if let Ok(env_cmd) = env::var("ORCA_CLI_COMMAND") {
+        let c = env_cmd.trim();
+        if !c.is_empty() && which(c).is_some() {
+            return Some(c.to_string());
+        }
+    }
+    if cfg!(target_os = "linux") {
+        // Never fall back to bare `orca` on Linux (GNOME screen reader)
+        which("orca-ide")
+    } else {
+        which("orca").or_else(|| {
+            let app_bin = Path::new("/Applications/Orca.app/Contents/Resources/bin/orca");
+            is_executable(app_bin).then(|| app_bin.to_string_lossy().into_owned())
+        })
+    }
+}
+
+pub fn run_cmd(
+    bin: &str,
+    args: &[&str],
+    timeout_secs: u64,
+    extra_env: Option<&HashMap<String, Option<String>>>,
+) -> (i32, String, String) {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .env("PATH", augmented_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(envs) = extra_env {
+        for (k, v) in envs {
+            match v {
+                Some(val) => {
+                    cmd.env(k, val);
+                }
+                None => {
+                    cmd.env_remove(k);
+                }
+            }
+        }
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (1, String::new(), e.to_string()),
+    };
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let t_out = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let t_err = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut exit_code = 1;
+    let mut timed_out = false;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_code = status.code().unwrap_or(1);
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
+    }
+
+    let stdout = t_out.join().unwrap_or_default();
+    let stderr = t_err.join().unwrap_or_default();
+
+    if timed_out {
+        (
+            124,
+            stdout,
+            format!("Command timed out after {}s", timeout_secs),
+        )
+    } else {
+        (exit_code, stdout, stderr)
+    }
+}
+
+pub fn strip_ansi(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    // CSI sequence: ESC [ ... final byte 0x40..=0x7e
+                    i += 1;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                }
+                b']' => {
+                    // OSC sequence: ESC ] ... BEL or ST (ESC \)
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+        } else {
+            // Copy next UTF-8 char
+            let Some(ch) = input.get(i..).and_then(|tail| tail.chars().next()) else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+pub fn extract_first_https_url(text: &str) -> Option<String> {
+    let idx = text.find("https://")?;
+    let slice = &text[idx..];
+    let end = slice
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+        .unwrap_or(slice.len());
+    let url = slice[..end].trim_end_matches(&['.', ',', ';'][..]);
+    if url.len() > "https://".len() {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn extract_device_code(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let search = match lower.find("one-time code") {
+        Some(pos) => &text[pos..],
+        None => text,
+    };
+    for token in
+        search.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ':' | ',' | '.'))
+    {
+        if let Some((left, right)) = token.split_once('-') {
+            if !right.contains('-')
+                && (4..=5).contains(&left.len())
+                && (4..=5).contains(&right.len())
+                && left
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && right
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            {
+                return Some(token.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn get_hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: buf is writable for exactly the byte count passed to gethostname.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc == 0 {
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+pub fn os_name() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Linux"
+    } else if cfg!(target_os = "macos") {
+        "Darwin"
+    } else {
+        std::env::consts::OS
+    }
+}
+
+pub fn unix_ts_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}

@@ -1,0 +1,434 @@
+import type {
+  ContainerInfo,
+  GomindTaskInfo,
+  GomindUserInfo,
+  OrcaWorkspaceInfo,
+  TaskLifecycleBucket,
+  WorkflowConfig,
+  WorkspaceAttentionKind,
+} from './types';
+
+export { parseWorkflowYaml } from './workflow-config';
+
+type WorkflowYamlSource = 'project' | 'repository';
+
+export interface ChosenWorkflowYaml {
+  yaml: string;
+  source: WorkflowYamlSource;
+}
+
+/** Prefer a non-empty copy saved in Benri. Otherwise use the repository file. */
+export function chooseWorkflowYaml(
+  saved: string | null | undefined,
+  repo: string | null | undefined
+): ChosenWorkflowYaml | null {
+  const savedTrim = saved?.trim() ?? '';
+  if (savedTrim) return { yaml: savedTrim, source: 'project' };
+  const repoTrim = repo?.trim() ?? '';
+  if (repoTrim) return { yaml: repoTrim, source: 'repository' };
+  return null;
+}
+
+/** Editable example. The draft agent gets the field structure without these sample values. */
+export function buildDefaultWorkflowYaml(collection = 'tasks'): string {
+  const col = collection.trim() || 'tasks';
+  return `version: 1
+
+gomind:
+  collection: ${JSON.stringify(col)}
+  indexSubject: ${JSON.stringify(`index:${col}`)}
+  entityType: task
+  taskIdPattern: '^task:(.+)$'
+
+  fields:
+    title:
+      predicate: title
+      locale: en
+    status:
+      predicate: status
+    assignee:
+      predicate: assignee
+    priority:
+      predicate: priority
+    labels:
+      predicate: labels
+    prUrl:
+      predicate: pr_url
+    updatedAt:
+      predicate: updated_on
+    comments:
+      linkPredicate: comment
+      backlinkPredicate: task
+      subjectPattern: "comment:{id}-{index}"
+      bodyPredicate: body
+      bodyLocale: en
+      bilingualLocales: [en, pt]
+      authorPredicate: author
+      createdAtPredicate: created_on
+
+  statuses:
+    queued: [backlog, todo]
+    active: [in_progress]
+    review: [in_review, qa]
+    done: [done, canceled, duplicate]
+
+  writes:
+    changeStatusPredicate: change_status
+    defaultAuthor: ""
+
+  assignees: []
+
+workspaceLink:
+  branchPattern: "{id_lower}"
+  namePattern: "{id}"
+
+workspaceCreate:
+  enabled: true
+  provider: auto
+  worktreeRoot: ../worktrees
+  allowedStatuses: [todo]
+  baseBranch: null
+  runSetup: true
+  statusAfterCreate: null
+  skill:
+    enabled: true
+    default: null
+    arguments: "{id_lower}"
+    agent: claude
+    autoRun: false
+
+attention:
+  idleAfterMinutes: 15
+  staleStackStatuses: [qa, done, canceled, duplicate]
+  hideUnlinkedStatuses: [qa]
+  defaultGroupBy: attention
+`;
+}
+
+export function extractTaskIdFromSubject(subject: string, config: WorkflowConfig): string | null {
+  try {
+    const re = new RegExp(config.gomind.taskIdPattern, 'i');
+    const match = subject.match(re);
+    if (!match) return null;
+    const captured = (match[1] ?? match[0]).trim();
+    return captured || null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractLocalizedText(raw: string, locale?: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return trimmed;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return trimmed;
+    const localized = locale && parsed[locale];
+    if (typeof localized === 'string' && localized) return localized.trim();
+    if (typeof parsed.en === 'string' && parsed.en) return parsed.en.trim();
+    const first = Object.values(parsed).find(
+      (value): value is string => typeof value === 'string' && !!value.trim()
+    );
+    return first?.trim() ?? trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function formatLocalizedText(text: string, bilingualLocales?: string[]): string {
+  const cleaned = text.trim();
+  if (!bilingualLocales || bilingualLocales.length === 0) {
+    return cleaned;
+  }
+  const obj: Record<string, string> = {};
+  for (const loc of bilingualLocales) {
+    obj[loc] = cleaned;
+  }
+  return JSON.stringify(obj);
+}
+
+export function getTaskLifecycleBucket(
+  status: string | null,
+  config: WorkflowConfig
+): TaskLifecycleBucket {
+  if (!status) return 'unknown';
+  const low = status.trim().toLowerCase();
+  if (config.gomind.statuses.active.some((s) => s.toLowerCase() === low)) return 'active';
+  if (config.gomind.statuses.review.some((s) => s.toLowerCase() === low)) return 'review';
+  if (config.gomind.statuses.done.some((s) => s.toLowerCase() === low)) return 'done';
+  if (config.gomind.statuses.queued.some((s) => s.toLowerCase() === low)) return 'queued';
+  return 'unknown';
+}
+
+export function allConfiguredStatuses(config: WorkflowConfig): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of [
+    config.gomind.statuses.queued,
+    config.gomind.statuses.active,
+    config.gomind.statuses.review,
+    config.gomind.statuses.done,
+  ]) {
+    for (const s of list) {
+      const low = s.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        out.push(s);
+      }
+    }
+  }
+  return out;
+}
+
+export function expandPattern(pattern: string, taskId: string): string {
+  return pattern.replace(/\{id(_lower|_upper)?\}/g, (_, modifier) => {
+    if (modifier === '_lower') return taskId.toLowerCase();
+    if (modifier === '_upper') return taskId.toUpperCase();
+    return taskId;
+  });
+}
+
+export function taskWorkspaceNames(taskId: string, config: WorkflowConfig) {
+  return {
+    branch: expandPattern(config.workspaceLink.branchPattern, taskId.trim()),
+    name: expandPattern(config.workspaceLink.namePattern, taskId.trim()),
+  };
+}
+
+type WorkspaceLinkFields = Pick<OrcaWorkspaceInfo, 'name' | 'branch' | 'path' | 'issueRef'>;
+
+export function matchTaskToWorkspace(
+  task: Pick<GomindTaskInfo, 'id'>,
+  workspace: WorkspaceLinkFields,
+  config: WorkflowConfig
+): boolean {
+  const taskId = task.id.trim();
+  if (!taskId) return false;
+
+  const names = taskWorkspaceNames(taskId, config);
+  const branchKey = (value: string) =>
+    config.workspaceLink.branchPattern.includes('{id}') ? value : value.toLowerCase();
+  const nameKey = (value: string) =>
+    config.workspaceLink.namePattern.includes('{id}') ? value : value.toLowerCase();
+  const expectedBranch = branchKey(names.branch);
+  const expectedName = nameKey(names.name);
+
+  const branch = branchKey((workspace.branch ?? '').replace(/^refs\/heads\//, '').trim());
+  if (
+    branch &&
+    expectedBranch &&
+    (branch === expectedBranch || branch.endsWith(`/${expectedBranch}`))
+  ) {
+    return true;
+  }
+
+  const issueRef = (workspace.issueRef ?? '').trim();
+  if (issueRef === taskId) {
+    return true;
+  }
+
+  const wsName = nameKey(workspace.name.trim());
+  if (
+    wsName &&
+    expectedName &&
+    (wsName === expectedName ||
+      wsName.startsWith(`${expectedName} `) ||
+      wsName.startsWith(`${expectedName}:`) ||
+      wsName.startsWith(`${expectedName}-`))
+  ) {
+    return true;
+  }
+
+  const pathBase = branchKey(workspace.path.replace(/\/+$/, '').split('/').pop() ?? '');
+  if (pathBase && expectedBranch && pathBase === expectedBranch) {
+    return true;
+  }
+
+  return false;
+}
+
+function isOpenTask(task: GomindTaskInfo): boolean {
+  return task.lifecycle !== 'done' && task.lifecycle !== 'unknown';
+}
+
+export function canCreateTaskWorkspace(task: GomindTaskInfo, config: WorkflowConfig): boolean {
+  if (!config.workspaceCreate?.enabled || !isOpenTask(task)) return false;
+  const current = task.status?.trim().toLowerCase();
+  return config.workspaceCreate.allowedStatuses.some((status) => status.toLowerCase() === current);
+}
+
+export function workspaceProvider(config: WorkflowConfig, hasOrcaConfig: boolean): 'git' | 'orca' {
+  const { provider } = config.workspaceCreate;
+  return provider === 'auto' ? (hasOrcaConfig ? 'orca' : 'git') : provider;
+}
+
+export function getOpenTasksWithoutWorkspace(
+  tasks: GomindTaskInfo[],
+  workspaces: WorkspaceLinkFields[],
+  config: WorkflowConfig
+): GomindTaskInfo[] {
+  const hidden = new Set(
+    config.attention.hideUnlinkedStatuses.map((status) => status.toLowerCase())
+  );
+  return tasks.filter((task) => {
+    if (!isOpenTask(task) || hidden.has(task.status?.trim().toLowerCase() ?? '')) return false;
+    return !workspaces.some((workspace) => matchTaskToWorkspace(task, workspace, config));
+  });
+}
+
+export function formatIdleDuration(minutes: number): string {
+  const safe = Math.max(0, Math.floor(minutes));
+  if (safe < 60) return `${safe}m`;
+  const hours = Math.floor(safe / 60);
+  const remMins = safe % 60;
+  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export interface WorkspaceAttentionInfo {
+  kind: WorkspaceAttentionKind;
+  idleMinutes: number | null;
+  reason: string | null;
+}
+
+export function classifyWorkspaceAttention(
+  workspace: Pick<OrcaWorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
+    Partial<Pick<OrcaWorkspaceInfo, 'kind'>>,
+  task: GomindTaskInfo | null,
+  linkedContainers: Pick<ContainerInfo, 'health' | 'state'>[],
+  config: WorkflowConfig | null,
+  nowMs = Date.now()
+): WorkspaceAttentionInfo {
+  const agentStates = [
+    ...workspace.agents.map((a) => a.state),
+    ...workspace.terminals.map((t) => t.agentState).filter(Boolean),
+  ];
+
+  const hasBlocked = agentStates.includes('blocked');
+  const hasWaiting = agentStates.includes('waiting');
+  if (hasBlocked || hasWaiting) {
+    return {
+      kind: 'needs_input',
+      idleMinutes: null,
+      reason: hasBlocked ? 'Agent is blocked' : 'Agent waiting for input',
+    };
+  }
+
+  const hasWorking = agentStates.includes('working');
+  const staleStatuses = new Set(
+    (config?.attention.staleStackStatuses ?? []).map((s) => s.toLowerCase())
+  );
+  const runningContainers = linkedContainers.filter(
+    (c) =>
+      c.state === 'running' ||
+      c.health === 'healthy' ||
+      c.health === 'running' ||
+      c.health === 'starting' ||
+      c.health === 'unhealthy'
+  ).length;
+
+  if (
+    task?.status &&
+    staleStatuses.has(task.status.toLowerCase()) &&
+    runningContainers > 0 &&
+    !hasWorking
+  ) {
+    return {
+      kind: 'stale_stack',
+      idleMinutes: null,
+      reason: `Task is ${task.status} with ${runningContainers} container${runningContainers === 1 ? '' : 's'} still running`,
+    };
+  }
+
+  const statusLow = task?.status?.trim().toLowerCase() ?? '';
+  const isStaleStatus = statusLow !== '' && staleStatuses.has(statusLow);
+  if (task?.lifecycle === 'review' && !isStaleStatus) {
+    return {
+      kind: 'in_review',
+      idleMinutes: null,
+      reason: `Task is ${task.status ?? 'in review'}`,
+    };
+  }
+
+  if (hasWorking) {
+    return {
+      kind: 'working',
+      idleMinutes: null,
+      reason: null,
+    };
+  }
+  return idleAttention(workspace, task, config, nowMs);
+}
+
+function idleAttention(
+  workspace: Pick<OrcaWorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
+    Partial<Pick<OrcaWorkspaceInfo, 'kind'>>,
+  task: GomindTaskInfo | null,
+  config: WorkflowConfig | null,
+  nowMs: number
+): WorkspaceAttentionInfo {
+  const idleThreshold = config?.attention.idleAfterMinutes ?? 15;
+  const lastActivityMs = workspace.lastActivityAt ? Date.parse(workspace.lastActivityAt) : NaN;
+  const idleMinutes = Number.isFinite(lastActivityMs)
+    ? Math.max(0, Math.floor((nowMs - lastActivityMs) / 60_000))
+    : null;
+
+  const hasAnySession =
+    workspace.agents.length > 0 || workspace.terminals.some((t) => t.status === 'running');
+  const isActiveTask = task?.lifecycle === 'active';
+
+  if (workspace.kind !== 'git-worktree' && isActiveTask && !hasAnySession) {
+    return {
+      kind: 'idle_forgotten',
+      idleMinutes,
+      reason: 'Active task with no running agent',
+    };
+  }
+
+  if (
+    hasAnySession &&
+    (isActiveTask || !task) &&
+    idleMinutes !== null &&
+    idleMinutes >= idleThreshold
+  ) {
+    return {
+      kind: 'idle_forgotten',
+      idleMinutes,
+      reason: `Idle for ${formatIdleDuration(idleMinutes)}`,
+    };
+  }
+
+  return {
+    kind: 'quiet',
+    idleMinutes,
+    reason: null,
+  };
+}
+
+/**
+ * Matches a task assignee string (e.g. "Sam", "Samuel", "samuel@example.com")
+ * against the signed-in Gomind user from GET /oauth/userinfo.
+ */
+export function matchesGomindUserAssignee(
+  assignee: string | null | undefined,
+  user: Pick<GomindUserInfo, 'name' | 'email'> | null | undefined
+): boolean {
+  const rawAssignee = (assignee ?? '').trim().toLowerCase();
+  if (!rawAssignee || !user) return false;
+
+  const name = (user.name ?? '').trim().toLowerCase();
+  const email = (user.email ?? '').trim().toLowerCase();
+  const firstName = name.split(/\s+/)[0];
+  const emailLocal = email.includes('@') ? email.split('@')[0] : '';
+  if ([name, email, firstName, emailLocal].includes(rawAssignee)) return true;
+  const handle = /^[a-z]{2,}$/;
+  if (
+    handle.test(rawAssignee) &&
+    (firstName.startsWith(rawAssignee) || emailLocal.startsWith(rawAssignee))
+  )
+    return true;
+  return handle.test(firstName) && rawAssignee.startsWith(firstName);
+}

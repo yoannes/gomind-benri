@@ -1,0 +1,37 @@
+name: Bug report
+description: Describe a reproducible problem in the desktop app or relay.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a possible vulnerability, follow the [security policy](https://github.com/yoannes/gomind-benri/blob/main/SECURITY.md).
+        Use invented names and paths. Remove tokens, hostnames, account details, private task data and terminal history from any attachments.
+  - type: input
+    id: version
+    attributes:
+      label: Benri version or commit
+      description: Include the relay version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Affected environment
+      description: Include desktop OS and architecture. For remote issues, include host OS, connection type and relevant tools.
+      placeholder: macOS arm64, Linux x86_64 host over SSH, Git worktrees, no Orca
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Give the smallest example a contributor can try in a disposable project.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected and what happened instead. Include only redacted errors.
+    validations:
+      required: true

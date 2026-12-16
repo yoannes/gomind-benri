@@ -1,0 +1,62 @@
+.drawer.terminal-drawer {
+  width: min(880px, 88vw);
+}
+
+.xterm-host {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: #070a10;
+  padding: 10px 12px 6px 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.xterm-host .xterm {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.xterm-host .xterm-viewport::-webkit-scrollbar {
+  width: 8px;
+}
+
+.xterm-host .xterm-viewport::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+
+.xterm-host .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+.xterm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  background: #0b0f18;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.xterm-footer-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xterm-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

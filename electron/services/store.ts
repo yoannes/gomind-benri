@@ -1,0 +1,216 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { hasControlCharacters } from '../../src/shared/control-characters';
+import type { ProjectConfig, ProjectInput } from '../../src/shared/types';
+
+/** Safe to show during recovery. Never include the contents of the file. */
+export class ProjectFileError extends Error {}
+
+export class ProjectStore {
+  private readonly filePath: string;
+  private savedText: string | undefined;
+  private projects: ProjectConfig[];
+
+  constructor(storageDir: string) {
+    this.filePath = path.join(storageDir, 'projects.json');
+    this.savedText = this.readFile();
+    this.projects = this.savedText === undefined ? [] : parseProjects(this.savedText);
+  }
+
+  private readFile(): string | undefined {
+    const file = fs.lstatSync(this.filePath, { throwIfNoEntry: false });
+    if (!file) return undefined;
+    if (!file.isFile()) throw new ProjectFileError('Expected projects.json to be a regular file.');
+    return fs.readFileSync(this.filePath, 'utf8');
+  }
+
+  private save(projects: ProjectConfig[]): void {
+    assertProjects(projects);
+    const text = JSON.stringify(projects, null, 2);
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+      if (this.readFile() !== this.savedText) {
+        throw new ProjectFileError(
+          'Another process changed projects.json. Restart Benri before saving.'
+        );
+      }
+      fs.renameSync(tmp, this.filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') fs.rmSync(tmp, { force: true });
+      throw error;
+    }
+    this.savedText = text;
+    this.projects = projects;
+  }
+
+  list(): ProjectConfig[] {
+    return [...this.projects];
+  }
+
+  get(id: string): ProjectConfig | undefined {
+    return this.projects.find((p) => p.id === id);
+  }
+
+  add(input: ProjectInput, presetId?: string): ProjectConfig {
+    const now = new Date().toISOString();
+    const project: ProjectConfig = {
+      ...sanitizeInput(input),
+      id: presetId?.trim() || crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.save([...this.projects, project]);
+    return project;
+  }
+
+  update(id: string, input: ProjectInput): ProjectConfig {
+    const idx = this.projects.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      throw new Error(`Project not found: ${id}`);
+    }
+    const existing = this.projects[idx];
+    const updated: ProjectConfig = {
+      ...sanitizeInput(input),
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    const projects = [...this.projects];
+    projects[idx] = updated;
+    this.save(projects);
+    return updated;
+  }
+
+  delete(id: string): boolean {
+    const projects = this.projects.filter((p) => p.id !== id);
+    if (projects.length === this.projects.length) return false;
+    this.save(projects);
+    return true;
+  }
+}
+
+function parseProjects(text: string): ProjectConfig[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // JSON parser errors can include private project data.
+    throw new ProjectFileError('Invalid JSON in projects.json.');
+  }
+  assertProjects(parsed);
+  return parsed;
+}
+
+function assertProjects(value: unknown): asserts value is ProjectConfig[] {
+  if (!Array.isArray(value) || !value.every(isProject)) {
+    throw new ProjectFileError('Invalid project list in projects.json.');
+  }
+  if (new Set(value.map((project) => project.id)).size !== value.length) {
+    throw new ProjectFileError('Duplicate project ID in projects.json.');
+  }
+}
+
+function isProject(value: unknown): value is ProjectConfig {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Partial<ProjectConfig>;
+  return (
+    [p.id, p.name, p.serverAddress, p.createdAt, p.updatedAt].every(
+      (field) => typeof field === 'string' && field.trim() !== ''
+    ) &&
+    (p.connectionType === 'ssh' || p.connectionType === 'tailscale') &&
+    Number.isFinite(p.pollIntervalSec) &&
+    (p.sshPort === undefined || Number.isFinite(p.sshPort)) &&
+    (p.useTailscaleSsh === undefined || typeof p.useTailscaleSsh === 'boolean') &&
+    (p.orcaMode === undefined ||
+      p.orcaMode === 'remote-ssh' ||
+      p.orcaMode === 'local-environment') &&
+    (p.gomind === undefined ||
+      (typeof p.gomind?.mcpUrl === 'string' &&
+        (p.gomind.collection === undefined || typeof p.gomind.collection === 'string'))) &&
+    [
+      p.sshUser,
+      p.sshIdentityFile,
+      p.repositoryPath,
+      p.orcaBinaryPath,
+      p.orcaEnvironment,
+      p.orcaRepoId,
+      p.orcaRepoName,
+      p.orcaRepoPath,
+      p.workflowYaml,
+      p.claudeAccountId,
+      p.claudeAccountLabel,
+      p.codexAccountId,
+      p.codexAccountLabel,
+      p.antigravityAccountId,
+      p.antigravityAccountLabel,
+    ].every((field) => field === undefined || typeof field === 'string')
+  );
+}
+
+function optional(value?: string) {
+  return value?.trim() || undefined;
+}
+
+function workspaceOptions(input: ProjectInput): Partial<ProjectInput> {
+  if (input.repositoryPath?.trim()) return {};
+  return {
+    orcaMode: input.orcaMode === 'local-environment' ? input.orcaMode : 'remote-ssh',
+    orcaEnvironment: optional(input.orcaEnvironment),
+    orcaRepoId: optional(input.orcaRepoId),
+    orcaRepoName: optional(input.orcaRepoName),
+    orcaRepoPath: optional(input.orcaRepoPath),
+  };
+}
+
+function assignedAccounts(input: ProjectInput) {
+  return {
+    claudeAccountId: optional(input.claudeAccountId),
+    claudeAccountLabel: input.claudeAccountId?.trim()
+      ? optional(input.claudeAccountLabel)
+      : undefined,
+    codexAccountId: optional(input.codexAccountId),
+    codexAccountLabel: input.codexAccountId?.trim() ? optional(input.codexAccountLabel) : undefined,
+    antigravityAccountId: optional(input.antigravityAccountId),
+    antigravityAccountLabel: input.antigravityAccountId?.trim()
+      ? optional(input.antigravityAccountLabel)
+      : undefined,
+  };
+}
+
+function sanitizeInput(input: ProjectInput): ProjectInput {
+  const repositoryPath = optional(input.repositoryPath);
+  if (repositoryPath && (!repositoryPath.startsWith('/') || hasControlCharacters(repositoryPath))) {
+    throw new Error('Enter the absolute repository path on the project server.');
+  }
+  const poll = Number.isFinite(input.pollIntervalSec)
+    ? Math.max(5, Math.min(300, Math.round(input.pollIntervalSec)))
+    : 5;
+
+  return {
+    name: input.name.trim() || input.serverAddress.trim(),
+    connectionType: input.connectionType === 'tailscale' ? 'tailscale' : 'ssh',
+    serverAddress: input.serverAddress.trim(),
+    sshUser: optional(input.sshUser),
+    sshPort:
+      input.sshPort && Number.isFinite(input.sshPort) && input.sshPort > 0
+        ? Math.round(input.sshPort)
+        : undefined,
+    sshIdentityFile: optional(input.sshIdentityFile),
+    useTailscaleSsh: Boolean(input.useTailscaleSsh),
+    repositoryPath,
+    orcaBinaryPath: optional(input.orcaBinaryPath),
+    ...workspaceOptions(input),
+    gomind: input.gomind?.mcpUrl?.trim()
+      ? {
+          mcpUrl: input.gomind.mcpUrl.trim().replace(/\/+$/, ''),
+          collection: optional(input.gomind.collection),
+        }
+      : undefined,
+    workflowYaml: optional(input.workflowYaml),
+    ...assignedAccounts(input),
+    pollIntervalSec: poll,
+  };
+}

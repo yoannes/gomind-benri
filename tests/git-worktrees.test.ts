@@ -1,0 +1,649 @@
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  createGitWorktree,
+  externalGitWorktrees,
+  inspectGitRepository,
+  parseGitWorktrees,
+} from '../electron/services/git-worktrees';
+import type { GomindAuthService } from '../electron/services/gomind-auth';
+import { GomindTasksService } from '../electron/services/gomind-tasks';
+import { FactoryMonitor, testProjectConnection } from '../electron/services/monitor';
+import * as ssh from '../electron/services/ssh';
+import { ProjectStore } from '../electron/services/store';
+import { TaskWorkspaceService } from '../electron/services/task-workspace';
+import { readRepoDraftNotes } from '../electron/services/workflow-draft';
+import { skillPrompt } from '../src/shared/skills';
+import type { ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
+import {
+  classifyWorkspaceAttention,
+  getOpenTasksWithoutWorkspace,
+  parseWorkflowYaml,
+} from '../src/shared/workflow';
+
+const yaml = 'version: 1\ngomind:\n  collection: demo\n';
+const request = { projectId: 'p', taskId: 'EX-110' };
+const directories: string[] = [];
+const reply = (stdout: string): ssh.ExecResult => ({
+  ok: true,
+  exitCode: 0,
+  stdout,
+  stderr: '',
+  durationMs: 1,
+  error: null,
+});
+
+function git(root: string, ...args: string[]) {
+  return execFileSync(
+    'git',
+    [
+      '-C',
+      root,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      ...args,
+    ],
+    { encoding: 'utf8' }
+  ).trim();
+}
+
+async function checkout(parent: string, name: string) {
+  const root = path.join(parent, name);
+  await fs.mkdir(root);
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'initial');
+  return root;
+}
+
+function monitorFor(project: ProjectConfig) {
+  const monitor = new FactoryMonitor(
+    () => [project],
+    () => {}
+  );
+  monitor.setAutoRefresh(false);
+  return monitor;
+}
+
+async function fixture(saved?: string) {
+  const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'benri-git-')));
+  directories.push(parent);
+  const root = await checkout(parent, "Test's project");
+  const store = new ProjectStore(parent);
+  const project = store.add(
+    {
+      name: 'Demo',
+      connectionType: 'ssh',
+      serverAddress: 'test-host',
+      repositoryPath: root,
+      // Switching to a direct path must discard any old Orca project selection.
+      orcaMode: 'local-environment',
+      orcaEnvironment: 'old',
+      orcaRepoId: 'old',
+      orcaRepoPath: '/old',
+      pollIntervalSec: 5,
+      workflowYaml: saved,
+    },
+    'p'
+  );
+  await fs.writeFile(path.join(root, 'benri.yaml'), yaml);
+
+  // Execute Benri's actual remote shell scripts in the disposable checkout. No SSH or Orca process.
+  const transport = spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
+    if (script.includes('___BENRI_HOST___')) return reply('___BENRI_RUNTIME___\nnone\n');
+    if (script.includes('ORCA_BIN'))
+      return { ...reply(''), ok: false, error: 'Orca CLI not found' };
+    return ssh.execLocal('/bin/sh', ['-c', script]);
+  });
+  const fact = { subject: 'task:EX-110', predicate: 'status', object: 'todo', ref: 'ref1' };
+  const callTool = mock(async (_id: string, tool: string, _args: Record<string, unknown>) => ({
+    parsed: { facts: tool === 'recall' ? [{ ...fact }] : [] },
+  }));
+  const auth = {
+    getStatus: () => ({ connected: true }),
+    ensureUserInfo: async () => null,
+    callTool,
+  };
+  const tasks = new GomindTasksService(
+    () => [project],
+    auth as unknown as GomindAuthService,
+    () => {}
+  );
+  tasks.setAutoRefresh(false);
+  const monitor = monitorFor(project);
+  const service = new TaskWorkspaceService(() => project, tasks, monitor);
+  const writes = () => callTool.mock.calls.filter(([, tool]) => tool !== 'recall');
+  return { parent, root, project, tasks, monitor, service, writes, transport, fact, callTool };
+}
+
+afterEach(async () => {
+  mock.restore();
+  await Promise.all(
+    directories.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true }))
+  );
+});
+
+async function skillFixture() {
+  const f = await fixture(
+    `${yaml}workspaceCreate:\n  skill:\n    default: start-task\n    agent: claude`
+  );
+  const src = path.join(f.root, '.agents/skills/start-task');
+  await fs.mkdir(src, { recursive: true });
+  await fs.writeFile(
+    path.join(src, 'SKILL.md'),
+    '---\nname: start-task\ndescription: Start work\n---\n# Start'
+  );
+  await fs.writeFile(path.join(src, 'guide.txt'), 'More instructions');
+  const bin = path.join(f.parent, 'bin');
+  await fs.mkdir(bin);
+  await fs.writeFile(
+    path.join(bin, 'claude'),
+    `#!/bin/sh
+printf '%s\\n' "$PWD" "$4" > invocation.txt
+printf 'done from %s' "$PWD"
+`,
+    { mode: 0o755 }
+  );
+  const prefix = `export PATH=${ssh.shellQuote(bin)}:/usr/bin:/bin\n`;
+  const remote = f.transport.getMockImplementation();
+  assert(remote);
+  f.transport.mockImplementation(async (host, script, timeout) =>
+    remote(host, prefix + script, timeout)
+  );
+  const sessions = spyOn(ssh, 'buildPersistentSshInvocation').mockImplementation(
+    async (_, script) => ({
+      bin: '/bin/sh',
+      args: ['-c', prefix + script],
+    })
+  );
+  await f.tasks.syncProject(f.project);
+  const target = path.join(f.parent, 'worktrees/EX-110');
+  const skill = {
+    name: 'start-task',
+    agent: 'claude',
+    arguments: "ex-110 'quote' $(touch INJECTED); echo test",
+  };
+  const existing = { ...request, workspaceId: `git:${target}`, skill };
+  const getAgent = () =>
+    f.monitor.getAllSnapshots().p?.workspaces.find((ws) => ws.path === target)?.agents[0];
+  const waitForExit = async () => {
+    for (let i = 0; i < 150 && getAgent()?.state === 'working'; i++) await delay(10);
+    expect(getAgent()?.state).toBe('done');
+  };
+  return { ...f, sessions, target, skill, existing, getAgent, waitForExit };
+}
+
+describe('Git skill sessions', () => {
+  it('gives the workflow drafter only skill folders containing SKILL.md on either host', async () => {
+    const { project, root } = await fixture();
+    const skills = path.join(root, '.agents', 'skills');
+    await fs.mkdir(path.join(skills, 'start-task'), { recursive: true });
+    await fs.mkdir(path.join(skills, 'empty'));
+    await fs.writeFile(
+      path.join(skills, 'start-task', 'SKILL.md'),
+      'Skill contents stay in the repo.'
+    );
+    const local = { ...project, repositoryPath: undefined, orcaRepoPath: root };
+    for (const checkout of [project, local]) {
+      expect(await readRepoDraftNotes(checkout)).toBe('<<<SKILLS>>>\nstart-task\n<<<END>>>');
+    }
+  });
+
+  it('uses only the signed-in project account belonging to the current relay owner', async () => {
+    const f = await skillFixture();
+    const configDir = path.join(f.parent, "Test's profile");
+    await fs.mkdir(configDir);
+    await fs.writeFile(
+      path.join(f.parent, 'bin', 'claude'),
+      '#!/bin/sh\nprintf "%s" "$CLAUDE_CONFIG_DIR"\n'
+    );
+    f.project.claudeAccountId = 'private';
+    const account = {
+      id: 'private',
+      provider: 'claude',
+      ownerUserId: 'another',
+      loggedIn: true,
+      configDir,
+    };
+    const listAccounts = mock(
+      async () =>
+        ({
+          ok: true,
+          accounts: [account],
+          ownerUserId: 'me',
+          error: null,
+        }) as RelayAccountsListResult
+    );
+    const service = new TaskWorkspaceService(() => f.project, f.tasks, f.monitor, { listAccounts });
+    const skill = { ...f.skill, accountId: 'private' };
+    expect(await service.create({ ...request, skill })).toMatchObject({
+      ok: true,
+      skill: { ok: false },
+    });
+    expect(f.sessions).not.toHaveBeenCalled();
+    account.ownerUserId = 'me';
+    expect(await service.runSkill({ ...f.existing, skill })).toEqual({ ok: true });
+    expect(listAccounts).toHaveBeenCalledWith('p', true);
+    await f.waitForExit();
+    expect(f.getAgent()?.lastReply).toBe(configDir);
+  });
+
+  it('discovers skills, copies a missing skill and launches exactly once in the verified checkout', async () => {
+    const f = await skillFixture();
+    expect(await f.service.listSkills('p')).toMatchObject({
+      ok: true,
+      provider: 'git',
+      agents: ['claude'],
+      skills: [{ name: 'start-task', summary: 'Start work' }],
+    });
+    const submit = () => f.service.create({ ...request, skill: f.skill });
+    const result = { ok: true, workspaceId: f.existing.workspaceId, skill: { ok: true } } as const;
+    expect(await Promise.all([submit(), submit()])).toEqual([result, result]);
+    await f.waitForExit();
+    expect(f.sessions).toHaveBeenCalledTimes(1);
+    expect(f.writes()).toHaveLength(0);
+    expect(await fs.readFile(path.join(f.target, 'invocation.txt'), 'utf8')).toBe(
+      `${f.target}\n${skillPrompt(f.skill)}\n`
+    );
+    expect(await fs.readdir(f.target)).not.toContain('INJECTED');
+    expect(
+      await fs.readFile(path.join(f.target, '.agents/skills/start-task/guide.txt'), 'utf8')
+    ).toBe('More instructions');
+    expect(git(f.target, 'status', '--porcelain')).toBe('?? invocation.txt');
+    await f.monitor.pollProject(f.project, true);
+    expect(f.getAgent()).toMatchObject({
+      kind: 'cli',
+      state: 'done',
+      lastReply: `done from ${f.target}`,
+    });
+    expect(f.transport.mock.calls.some(([, script]) => script.includes('ORCA_BIN'))).toBe(false);
+  });
+
+  it('retains a confirmed workspace after launch failure and runs the skill there on retry', async () => {
+    const f = await skillFixture();
+    const result = await f.service.create({ ...request, skill: { ...f.skill, name: 'missing' } });
+    expect(result).toMatchObject({
+      ok: true,
+      workspaceId: f.existing.workspaceId,
+      skill: { ok: false, error: expect.stringContaining('missing') },
+    });
+    expect(f.sessions).not.toHaveBeenCalled();
+    const existing = path.join(f.target, '.agents/skills/start-task');
+    await fs.mkdir(existing, { recursive: true });
+    await fs.writeFile(path.join(existing, 'SKILL.md'), 'existing version');
+    expect(await f.service.runSkill(f.existing)).toEqual({ ok: true });
+    await f.waitForExit();
+    expect(await fs.readFile(path.join(existing, 'SKILL.md'), 'utf8')).toBe('existing version');
+    expect(git(f.target, 'status', '--porcelain')).toContain('?? .agents/');
+    expect(
+      f.transport.mock.calls.filter(([, script]) => script.includes('git worktree add'))
+    ).toHaveLength(1);
+  });
+
+  it('refuses mismatched workspaces, unconfigured credentials, missing agents and unsafe copy targets', async () => {
+    const f = await skillFixture();
+    expect(await f.service.create(request)).toEqual({ ok: true });
+    expect((await f.service.runSkill({ ...f.existing, workspaceId: `git:${f.root}` })).ok).toBe(
+      false
+    );
+    for (const field of [
+      { accountId: 'other' },
+      { name: '../bad' },
+      { agent: 'cat' },
+      { arguments: 'bad\ntext' },
+    ]) {
+      expect(
+        (await f.service.runSkill({ ...f.existing, skill: { ...f.skill, ...field } })).ok
+      ).toBe(false);
+    }
+    await fs.symlink(f.parent, path.join(f.target, '.agents'));
+    expect(await f.service.runSkill(f.existing)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('safely copy'),
+    });
+    expect(f.sessions).not.toHaveBeenCalled();
+    await fs.unlink(path.join(f.target, '.agents'));
+    expect(
+      await f.service.runSkill({ ...f.existing, skill: { ...f.skill, agent: 'codex' } })
+    ).toMatchObject({ ok: false, error: expect.stringContaining('Install codex') });
+    expect(f.getAgent()).toBeUndefined();
+    expect(f.writes()).toHaveLength(0);
+  });
+});
+
+describe('native Git workspaces', () => {
+  it('can start from a project-specific QA state and preserve a non-numeric ID exactly', async () => {
+    const f = await fixture(`version: 1
+gomind:
+  collection: cases
+  entityType: case
+  taskIdPattern: '^case:team/(.+)$'
+  fields:
+    title: subject
+    status: stage
+    comments: false
+    updatedAt: false
+  statuses:
+    queued: [QA]
+    done: [Released]
+workspaceLink:
+  branchPattern: "check/{id}"
+  namePattern: "{id}"
+workspaceCreate:
+  skill:
+    arguments: "{id}"
+`);
+    Object.assign(f.fact, { subject: 'case:team/webLogin', predicate: 'stage', object: 'QA' });
+    const { config, tasks } = await f.tasks.syncProject(f.project);
+    expect(config?.gomind.statuses).toEqual({
+      queued: ['QA'],
+      active: [],
+      review: [],
+      done: ['Released'],
+    });
+    expect(config?.attention.staleStackStatuses).toEqual(['Released']);
+    expect(config?.workspaceCreate.allowedStatuses).toEqual(['QA']);
+    assert(config);
+    expect(getOpenTasksWithoutWorkspace(tasks, [], config).map((task) => task.id)).toEqual([
+      'webLogin',
+    ]);
+    expect(await f.service.create({ projectId: f.project.id, taskId: 'webLogin' })).toEqual({
+      ok: true,
+    });
+    expect(git(path.join(f.parent, 'worktrees/webLogin'), 'branch', '--show-current')).toBe(
+      'check/webLogin'
+    );
+    expect(f.writes()).toHaveLength(0);
+    expect(f.callTool.mock.calls[0][2]).toMatchObject({ collection: 'cases', entity_type: 'case' });
+    expect(f.callTool.mock.calls.at(-1)?.[2]).toMatchObject({
+      query: 'case:team/webLogin',
+      predicates: ['stage'],
+    });
+  });
+
+  it('creates once from a Todo, refreshes, and rediscovers Git worktrees without Orca after a restart', async () => {
+    const f = await fixture();
+    const test = await testProjectConnection(f.project);
+    expect(test.ok).toBe(true);
+    expect(test.orcaBinary).toBeNull();
+    expect(test.details.join(' ')).toContain(f.root);
+    const tasks = await f.tasks.syncProject(f.project);
+    expect(tasks.error).toBeNull();
+    const first = await f.monitor.pollProject(f.project);
+    expect(first.overallHealth).toBe('healthy');
+    expect(first.workspaces.map((ws) => ws.path)).toEqual([f.root]);
+    assert(tasks.config);
+    expect(getOpenTasksWithoutWorkspace(tasks.tasks, first.workspaces, tasks.config)).toHaveLength(
+      1
+    );
+    expect((await f.service.create({ ...request, repoId: 'old' })).ok).toBe(false);
+    expect(await Promise.all([f.service.create(request), f.service.create(request)])).toEqual([
+      { ok: true },
+      { ok: true },
+    ]);
+    const snapshot = f.monitor.getAllSnapshots().p;
+    const target = path.join(f.parent, 'worktrees', 'EX-110');
+    expect(snapshot.workspaces.find((ws) => ws.path === target)).toMatchObject({
+      name: 'EX-110',
+      branch: 'ex-110',
+      kind: 'git-worktree',
+      repoId: null,
+    });
+    expect(git(target, 'branch', '--show-current')).toBe('ex-110');
+    const active = { ...tasks.tasks[0], status: 'in_progress', lifecycle: 'active' as const };
+    expect(classifyWorkspaceAttention(snapshot.workspaces[0], active, [], tasks.config).kind).toBe(
+      'quiet'
+    );
+    expect(
+      getOpenTasksWithoutWorkspace(tasks.tasks, snapshot.workspaces, tasks.config)
+    ).toHaveLength(0);
+    expect(f.tasks.getSnapshot(f.project).tasks[0].status).toBe('todo');
+    expect(f.writes()).toHaveLength(0);
+    expect(await f.service.create(request)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('already'),
+    });
+    f.monitor.applyRelayHostContainers('p', {
+      reason: 'poll',
+      containers: [],
+      host: null,
+      containerRuntime: { available: false, runtime: null, error: null },
+    });
+    expect(f.monitor.getAllSnapshots().p.overallHealth).toBe('healthy');
+    expect(f.monitor.getAllSnapshots().p.gitWorktrees?.error).toBeNull();
+
+    const reopened = new ProjectStore(f.parent).get('p');
+    assert(reopened);
+    expect(reopened.repositoryPath).toBe(f.root);
+    expect(reopened.orcaRepoId).toBeUndefined();
+    expect(reopened.orcaMode).toBeUndefined();
+    expect(reopened.orcaEnvironment).toBeUndefined();
+    const outside = path.join(f.parent, '外部 project');
+    git(f.root, 'worktree', 'add', '-q', '--detach', outside);
+    const after = await monitorFor(reopened).pollProject(reopened);
+    expect(after.workspaces.map((ws) => ws.path).sort()).toEqual([f.root, target, outside].sort());
+    expect(after.workspaces.find((ws) => ws.path === outside)?.branch).toBeNull();
+    expect(
+      f.transport.mock.calls.filter(([, script]) => script.includes('git worktree add'))
+    ).toHaveLength(1);
+    expect(f.transport.mock.calls.some(([, script]) => script.includes('ORCA_BIN'))).toBe(false);
+  });
+
+  it('uses the repository workflow for the base commit, names, worktree root and optional transition', async () => {
+    const f = await fixture();
+    git(f.root, 'branch', 'stable');
+    git(f.root, 'commit', '-q', '--allow-empty', '-m', 'next');
+    const workflow =
+      yaml +
+      [
+        'workspaceCreate:',
+        '  worktreeRoot: "../Team\'s $(pwd)"',
+        '  baseBranch: stable',
+        '  statusAfterCreate: in_progress',
+        'workspaceLink:',
+        '  namePattern: "Ticket {id}"',
+        '  branchPattern: "feature/{id_lower}"',
+      ].join('\n');
+    await fs.writeFile(path.join(f.root, 'benri.yaml'), workflow);
+    await f.tasks.syncProject(f.project);
+    expect(await f.service.create(request)).toEqual({ ok: true });
+    const dir = path.join(f.parent, "Team's $(pwd)", 'Ticket EX-110');
+    expect(git(dir, 'rev-parse', 'HEAD')).toBe(git(f.root, 'rev-parse', 'stable'));
+    expect(git(dir, 'branch', '--show-current')).toBe('feature/ex-110');
+    expect(f.writes()[0][2]).toMatchObject({ new_object: 'in_progress', if_object: 'todo' });
+  });
+
+  it('respects an explicit provider saved in Benri even if orca.yaml exists', async () => {
+    const f = await fixture(`${yaml}workspaceCreate:\n  provider: git`);
+    await fs.writeFile(path.join(f.root, 'orca.yaml'), '');
+    await fs.writeFile(
+      path.join(f.root, 'benri.yaml'),
+      `${yaml}workspaceCreate:\n  enabled: false`
+    );
+    await f.tasks.syncProject(f.project);
+    expect(await f.service.create(request)).toEqual({ ok: true });
+    expect(f.monitor.getAllSnapshots().p.gitWorktrees?.hasOrcaConfig).toBe(true);
+    expect(f.transport.mock.calls.some(([, script]) => script.includes('ORCA_BIN'))).toBe(false);
+  });
+
+  it('routes a direct path with orca.yaml to its exact registered repo and verifies the Orca receipt through Git', async () => {
+    const f = await fixture(`${yaml}workspaceCreate:\n  statusAfterCreate: in_progress`);
+    await fs.writeFile(path.join(f.root, 'orca.yaml'), '');
+    const transport = f.transport.getMockImplementation();
+    assert(transport);
+    const target = path.join(f.parent, 'orca', 'EX-110');
+    const calls: string[] = [];
+    f.transport.mockImplementation(async (host, script, timeout) => {
+      if (!script.includes('ORCA_BIN')) return transport(host, script, timeout);
+      calls.push(script);
+      const result = (value: unknown) => reply(JSON.stringify({ ok: true, result: value }));
+      if (script.includes('repo list'))
+        return result({
+          repos: [
+            { id: 'wrong', path: `${f.root}-copy`, kind: 'git' },
+            { id: 'right', path: f.root, kind: 'git' },
+          ],
+        });
+      if (script.includes("'list'")) return result({ worktrees: [] });
+      if (!script.includes("'create'")) throw new Error('Unexpected Orca command');
+      git(f.root, 'worktree', 'add', '-q', '-b', 'ex-110', target);
+      return result({ worktreeId: `right::${target}` });
+    });
+    await f.tasks.syncProject(f.project);
+    expect(await f.service.create(request)).toEqual({ ok: true });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toContain("'create' '--repo' 'id:right'");
+    expect(calls[2]).toContain("'--setup' 'run'");
+    expect(f.monitor.getAllSnapshots().p.workspaces.some((ws) => ws.path === target)).toBe(true);
+    expect(f.writes().filter(([, , input]) => input.predicate === 'status')).toHaveLength(1);
+    expect(f.tasks.getSnapshot(f.project).tasks[0].status).toBe('in_progress');
+  });
+
+  for (const provider of ['auto', 'orca']) {
+    it(`does not fall back to native Git if ${provider} requires Orca and the CLI is missing`, async () => {
+      const f = await fixture(`${yaml}workspaceCreate:\n  provider: ${provider}`);
+      if (provider === 'auto') await fs.writeFile(path.join(f.root, 'orca.yaml'), '');
+      await f.tasks.syncProject(f.project);
+      expect(await f.service.create(request)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('requires Orca'),
+      });
+      expect(f.transport.mock.calls.some(([, script]) => script.includes('git worktree add'))).toBe(
+        false
+      );
+      expect(git(f.root, 'branch', '--list', 'ex-110')).toBe('');
+      expect(f.writes()).toHaveLength(0);
+    });
+  }
+
+  it('refuses an existing branch, existing directory, path traversal, and invalid references', async () => {
+    const f = await fixture();
+    const parsed = parseWorkflowYaml(yaml);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const config = parsed.config;
+    const run = () => createGitWorktree(f.project, f.root, 'EX-110', config);
+    const existing = path.join(f.parent, 'worktrees', 'EX-110');
+    await fs.mkdir(existing, { recursive: true });
+    expect(await run()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('already exists'),
+    });
+    expect(git(f.root, 'branch', '--list', 'ex-110')).toBe('');
+    config.workspaceLink.namePattern = '../{id}';
+    await expect(run()).rejects.toThrow('directory');
+    config.workspaceLink.namePattern = 'Team {id}';
+    config.workspaceLink.branchPattern = '@{-1}';
+    expect((await run()).ok).toBe(false);
+    config.workspaceLink.branchPattern = '{id_lower}';
+    config.workspaceCreate.baseBranch = 'no-such-branch';
+    expect((await run()).ok).toBe(false);
+    config.workspaceCreate.baseBranch = null;
+    git(f.root, 'branch', 'ex-110');
+    expect((await run()).ok).toBe(false);
+    expect((await inspectGitRepository(f.project, f.root)).workspaces).toHaveLength(1);
+  });
+
+  it('reports an invalid checkout and never discovers a repository in its parent', async () => {
+    const f = await fixture();
+    const nested = path.join(f.root, 'child');
+    await fs.mkdir(nested);
+    f.project.repositoryPath = nested;
+    expect((await testProjectConnection(f.project)).ok).toBe(false);
+    const snapshot = await f.monitor.pollProject(f.project);
+    expect(snapshot.overallHealth).toBe('degraded');
+    expect(snapshot.gitWorktrees?.error).toContain('root of a Git checkout');
+    expect(snapshot.workspaces).toHaveLength(0);
+  });
+
+  it('preserves locked and detached paths, skips prunable and bare entries and refuses a partial list', () => {
+    const rows = `${[
+      'worktree /tmp/bare\0bare',
+      'worktree /tmp/with\nnewline\0HEAD aaa\0branch refs/heads/feature/a\0locked because',
+      'worktree /tmp/b\0HEAD bbb\0detached',
+      'worktree /tmp/stale\0HEAD ccc\0detached\0prunable gone',
+    ].join('\0\0')}\0\0`;
+    const list = parseGitWorktrees(rows, '/tmp/a');
+    expect(list.map(({ path, branch }) => [path, branch])).toEqual([
+      ['/tmp/with\nnewline', 'feature/a'],
+      ['/tmp/b', null],
+    ]);
+    expect(() => parseGitWorktrees(rows.slice(0, -1), '/tmp/a')).toThrow('incomplete');
+  });
+
+  it('finds external worktrees across Orca projects without dropping session data or duplicating checkouts', async () => {
+    const f = await fixture();
+    const other = await checkout(f.parent, 'Another project');
+    const external = path.join(f.parent, 'EX-110');
+    git(f.root, 'worktree', 'add', '-q', '-b', 'ex-110', external);
+    const repos = [f.root, other].map((root, i) => ({
+      id: String(i),
+      kind: 'git',
+      path: root,
+      displayName: root,
+    }));
+    const list = await externalGitWorktrees(f.project, repos);
+    expect(list.map((ws) => ws.repoId)).toEqual(['0', '0', '1']);
+
+    const selected: ProjectConfig = {
+      ...f.project,
+      repositoryPath: undefined,
+      orcaMode: 'local-environment',
+      orcaEnvironment: 'test',
+    };
+    const shell = ssh.execLocal;
+    spyOn(ssh, 'execLocal').mockImplementation(async (bin, args) => {
+      if (bin === '/bin/sh') return shell(bin, args);
+      const primary = { id: `0::${f.root}`, repoId: '0', path: f.root, name: 'Orca primary' };
+      const result =
+        args[0] === 'repo'
+          ? { repos }
+          : args[0] === 'worktree' && args[1] === 'list'
+            ? { worktrees: [primary] }
+            : {};
+      return reply(JSON.stringify({ ok: true, result }));
+    });
+    const snap = await monitorFor(selected).pollProject(selected);
+    expect(snap.workspaces).toHaveLength(3);
+    expect(snap.workspaces.find((ws) => ws.path === f.root)?.name).toBe('Orca primary');
+    expect(snap.workspaces.find((ws) => ws.path === external)?.branch).toBe('ex-110');
+  });
+
+  it('uses Git for an Orca-selected repository without orca.yaml even if Orca hides the new checkout', async () => {
+    const f = await fixture(yaml);
+    const repo = { id: 'selected', path: f.root, kind: 'git' };
+    Object.assign(f.project, {
+      repositoryPath: undefined,
+      orcaMode: 'local-environment',
+      orcaEnvironment: 'paired',
+      orcaRepoId: repo.id,
+      orcaRepoPath: repo.path,
+    });
+    const shell = ssh.execLocal;
+    const local = spyOn(ssh, 'execLocal').mockImplementation(async (bin, args) => {
+      if (bin === '/bin/sh') return shell(bin, args);
+      const result = args[0] === 'repo' ? { repos: [repo] } : { worktrees: [] };
+      return reply(JSON.stringify({ ok: true, result }));
+    });
+    await f.tasks.syncProject(f.project);
+    expect(await f.service.create({ ...request, repoId: repo.id })).toEqual({ ok: true });
+    expect(
+      local.mock.calls.some(([, args]) => args[0] === 'worktree' && args[1] === 'create')
+    ).toBe(false);
+    expect(
+      f.monitor.getAllSnapshots().p.workspaces.find((ws) => ws.branch === 'ex-110')
+    ).toMatchObject({
+      repoId: repo.id,
+      kind: 'git-worktree',
+    });
+  });
+});

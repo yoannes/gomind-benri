@@ -1,0 +1,231 @@
+import type {
+  AccountLoginEvent,
+  AgentState,
+  AgentTranscriptEntry,
+  InspectorStreamEvent,
+  OrcaAgentInfo,
+  OrcaTerminalInfo,
+  ProviderKind,
+  RelayAccountInfo,
+  TerminalStatus,
+} from '../../src/shared/types';
+import { parseAgentTranscriptJson, parseTerminalScreenJson } from './orca';
+
+type Message = Record<string, unknown>;
+function stringField(value: unknown) {
+  return typeof value === 'string' ? value : null;
+}
+function timestamp(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+function normalizeBenriAgentState(raw: unknown): AgentState {
+  const s = typeof raw === 'string' ? raw.toLowerCase() : '';
+  if (
+    s === 'working' ||
+    s === 'waiting' ||
+    s === 'blocked' ||
+    s === 'idle' ||
+    s === 'done' ||
+    s === 'exited'
+  ) {
+    return s;
+  }
+  return 'unknown';
+}
+
+function normalizeBenriTerminalStatus(raw: unknown): TerminalStatus {
+  const s = typeof raw === 'string' ? raw.toLowerCase() : '';
+  if (s === 'running' || s === 'exited') return s;
+  return 'unknown';
+}
+
+export function relayAgent(raw: Message): OrcaAgentInfo {
+  return {
+    sessionId: stringField(raw.sessionId),
+    providerSessionId: stringField(raw.providerSessionId),
+    source: 'benri',
+    readOnly: Boolean(raw.readOnly),
+    archived: Boolean(raw.archived),
+    kind: 'chat',
+    agentType: stringField(raw.agentType),
+    state: normalizeBenriAgentState(raw.state),
+    title: stringField(raw.title),
+    worktreeId: null,
+    worktreePath: stringField(raw.worktreePath),
+    terminalHandle: null,
+    paneKey: null,
+    lastPrompt: stringField(raw.lastPrompt),
+    lastReply: stringField(raw.lastReply),
+    createdAt: timestamp(raw.createdAt),
+    updatedAt: timestamp(raw.updatedAt),
+  };
+}
+
+export function relayTerminal(raw: Message): OrcaTerminalInfo {
+  return {
+    handle: String(raw.handle ?? ''),
+    source: 'benri',
+    archived: Boolean(raw.archived),
+    worktreeId: null,
+    worktreePath: stringField(raw.worktreePath),
+    title: typeof raw.title === 'string' ? raw.title : 'Terminal',
+    paneTitle: null,
+    tabTitle: null,
+    status: normalizeBenriTerminalStatus(raw.status),
+    agentIdentity: null,
+    agentState: null,
+    agentSessionId: null,
+    lastPrompt: null,
+    lastReply: null,
+    preview: stringField(raw.preview),
+    cwd: stringField(raw.cwd),
+    command: stringField(raw.command),
+    tabId: null,
+    leafId: null,
+    createdAt: timestamp(raw.createdAt),
+    updatedAt: timestamp(raw.updatedAt),
+  };
+}
+
+export function relayLoginEvent(msg: Message, projectId: string): AccountLoginEvent {
+  return {
+    loginId: String(msg.loginId ?? ''),
+    projectId,
+    ownerUserId: typeof msg.ownerUserId === 'string' ? msg.ownerUserId : undefined,
+    accountId: typeof msg.accountId === 'string' ? msg.accountId : undefined,
+    provider:
+      msg.provider === 'claude' || msg.provider === 'codex' || msg.provider === 'antigravity'
+        ? (msg.provider as ProviderKind)
+        : undefined,
+    event:
+      msg.event === 'started' ||
+      msg.event === 'output' ||
+      msg.event === 'completed' ||
+      msg.event === 'cancelled' ||
+      msg.event === 'error'
+        ? msg.event
+        : 'output',
+    chunk: typeof msg.chunk === 'string' ? msg.chunk : undefined,
+    authUrl: stringField(msg.authUrl),
+    deviceCode: stringField(msg.deviceCode),
+    needsCodeInput: Boolean(msg.needsCodeInput),
+    account: msg.account as RelayAccountInfo | undefined,
+    error: typeof msg.error === 'string' ? msg.error : undefined,
+  };
+}
+
+function logsChunkEvent(msg: Message): InspectorStreamEvent {
+  return {
+    subId: String(msg.subId ?? ''),
+    kind: 'container',
+    reset: Boolean(msg.reset),
+    lines: Array.isArray(msg.lines) ? msg.lines.map(String) : [],
+    source: 'docker logs -f (relay push)',
+    error: null,
+  };
+}
+
+function terminalDataEvent(msg: Message): InspectorStreamEvent {
+  const mode = msg.mode === 'pty' ? 'pty' : msg.mode === 'stream' ? 'stream' : 'screen';
+  return {
+    subId: String(msg.subId ?? ''),
+    kind: 'terminal',
+    mode,
+    reset: Boolean(msg.reset),
+    lines: Array.isArray(msg.lines) ? msg.lines.map(String) : undefined,
+    raw: typeof msg.raw === 'string' ? msg.raw : undefined,
+    terminalStatus: msg.status === 'running' || msg.status === 'exited' ? msg.status : 'unknown',
+    source: typeof msg.source === 'string' ? `${msg.source} (relay)` : 'relay',
+    error: null,
+  };
+}
+
+function terminalRawEvent(msg: Message): InspectorStreamEvent {
+  const handle = String(msg.handle ?? '');
+  const parsed = parseTerminalScreenJson(handle, String(msg.raw ?? ''));
+  return {
+    subId: String(msg.subId ?? ''),
+    kind: 'terminal',
+    mode: 'screen',
+    reset: true,
+    lines: parsed.lines,
+    terminalStatus: parsed.status,
+    source: parsed.source ? `${parsed.source} (relay diff)` : 'screen (relay diff)',
+    error: parsed.ok ? null : parsed.error,
+  };
+}
+
+function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
+  const rawEntries = Array.isArray(msg.entries) ? msg.entries : [];
+  const entries: AgentTranscriptEntry[] = rawEntries
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      kind: typeof item.kind === 'string' ? item.kind : 'message',
+      role: stringField(item.role),
+      text: stringField(item.text),
+      name: stringField(item.name),
+      state: stringField(item.state),
+    }));
+  return {
+    subId: String(msg.subId ?? ''),
+    kind: 'agent',
+    reset: true,
+    entries,
+    agentState: normalizeBenriAgentState(msg.state),
+    providerSessionId: stringField(msg.providerSessionId),
+    readOnly: Boolean(msg.readOnly),
+    limited: Boolean(msg.limited),
+    source: typeof msg.source === 'string' ? msg.source : 'benri session log',
+    error: null,
+  };
+}
+
+function agentRawEvent(msg: Message): InspectorStreamEvent {
+  const sessionId = String(msg.sessionId ?? '');
+  const parsed = parseAgentTranscriptJson(sessionId, String(msg.raw ?? ''));
+  return {
+    subId: String(msg.subId ?? ''),
+    kind: 'agent',
+    reset: true,
+    entries: parsed.entries,
+    agentState: parsed.state,
+    limited: parsed.limited,
+    source: parsed.source ? `${parsed.source} (relay diff)` : 'chat (relay diff)',
+    error: parsed.ok ? null : parsed.error,
+  };
+}
+
+export function relayStreamEvent(msg: Message): InspectorStreamEvent | null {
+  switch (msg.type) {
+    case 'logs_chunk':
+      return logsChunkEvent(msg);
+    case 'logs_error':
+      return {
+        subId: String(msg.subId ?? ''),
+        kind: 'container',
+        error: String(msg.error ?? 'Log stream failed'),
+      };
+    case 'terminal_data':
+      return terminalDataEvent(msg);
+    case 'terminal_raw':
+      return terminalRawEvent(msg);
+    case 'terminal_error':
+      return {
+        subId: String(msg.subId ?? ''),
+        kind: 'terminal',
+        error: String(msg.error ?? 'Terminal stream failed'),
+      };
+    case 'benri_agent_state':
+      return benriAgentStateEvent(msg);
+    case 'agent_raw':
+      return agentRawEvent(msg);
+    case 'agent_error':
+      return {
+        subId: String(msg.subId ?? ''),
+        kind: 'agent',
+        error: String(msg.error ?? 'Agent stream failed'),
+      };
+    default:
+      return null;
+  }
+}

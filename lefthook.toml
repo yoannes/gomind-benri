@@ -1,0 +1,17 @@
+[pre-push]
+parallel = true
+
+[pre-push.commands.suppressions]
+run = "bun run lint:suppressions"
+
+[pre-push.commands.biome]
+run = "bun run lint:biome"
+
+[pre-push.commands.knip]
+run = "bun run lint:unused"
+
+[pre-push.commands.clippy]
+run = "bun run lint:rust"
+
+[pre-push.commands.typecheck]
+run = "bun run typecheck"

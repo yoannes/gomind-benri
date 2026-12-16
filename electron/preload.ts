@@ -1,0 +1,165 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AccountLoginEvent,
+  AccountLoginStartRequest,
+  BenriApi,
+  GomindAuthStatus,
+  InspectorStreamEvent,
+  InspectorSubscribeRequest,
+  ProjectInput,
+  ProjectSnapshot,
+  ProjectTasksSnapshot,
+  ProviderKind,
+  TaskCommentAddRequest,
+  TaskStatusUpdateRequest,
+} from '../src/shared/types';
+
+const api: BenriApi = {
+  listProjects: () => ipcRenderer.invoke('projects:list'),
+  addProject: (input: ProjectInput, presetId?: string) =>
+    ipcRenderer.invoke('projects:add', input, presetId),
+  updateProject: (id: string, input: ProjectInput) =>
+    ipcRenderer.invoke('projects:update', id, input),
+  deleteProject: (id: string) => ipcRenderer.invoke('projects:delete', id),
+  testConnection: (input: ProjectInput) => ipcRenderer.invoke('monitor:test-connection', input),
+  listTailscalePeers: () => ipcRenderer.invoke('tailscale:peers'),
+  listSshConfigHosts: () => ipcRenderer.invoke('ssh:config-hosts'),
+  listOrcaEnvironments: () => ipcRenderer.invoke('orca:environments'),
+  listOrcaRepos: (input: ProjectInput) => ipcRenderer.invoke('orca:repos', input),
+  createTaskWorkspace: (request) => ipcRenderer.invoke('workspaces:create-for-task', request),
+  getProjectUsage: (projectId: string, includeUnselected: boolean) =>
+    ipcRenderer.invoke('relay:project-usage', projectId, includeUnselected),
+  getAllSnapshots: () => ipcRenderer.invoke('monitor:get-snapshots'),
+  getAutoRefresh: () => ipcRenderer.invoke('monitor:get-auto-refresh'),
+  setAutoRefresh: (enabled: boolean) => ipcRenderer.invoke('monitor:set-auto-refresh', enabled),
+  subscribeInspector: (req: InspectorSubscribeRequest) =>
+    ipcRenderer.invoke('inspector:subscribe', req),
+  unsubscribeInspector: (subId: string) => ipcRenderer.invoke('inspector:unsubscribe', subId),
+  sendAgentMessage: (request) => ipcRenderer.invoke('orca:agent-send', request),
+  stopBenriAgent: (projectId: string, sessionId: string) =>
+    ipcRenderer.invoke('benri:agent-stop', projectId, sessionId),
+  listBenriSessions: (projectId: string) => ipcRenderer.invoke('benri:sessions-list', projectId),
+  sendTerminalInput: (request) => ipcRenderer.invoke('orca:terminal-input', request),
+  createBenriTerminal: (request) => ipcRenderer.invoke('benri:terminal-create', request),
+  listWorkspaceAgents: (projectId: string, workspaceId: string) =>
+    ipcRenderer.invoke('workspaces:list-agents', projectId, workspaceId),
+  createWorkspaceTerminal: (request) => ipcRenderer.invoke('workspaces:create-terminal', request),
+  createWorkspaceAgent: (request) => ipcRenderer.invoke('workspaces:create-agent', request),
+  killBenriTerminal: (projectId: string, handle: string) =>
+    ipcRenderer.invoke('benri:terminal-kill', projectId, handle),
+  closeTerminal: (projectId: string, handle: string) =>
+    ipcRenderer.invoke('terminals:close', projectId, handle),
+  deleteBenriSession: (projectId: string, sessionId: string) =>
+    ipcRenderer.invoke('benri:session-delete', projectId, sessionId),
+  openTerminalInOrca: (projectId: string, handle: string) =>
+    ipcRenderer.invoke('orca:terminal-open', projectId, handle),
+  getGomindStatus: (projectId: string) => ipcRenderer.invoke('gomind:status', projectId),
+  getAllGomindStatuses: () => ipcRenderer.invoke('gomind:all-statuses'),
+  connectGomind: (params: {
+    projectId: string;
+    projectName?: string;
+    mcpUrl: string;
+    collection?: string;
+  }) => ipcRenderer.invoke('gomind:connect', params),
+  cancelGomindConnect: (projectId: string) =>
+    ipcRenderer.invoke('gomind:cancel-connect', projectId),
+  verifyGomind: (projectId: string, mcpUrl?: string, collection?: string) =>
+    ipcRenderer.invoke('gomind:verify', projectId, mcpUrl, collection),
+  disconnectGomind: (projectId: string) => ipcRenderer.invoke('gomind:disconnect', projectId),
+  listGomindCollections: (projectId: string) =>
+    ipcRenderer.invoke('gomind:list-collections', projectId),
+  getProjectTasks: (projectId: string) => ipcRenderer.invoke('gomind:tasks-get', projectId),
+  syncProjectTasks: (projectId: string) => ipcRenderer.invoke('gomind:tasks-sync', projectId),
+  getTaskComments: (projectId: string, taskId: string) =>
+    ipcRenderer.invoke('gomind:task-comments', projectId, taskId),
+  updateTaskStatus: (req: TaskStatusUpdateRequest) =>
+    ipcRenderer.invoke('gomind:task-update-status', req),
+  addTaskComment: (req: TaskCommentAddRequest) =>
+    ipcRenderer.invoke('gomind:task-add-comment', req),
+  draftWorkflowYaml: (params: {
+    projectId: string;
+    collection?: string;
+    provider?: ProviderKind;
+  }) => ipcRenderer.invoke('gomind:workflow-draft', params),
+  getDefaultWorkflowYaml: (collection?: string) =>
+    ipcRenderer.invoke('gomind:workflow-default', collection),
+  readRepoWorkflow: (projectId: string) => ipcRenderer.invoke('workflow:read', projectId),
+  onTasksUpdate: (callback: (snapshot: ProjectTasksSnapshot) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: ProjectTasksSnapshot) => {
+      callback(snapshot);
+    };
+    ipcRenderer.on('gomind:tasks-update', listener);
+    return () => {
+      ipcRenderer.removeListener('gomind:tasks-update', listener);
+    };
+  },
+  onGomindStatusUpdate: (
+    callback: (payload: { projectId: string; status: GomindAuthStatus }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { projectId: string; status: GomindAuthStatus }
+    ) => {
+      callback(payload);
+    };
+    ipcRenderer.on('gomind:status-update', listener);
+    return () => {
+      ipcRenderer.removeListener('gomind:status-update', listener);
+    };
+  },
+  listRelayAccounts: (projectId: string, force?: boolean) =>
+    ipcRenderer.invoke('relay:accounts-list', projectId, force),
+  deleteRelayAccount: (projectId: string, accountId: string) =>
+    ipcRenderer.invoke('relay:account-delete', projectId, accountId),
+  startRelayAccountLogin: (req: AccountLoginStartRequest) =>
+    ipcRenderer.invoke('relay:account-login-start', req),
+  sendRelayAccountLoginInput: (projectId: string, loginId: string, text: string) =>
+    ipcRenderer.invoke('relay:account-login-input', projectId, loginId, text),
+  cancelRelayAccountLogin: (projectId: string, loginId: string) =>
+    ipcRenderer.invoke('relay:account-login-cancel', projectId, loginId),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('shell:open-external', url),
+  onAccountLoginEvent: (callback: (event: AccountLoginEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AccountLoginEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('relay:account-login-event', listener);
+    return () => {
+      ipcRenderer.removeListener('relay:account-login-event', listener);
+    };
+  },
+  onInspectorStream: (callback: (event: InspectorStreamEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: InspectorStreamEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('inspector:stream-event', listener);
+    return () => {
+      ipcRenderer.removeListener('inspector:stream-event', listener);
+    };
+  },
+  onSnapshotUpdate: (callback: (snapshot: ProjectSnapshot) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: ProjectSnapshot) => {
+      callback(snapshot);
+    };
+    ipcRenderer.on('monitor:snapshot-update', listener);
+    return () => {
+      ipcRenderer.removeListener('monitor:snapshot-update', listener);
+    };
+  },
+  onPollState: (callback: (state: { projectId: string; polling: boolean }) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      state: { projectId: string; polling: boolean }
+    ) => {
+      callback(state);
+    };
+    ipcRenderer.on('monitor:poll-state', listener);
+    return () => {
+      ipcRenderer.removeListener('monitor:poll-state', listener);
+    };
+  },
+  getPullRequestStatuses: (urls: string[]) => ipcRenderer.invoke('github:pr-statuses', urls),
+  listProjectSkills: (projectId, repoId) => ipcRenderer.invoke('skills:list', projectId, repoId),
+  runWorkspaceSkill: (request) => ipcRenderer.invoke('skills:run', request),
+};
+
+contextBridge.exposeInMainWorld('benri', api);
