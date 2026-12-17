@@ -20,6 +20,7 @@ import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useProjectNavigation } from './use-project-navigation';
 import { useSessionTabs } from './use-session-tabs';
 import { useWorkspaceList } from './use-workspace-list';
+import { forgetWorkspaceChoices, projectTargetChanged } from './workspace-preferences';
 
 function inspectorMatchesWorkspace(
   inspector: InspectorTarget | null,
@@ -149,7 +150,12 @@ export function useDashboard() {
     snapshot?.connected &&
     snapshot.projectId === pendingLaunch.projectId &&
     snapshot.workspaces.some(
-      (ws) => ws.id === pendingLaunch.workspace.id && ws.path === pendingLaunch.workspace.path
+      (ws) =>
+        ws.id === pendingLaunch.workspace.id &&
+        ws.path === pendingLaunch.workspace.path &&
+        ws.repoId === pendingLaunch.workspace.repoId &&
+        ws.branch === pendingLaunch.workspace.branch &&
+        ws.kind === pendingLaunch.workspace.kind
     )
       ? pendingLaunch
       : null;
@@ -233,7 +239,9 @@ export function useDashboard() {
 
   const handleSaveProject = async (input: ProjectInput, existingId?: string, presetId?: string) => {
     if (existingId) {
+      const previous = projects.find((project) => project.id === existingId);
       const updated = await window.benri.updateProject(existingId, input);
+      if (previous && projectTargetChanged(previous, updated)) forgetWorkspaceChoices(existingId);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       selectProject(updated.id);
     } else {

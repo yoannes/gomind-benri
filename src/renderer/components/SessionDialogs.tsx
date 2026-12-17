@@ -1,10 +1,51 @@
 import type { Dashboard } from '../use-dashboard';
+import { rememberSkillChoice, skillChoiceKey } from '../workspace-preferences';
 import { ConfirmCloseTerminalModal } from './ConfirmCloseTerminalModal';
 import { ConfirmRemoveWorkspaceModal } from './ConfirmRemoveWorkspaceModal';
 import { InspectorDrawer } from './InspectorDrawer';
 import { SessionHistory } from './SessionHistory';
-import { SkillRun } from './SkillRun';
+import { type SkillLaunch, SkillRun, type SkillTarget } from './SkillRun';
 import { WorkspaceLauncher } from './WorkspaceLauncher';
+
+function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLaunch | null {
+  const { selectedProject, selectedGomindUser, tasksSnap, workspaceCreation } = dashboard;
+  const config = tasksSnap?.config;
+  if (!target || selectedProject?.id !== target.projectId || !config?.workspaceCreate.skill.enabled)
+    return null;
+  const { task, repoId, workspace } = target;
+  const choiceKey = skillChoiceKey(
+    selectedProject,
+    config.gomind.collection,
+    selectedGomindUser?.id
+  );
+  return {
+    target,
+    choiceKey,
+    project: selectedProject,
+    config,
+    relayConnected: dashboard.snapshot?.relay?.state === 'connected',
+    pending: workspaceCreation.requests.some((item) => !item.result && item.taskId === task.id),
+    start(skill) {
+      const launch = workspaceCreation.create(task.id, repoId, skill, workspace?.id);
+      return rememberSkillChoice(choiceKey, skill, launch);
+    },
+  };
+}
+
+function launcherSkill(dashboard: Dashboard) {
+  const target = dashboard.launchTarget;
+  if (!target?.workspace.id || target.workspace.kind === 'folder') return null;
+  const current = dashboard.allEnrichedWorkspaces.find(
+    ({ workspace }) => workspace.id === target.workspace.id
+  );
+  if (!current?.task || (target.task && current.task.subject !== target.task.subject)) return null;
+  return skillLaunch(dashboard, {
+    projectId: target.projectId,
+    workspace: current.workspace,
+    task: current.task,
+  });
+}
+
 export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
   const {
     historyOpen,
@@ -23,11 +64,8 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
     launchTarget,
     direct,
     setLaunchTarget,
-    skillRun,
-    tasksSnap,
-    workspaceCreation,
-    setSkillRun,
   } = dashboard;
+  const skill = skillLaunch(dashboard, dashboard.skillRun);
 
   return (
     <>
@@ -65,8 +103,14 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
       )}
       {launchTarget && selectedProject && (
         <WorkspaceLauncher
-          key={`${selectedProject.id}:${launchTarget.workspace.id}:${launchTarget.kind}`}
+          key={JSON.stringify([
+            sessionTabs.scope,
+            dashboard.selectedGomindUser?.id,
+            launchTarget.workspace.id,
+            launchTarget.kind,
+          ])}
           target={launchTarget}
+          skill={launcherSkill(dashboard)}
           project={selectedProject}
           relayConnected={snapshot?.relay?.state === 'connected'}
           orcaAvailable={!direct && Boolean(snapshot?.orcaRuntime.running)}
@@ -78,21 +122,16 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           }}
         />
       )}
-      {skillRun && selectedProject?.id === skillRun.projectId && tasksSnap?.config && (
+      {skill && (
         <SkillRun
-          target={skillRun}
-          project={selectedProject}
-          config={tasksSnap.config}
-          onStart={(skill) => {
-            void workspaceCreation.create(
-              skillRun.task.id,
-              skillRun.repoId,
-              skill,
-              skillRun.workspace?.id
-            );
-            setSkillRun(null);
-          }}
-          onClose={() => setSkillRun(null)}
+          key={JSON.stringify([
+            skill.choiceKey,
+            skill.target.task.id,
+            skill.target.workspace?.id,
+            skill.target.repoId,
+          ])}
+          launch={skill}
+          onClose={() => dashboard.setSkillRun(null)}
         />
       )}
     </>

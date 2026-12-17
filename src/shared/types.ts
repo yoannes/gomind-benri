@@ -26,7 +26,7 @@ export interface WorkspaceSkillRequest {
 }
 
 export type SkillRunResult =
-  | { ok: true; sessionId?: string }
+  | { ok: true; sessionId?: string; session?: OrcaAgentInfo | OrcaTerminalInfo }
   | { ok: false; error: string; unconfirmed?: boolean };
 
 export type SessionRuntime = 'benri' | 'orca';

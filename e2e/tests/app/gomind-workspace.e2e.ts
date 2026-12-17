@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from '@e2e-dev/electron';
@@ -31,7 +31,34 @@ workspaceCreate:
   enabled: true
   provider: git
   worktreeRoot: ../worktrees
+  skill:
+    default: plan
+    agent: claude
+    arguments: "{id_lower}"
 `;
+
+function installSkills(repo: string, bin: string) {
+  for (const name of ['plan', 'inspect']) {
+    const dir = path.join(repo, '.agents', 'skills', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: Demo ${name}\n---\n`
+    );
+  }
+  writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  writeFileSync(
+    path.join(bin, 'codex'),
+    `#!/bin/sh
+set -eu
+[ "$1" = exec ] || exit 1
+cat >> "$HOME/skill-prompt"
+echo '{"type":"thread.started","thread_id":"demo-thread"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Inspection finished"}}'
+`,
+    { mode: 0o700 }
+  );
+}
 
 test('signs into local mock GoMind via OAuth PKCE, syncs tasks, and creates a real Git task workspace', {
   tags: ['app', 'gomind', 'workspaces'],
@@ -53,6 +80,7 @@ test('signs into local mock GoMind via OAuth PKCE, syncs tasks, and creates a re
   });
 
   try {
+    installSkills(repo.repoPath, ssh.localBinDir);
     await electron.launch({
       env: { BENRI_MAC_DEV_BUNDLE: '1', HOME: fakeHome },
     });
@@ -122,6 +150,55 @@ test('signs into local mock GoMind via OAuth PKCE, syncs tasks, and creates a re
     await screen.getByRole('button', /^GoMind Factory\b/).tap();
     await expect(dashboard).toBeVisible();
     await expect(workspace).toHaveAttribute('aria-current', 'false');
+
+    // Run a non-default skill through the session bar on this existing checkout.
+    await screen.getByRole('button', 'Project actions for GoMind Factory').tap();
+    await expect(screen.getByText(/Relay v\d+\.\d+\.\d+/)).toBeVisible({ timeout: 20_000 });
+    await electron.keyboard.press('Escape');
+    await workspace.tap();
+    await screen.getByRole('button', 'New session in E2E-1').tap();
+    const skillTab = screen.getByRole('tab', 'Run skill');
+    const skill = screen.getByRole('combobox', 'Skill');
+    const agent = screen.getByRole('combobox', 'Agent');
+    const args = screen.getByLabel('Arguments');
+    await skillTab.tap();
+    await expect(skill).toHaveValue('plan');
+    await expect(agent).toHaveValue('claude');
+    await skill.selectOption('inspect');
+    await agent.selectOption('Codex');
+    await args.fill('custom argument');
+    await screen.getByRole('tab', 'Terminal').tap();
+    await skillTab.tap();
+    await expect(args).toHaveValue('custom argument');
+    await screen.getByRole('button', 'Run skill').tap();
+    await expect(screen.getByRole('tab', /^inspect · E2E-1 · /)).toBeSelected({ timeout: 20_000 });
+    await expect(screen.getByText('Inspection finished')).toBeVisible({ timeout: 15_000 });
+    expect(existsSync(path.join(expectedWorktree, '.agents/skills/inspect/SKILL.md'))).toBe(true);
+    const prompt = path.join(ssh.remoteHome, 'skill-prompt');
+    const expected =
+      'Follow .agents/skills/inspect/SKILL.md in this workspace.\n\ninspect custom argument';
+    expect(readFileSync(prompt, 'utf8')).toBe(expected);
+
+    // The dashboard shares the picker, but task arguments are never remembered.
+    await screen.getByRole('button', /^GoMind Factory\b/).tap();
+    const launch = dashboard.getByRole('button', 'Run skill');
+    await launch.tap();
+    await expect(skill).toHaveValue('inspect');
+    await expect(agent).toHaveValue('codex');
+    await expect(args).toHaveValue('e2e-1');
+    await skill.selectOption('plan');
+    await screen.getByRole('button', 'Cancel').tap();
+    await launch.tap();
+    await expect(skill).toHaveValue('inspect');
+
+    // Remove a skill between discovery and submit. No second agent should run.
+    await skill.selectOption('plan');
+    renameSync(path.join(repo.repoPath, '.agents/skills/plan'), path.join(root, 'removed'));
+    await screen.getByRole('dialog').getByRole('button', 'Run skill').tap();
+    await expect(screen.getByRole('button', 'Retry skill')).toBeVisible({ timeout: 15_000 });
+    await launch.tap();
+    await expect(skill).toHaveValue('inspect');
+    expect(readFileSync(prompt, 'utf8')).toBe(expected);
   } finally {
     await gomind.close();
     await ssh.close();

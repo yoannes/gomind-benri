@@ -44,6 +44,7 @@ export function useWorkspaceCreation(projectId?: string) {
       };
     }
     setRequests((prev) => prev.map((item) => (item === request ? { ...item, result } : item)));
+    return result;
   }
   return { requests: requests.filter((item) => item.projectId === projectId), create, dismiss };
 }

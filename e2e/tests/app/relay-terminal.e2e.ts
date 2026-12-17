@@ -54,6 +54,7 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     // APP-005: Open detached Benri PTY terminal, run a command, and observe streamed output
     await card.getByRole('button', 'Terminal').tap();
     await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
+    await expect(screen.getByRole('tab', 'Run skill')).toHaveCount(0);
     await screen.getByLabel('Title').fill('Feature shell');
     await screen.getByRole('button', 'Open in Benri').tap();
 

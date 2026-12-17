@@ -280,10 +280,8 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             <button
               className="terminal-add"
               type="button"
-              aria-label={`New terminal in ${name}`}
-              title={
-                launch ? `New terminal in ${name}` : 'Connect to a workspace to open a terminal'
-              }
+              aria-label={`New session in ${name}`}
+              title={launch ? `New session in ${name}` : 'Connect to a workspace to open a session'}
               disabled={!launch}
               onClick={() => launch?.('terminal')}
             >

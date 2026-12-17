@@ -1,4 +1,12 @@
-import { Bot, GitBranch, Loader2, Play, Terminal as TerminalIcon, X } from 'lucide-react';
+import {
+  Bot,
+  GitBranch,
+  Loader2,
+  Play,
+  Terminal as TerminalIcon,
+  WandSparkles,
+  X,
+} from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   type GomindTaskInfo,
@@ -9,9 +17,11 @@ import {
   type ProjectConfig,
   providerLabel,
   type SessionRuntime,
+  type SkillSelection,
   type WorkspaceAgentCatalogResult,
 } from '../../shared/types';
 import { ProviderIcon } from './ProviderIcon';
+import { SkillForm, type SkillLaunch } from './SkillRun';
 import './workspace-launcher.css';
 
 export interface WorkspaceLaunchTarget {
@@ -23,6 +33,7 @@ export interface WorkspaceLaunchTarget {
 
 interface Props {
   target: WorkspaceLaunchTarget;
+  skill: SkillLaunch | null;
   project: ProjectConfig;
   relayConnected: boolean;
   orcaAvailable: boolean;
@@ -31,6 +42,13 @@ interface Props {
 }
 
 const RUNTIME_STORAGE_KEY = 'benri:launchRuntime:v1';
+const launchKinds = [
+  { kind: 'terminal', label: 'Terminal', icon: TerminalIcon },
+  { kind: 'agent', label: 'Agent', icon: Bot },
+  { kind: 'skill', label: 'Run skill', icon: WandSparkles },
+] as const;
+type LaunchKind = (typeof launchKinds)[number]['kind'];
+const headings = { terminal: 'New terminal', agent: 'New agent', skill: 'Run skill' };
 
 function readSavedRuntime(): SessionRuntime {
   try {
@@ -55,6 +73,7 @@ function agentLabel(id: string): string {
 
 export function WorkspaceLauncher({
   target,
+  skill,
   project,
   relayConnected,
   orcaAvailable,
@@ -63,7 +82,8 @@ export function WorkspaceLauncher({
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  const { workspace, task } = target;
+  const { workspace } = target;
+  const task = skill?.target.task ?? target.task;
 
   const initialRuntime = (): SessionRuntime => {
     const saved = readSavedRuntime();
@@ -73,9 +93,11 @@ export function WorkspaceLauncher({
     return orcaAvailable ? 'orca' : 'benri';
   };
 
-  const [kind, setKind] = useState<'terminal' | 'agent'>(target.kind);
+  const [kind, setKind] = useState<LaunchKind>(target.kind);
+  const [skillVisited, setSkillVisited] = useState(false);
   const [runtime, setRuntime] = useState<SessionRuntime>(initialRuntime);
-  const [title, setTitle] = useState(target.kind === 'terminal' ? `${workspace.name} shell` : '');
+  const [shellTitle, setShellTitle] = useState(`${workspace.name} shell`);
+  const [agentTitle, setAgentTitle] = useState('');
   const [command, setCommand] = useState('');
   const [agent, setAgent] = useState<string>('claude');
   const [accountId, setAccountId] = useState('');
@@ -161,6 +183,34 @@ export function WorkspaceLauncher({
         availableAgents.includes(agent) &&
         (runtime === 'orca' || prompt.trim().length > 0)));
 
+  async function startSkill(selection: SkillSelection) {
+    if (kind !== 'skill' || !skill || skill.pending || submitting) return;
+    setSubmitting(true);
+    const result = await skill.start(selection);
+    if (!dialog.current?.open) return;
+    const run = result?.ok ? result.skill : undefined;
+    if (run?.ok && run.session) onOpened(run.session);
+    else onClose(); // Workspace notices keep failures and unconfirmed launches visible.
+  }
+
+  function renderSkill() {
+    if (!skill) {
+      return (
+        <p className="skill-warn" role="alert">
+          Skills are no longer available for this workspace.
+        </p>
+      );
+    }
+    return (
+      <SkillForm
+        key={JSON.stringify([skill.choiceKey, skill.target.task.id])}
+        launch={skill}
+        onClose={onClose}
+        onStart={(selection) => void startSkill(selection)}
+      />
+    );
+  }
+
   async function createAgent() {
     const res = await window.benri.createWorkspaceAgent({
       projectId: project.id,
@@ -168,7 +218,7 @@ export function WorkspaceLauncher({
       runtime,
       agent,
       prompt: prompt.trim() || undefined,
-      title: title.trim() || undefined,
+      title: agentTitle.trim() || undefined,
       accountId: runtime === 'benri' && accountId ? accountId : undefined,
     });
     if (!dialog.current?.open) return;
@@ -184,7 +234,7 @@ export function WorkspaceLauncher({
       projectId: project.id,
       workspaceId: workspace.id,
       runtime,
-      title: title.trim() || undefined,
+      title: shellTitle.trim() || undefined,
       command: command.trim() || undefined,
     });
     if (!dialog.current?.open) return;
@@ -276,8 +326,8 @@ export function WorkspaceLauncher({
             <input
               id={`${id}-agent-title`}
               type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              value={agentTitle}
+              onChange={(e) => setAgentTitle(e.target.value)}
               placeholder="Defaults to first line of prompt"
             />
           </div>
@@ -306,7 +356,7 @@ export function WorkspaceLauncher({
     return (
       <header className="skill-picker-head">
         <div>
-          <h2 id={id}>{kind === 'terminal' ? 'New terminal' : 'New agent'}</h2>
+          <h2 id={id}>{headings[kind]}</h2>
           <p>
             {task && <span className="mono skill-key">{task.id}</span>}
             {task?.title || workspace.name}
@@ -322,32 +372,26 @@ export function WorkspaceLauncher({
   function renderKindTabs() {
     return (
       <div className="tabs launcher-kind-tabs" role="tablist" aria-label="Session type">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={kind === 'terminal'}
-          className={`tab-btn ${kind === 'terminal' ? 'active' : ''}`}
-          onClick={() => {
-            setKind('terminal');
-            setTitle((prev) => prev || `${workspace.name} shell`);
-            setError(null);
-          }}
-        >
-          <TerminalIcon size={13} /> Terminal
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={kind === 'agent'}
-          className={`tab-btn ${kind === 'agent' ? 'active' : ''}`}
-          onClick={() => {
-            setKind('agent');
-            setTitle((prev) => (prev === `${workspace.name} shell` ? '' : prev));
-            setError(null);
-          }}
-        >
-          <Bot size={13} /> Agent
-        </button>
+        {launchKinds.map(({ kind: next, label, icon: Icon }) => {
+          if (next === 'skill' && !skill) return null;
+          return (
+            <button
+              key={next}
+              type="button"
+              role="tab"
+              disabled={submitting}
+              aria-selected={kind === next}
+              className={`tab-btn ${kind === next ? 'active' : ''}`}
+              onClick={() => {
+                setKind(next);
+                if (next === 'skill') setSkillVisited(true);
+                setError(null);
+              }}
+            >
+              <Icon size={13} /> {label}
+            </button>
+          );
+        })}
       </div>
     );
   }
@@ -404,7 +448,7 @@ export function WorkspaceLauncher({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <form onSubmit={(event) => void handleSubmit(event)}>
+      <div className="launcher-head">
         {renderHeading()}
 
         <div className="skill-target">
@@ -416,45 +460,50 @@ export function WorkspaceLauncher({
         </div>
 
         {renderKindTabs()}
+      </div>
+      {kind !== 'skill' && (
+        <form onSubmit={(event) => void handleSubmit(event)}>
+          {renderRuntime()}
 
-        {renderRuntime()}
+          {kind === 'terminal' ? (
+            <>
+              <div className="field">
+                <label htmlFor={`${id}-title`}>Title</label>
+                <input
+                  id={`${id}-title`}
+                  type="text"
+                  value={shellTitle}
+                  onChange={(e) => setShellTitle(e.target.value)}
+                  placeholder={`${workspace.name} shell`}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor={`${id}-command`}>Startup command (optional)</label>
+                <input
+                  id={`${id}-command`}
+                  type="text"
+                  className="mono"
+                  value={command}
+                  onChange={(e) => setCommand(e.target.value)}
+                  placeholder="Leave blank for login shell (e.g. pnpm dev)"
+                />
+              </div>
+            </>
+          ) : (
+            renderAgentFields()
+          )}
 
-        {kind === 'terminal' ? (
-          <>
-            <div className="field">
-              <label htmlFor={`${id}-title`}>Title</label>
-              <input
-                id={`${id}-title`}
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={`${workspace.name} shell`}
-              />
+          {error && (
+            <div className="skill-warn" role="alert">
+              {error}
             </div>
-            <div className="field">
-              <label htmlFor={`${id}-command`}>Startup command (optional)</label>
-              <input
-                id={`${id}-command`}
-                type="text"
-                className="mono"
-                value={command}
-                onChange={(e) => setCommand(e.target.value)}
-                placeholder="Leave blank for login shell (e.g. pnpm dev)"
-              />
-            </div>
-          </>
-        ) : (
-          renderAgentFields()
-        )}
+          )}
 
-        {error && (
-          <div className="skill-warn" role="alert">
-            {error}
-          </div>
-        )}
-
-        {renderFooter()}
-      </form>
+          {renderFooter()}
+        </form>
+      )}
+      {/* Load on first use and preserve edited arguments when switching modes. */}
+      {skillVisited && <div hidden={kind !== 'skill'}>{renderSkill()}</div>}
     </dialog>
   );
 }

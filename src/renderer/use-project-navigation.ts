@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { OrcaWorkspaceInfo, ProjectConfig, WorkspaceAttentionKind } from '../shared/types';
 import { isRootWorkspace } from './use-workspace-list';
+import { forgetWorkspaceChoices } from './workspace-preferences';
 
 type DashboardTab = 'overview' | 'workspaces' | 'terminals' | 'containers';
 
@@ -122,6 +123,7 @@ export function useProjectNavigation(projects: ProjectConfig[]) {
   function forgetProject(id: string) {
     writeSavedAssigneeFilter(id, 'all');
     writeSavedShowRoot(id, false);
+    forgetWorkspaceChoices(id);
   }
 
   const toggleShowRoot = () => {

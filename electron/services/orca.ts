@@ -12,7 +12,6 @@ import type {
   OrcaWorkspaceInfo,
   ProjectConfig,
   ProjectInput,
-  SkillRunResult,
   TerminalInputResult,
   TerminalScreenResult,
   WorkflowConfig,
@@ -410,51 +409,6 @@ export async function installedOrcaAgents(project: ProjectConfig, root: string):
     const id = asString(asRecord(item)?.id);
     return id ? [id] : [];
   });
-}
-
-export async function launchOrcaAgent(
-  project: ProjectConfig,
-  worktreeId: string,
-  agent: string,
-  prompt: string
-): Promise<SkillRunResult> {
-  const response = await runOrcaCommand(
-    project,
-    'agent',
-    ['launch', '--agent', agent, '--worktree', `id:${worktreeId}`, '--prompt', prompt],
-    60000
-  );
-  const envelope = parseOrcaEnvelope(response.stdout || response.stderr, true);
-  const result = asRecord(envelope.result);
-  const outcome = asRecord(result?.outcome);
-  const delivery = asRecord(result?.prompt)?.outcome;
-  if (
-    response.ok &&
-    envelope.ok &&
-    (outcome?.kind === 'structured' || outcome?.kind === 'terminal') &&
-    (asString(outcome.handle) || asString(outcome.sessionId) || asString(outcome.terminalHandle)) &&
-    (delivery === 'journaled' || delivery === 'handed-to-terminal')
-  ) {
-    return { ok: true };
-  }
-  // Never resubmit a prompt that may already have reached a session.
-  if (
-    envelope.error &&
-    !outcome &&
-    !/operationId|retry-launch|timed? out|unknown outcome/i.test(envelope.error)
-  ) {
-    return { ok: false, error: envelope.error };
-  }
-  return {
-    ok: false,
-    unconfirmed: true,
-    error: [
-      envelope.error,
-      'Prompt delivery unconfirmed. Check the workspace in Orca before starting another session.',
-    ]
-      .filter(Boolean)
-      .join(' '),
-  };
 }
 
 /** Check the current repo even when dashboard polling is paused or its last page was incomplete. */

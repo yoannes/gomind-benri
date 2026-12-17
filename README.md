@@ -175,13 +175,15 @@ Use `allowedStatuses` to choose which open tasks offer the button, or set `enabl
 
 ## Run a skill in a task workspace
 
-Open the arrow next to **Create workspace** and choose **Create & run skill…**. Pick a skill, agent and account, edit the arguments and review the prompt before starting. For an existing task workspace, use **Run skill** on its card. This uses the same picker and skips creation and any configured status transition.
+Open the arrow next to **Create workspace** and choose **Create & run skill…**. Pick a skill, agent and account, edit the arguments and review the prompt before starting. For an existing task workspace, choose **+ → Run skill** in the session bar or **Run skill** on its dashboard card. Both skip workspace creation and any configured status transition. Launching from **+** opens the new chat or terminal in a tab.
+
+After a confirmed launch, the picker remembers the skill, agent, account and runtime locally for this project, GoMind user and collection. Each new task gets fresh arguments from the workflow. Canceling or failing to start leaves the saved choices unchanged. Changing the project server or repository clears them. Automatic launches always use the workflow settings.
 
 Benri reads `.agents/skills/<name>/SKILL.md` in the selected repository on the project server. It verifies the workspace and branch, uses the existing workspace copy when available, and copies a missing skill directory with a local Git exclude entry. A skill can change files, run commands or update a task. Review the selected skill and its arguments before running it.
 
-Set `workspaceCreate.skill.default` to the skill directory name to preselect it. For example, `default: start-task` with `arguments: "{id_lower}"` produces `start-task ex-110` for EX-110. The arguments also support `{id}` and `{id_upper}`. Leave `statusAfterCreate: null` when the skill handles its own status changes or waits for setup. An explicit status transition runs before the agent starts.
+Set `workspaceCreate.skill.default` to the skill directory name to preselect it when no saved choice is available. For example, `default: start-task` with `arguments: "{id_lower}"` produces `start-task ex-110` for EX-110. The arguments also support `{id}` and `{id_upper}`. Leave `statusAfterCreate: null` when the skill handles its own status changes or waits for setup. An explicit status transition runs before the agent starts.
 
-- With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true`, it shows **Create & run** with the configured skill name and starts that skill with the configured agent and its default account. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide both skill entry points.
+- With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true`, it shows **Create & run** with the configured skill name and starts that skill with the configured agent and its default account. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
 - **Orca default** launches an installed agent through Orca in the verified worktree. Benri checks the launch and prompt delivery receipts. The workspace card shows the resulting chat or terminal.
 - **Server default** on Git uses Claude, Codex or Antigravity on the server. Selecting a private Benri account on either provider also uses the agent CLI over SSH, with that account's isolated configuration. Keep Benri connected during a CLI run. The workspace card shows the latest CLI session and its final output during this app session.
 

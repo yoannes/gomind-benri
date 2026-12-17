@@ -1,3 +1,11 @@
+.launcher-dialog form {
+  padding-top: 14px;
+}
+
+.launcher-dialog > div > .skill-warn {
+  margin: 14px 20px 16px;
+}
+
 .launcher-dialog .launcher-kind-tabs {
   display: inline-flex;
   justify-self: start;

@@ -14,8 +14,10 @@
   background: rgb(3 6 12 / 64%);
 }
 
-.skill-picker form {
+.skill-picker form,
+.skill-picker .launcher-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding: 18px 20px 0;
   overflow-wrap: anywhere;
@@ -134,7 +136,8 @@
 }
 
 @media (max-height: 720px) {
-  .skill-picker form {
+  .skill-picker form,
+  .skill-picker .launcher-head {
     gap: 10px;
     padding-top: 14px;
   }

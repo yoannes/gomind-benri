@@ -160,7 +160,17 @@ describe('Benri-native sessions', () => {
       workspaceId: worktree.id,
       skill,
     });
-    expect(resDefault).toEqual({ ok: true, sessionId: 'benri-agent-a1b2c3d4' });
+    expect(resDefault).toEqual({
+      ok: true,
+      sessionId: 'benri-agent-a1b2c3d4',
+      session: expect.objectContaining({
+        source: 'benri',
+        kind: 'chat',
+        title: skill.name,
+        worktreeId: worktree.id,
+        sessionId: 'benri-agent-a1b2c3d4',
+      }),
+    });
     expect(startBenriAgent).toHaveBeenCalledTimes(1);
     expect(applyWorkspaceAgent).toHaveBeenCalledTimes(1);
     expect(startBenriAgent.mock.calls[0][0]).toEqual({
@@ -191,7 +201,16 @@ describe('Benri-native sessions', () => {
       workspaceId: worktree.id,
       skill: { ...skill, runtime: 'orca' },
     });
-    expect(resOrca).toEqual({ ok: true });
+    expect(resOrca).toEqual({
+      ok: true,
+      session: expect.objectContaining({
+        source: 'orca',
+        kind: 'chat',
+        title: skill.name,
+        worktreeId: worktree.id,
+        sessionId: '99',
+      }),
+    });
     expect(local.mock.calls.filter(([, args]) => args[1] === 'launch')).toHaveLength(1);
   });
 

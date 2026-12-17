@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isSkillName, skillPrompt, validSkillArguments } from '../../src/shared/skills';
 import type {
   BenriApi,
+  OrcaAgentInfo,
   OrcaWorkspaceInfo,
   ProjectConfig,
   SkillRunResult,
@@ -20,9 +21,9 @@ import { createGitWorktree, inspectGitRepository } from './git-worktrees';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import {
+  createOrcaWorkspaceAgent,
   createOrcaWorktree,
   installedOrcaAgents,
-  launchOrcaAgent,
   listOrcaRepos,
   listRepoWorktrees,
 } from './orca';
@@ -169,7 +170,7 @@ export class TaskWorkspaceService {
     FactoryMonitor,
     'pollProject' | 'applyCliAgent' | 'observeOrcaRepo'
   > &
-    Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent'>>;
+    Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent' | 'applyWorkspaceTerminal'>>;
   private readonly relay?: Pick<RelayManager, 'listAccounts'> &
     Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent'>>;
 
@@ -236,6 +237,36 @@ export class TaskWorkspaceService {
     }
   }
 
+  private async launchOrcaSkill(
+    project: ProjectConfig,
+    ws: OrcaWorkspaceInfo,
+    skill: SkillSelection,
+    repoId: string,
+    worktreeId: string
+  ): Promise<SkillRunResult> {
+    // Orca's verified worktree ID can differ from the dashboard's Git workspace ID.
+    const result = await createOrcaWorkspaceAgent(
+      project,
+      { ...ws, kind: 'worktree', id: worktreeId },
+      skill.agent,
+      skillPrompt(skill)
+    );
+    this.monitor.observeOrcaRepo(project, repoId);
+    const session = result.ok
+      ? {
+          ...(result.surface === 'chat' ? result.agent : result.terminal),
+          worktreeId: ws.id,
+          title: skill.name,
+        }
+      : undefined;
+    if (session) {
+      if ('handle' in session) this.monitor.applyWorkspaceTerminal?.(project, session);
+      else this.monitor.applyWorkspaceAgent?.(project, session);
+    }
+    void this.monitor.pollProject(project, true).catch(() => {});
+    return result.ok ? { ok: true, session } : result;
+  }
+
   private async launch(
     project: ProjectConfig,
     target: Target,
@@ -258,10 +289,7 @@ export class TaskWorkspaceService {
     await copySkillIntoWorkspace(project, target.root, ws.path, ws.branch, skill.name);
     checkProject();
     if (orca && target.provider === 'orca' && worktreeId) {
-      const result = await launchOrcaAgent(project, worktreeId, skill.agent, skillPrompt(skill));
-      this.monitor.observeOrcaRepo(project, target.repoId);
-      void this.monitor.pollProject(project, true).catch(() => {});
-      return result;
+      return this.launchOrcaSkill(project, ws, skill, target.repoId, worktreeId);
     }
     if (relayReady && this.relay?.startBenriAgent && isCliAgent(skill.agent)) {
       const prompt = skillPrompt(skill);
@@ -275,7 +303,7 @@ export class TaskWorkspaceService {
       });
       if (started.ok) {
         const nowSecs = Date.now() / 1000;
-        this.monitor.applyWorkspaceAgent?.(project, {
+        const session: OrcaAgentInfo = {
           sessionId: started.sessionId,
           source: 'benri',
           kind: 'chat',
@@ -290,8 +318,10 @@ export class TaskWorkspaceService {
           lastReply: null,
           createdAt: nowSecs,
           updatedAt: nowSecs,
-        });
+        };
+        this.monitor.applyWorkspaceAgent?.(project, session);
         void this.monitor.pollProject(project, true).catch(() => {});
+        return { ...started, session };
       }
       return started;
     }

@@ -9,9 +9,11 @@ import {
   type ProjectConfig,
   providerLabel,
   type SkillSelection,
+  type TaskWorkspaceResult,
   type WorkflowConfig,
 } from '../../shared/types';
 import { expandPattern, taskWorkspaceNames } from '../../shared/workflow';
+import { readSkillChoice } from '../workspace-preferences';
 import { ProviderIcon } from './ProviderIcon';
 import './skill-run.css';
 
@@ -23,10 +25,18 @@ export interface SkillTarget {
   previous?: SkillSelection;
 }
 
-interface Props {
+export interface SkillLaunch {
   target: SkillTarget;
+  choiceKey: string;
   project: ProjectConfig;
   config: WorkflowConfig;
+  start: (selection: SkillSelection) => Promise<TaskWorkspaceResult | undefined>;
+  pending: boolean;
+  relayConnected: boolean;
+}
+
+interface SkillFormProps {
+  launch: SkillLaunch;
   onClose: () => void;
   onStart: (selection: SkillSelection) => void;
 }
@@ -46,28 +56,59 @@ function catalogProblem(catalog: Catalog | null) {
   return null;
 }
 
-export function SkillRun({ target, project, config, onClose, onStart }: Props) {
+export function SkillRun({ launch, onClose }: Omit<SkillFormProps, 'onStart'>) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  const { task, workspace, previous } = target;
-  const repoId = workspace?.repoId ?? target.repoId;
-  const defaults = config.workspaceCreate.skill;
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const retry = useRef<() => void>(() => {});
-  const [name, setName] = useState(previous?.name ?? defaults.default ?? '');
-  const [agent, setAgent] = useState(previous?.agent ?? defaults.agent);
-  const [accountId, setAccountId] = useState(previous?.accountId ?? '');
-  const [runtime, setRuntime] = useState<'benri' | 'orca'>(previous?.runtime ?? 'benri');
-  const [args, setArgs] = useState(
-    previous?.arguments ?? expandPattern(defaults.arguments, task.id)
-  );
-
   useEffect(() => {
     const el = dialog.current;
     if (!el) return;
     el.showModal();
     return () => el.close();
   }, []);
+
+  return (
+    <dialog
+      ref={dialog}
+      className="skill-picker"
+      aria-labelledby={id}
+      onCancel={onClose}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <SkillForm
+        launch={launch}
+        headingId={id}
+        onClose={onClose}
+        onStart={(selection) => {
+          void launch.start(selection);
+          onClose();
+        }}
+      />
+    </dialog>
+  );
+}
+
+export function SkillForm({
+  launch,
+  onClose,
+  onStart,
+  headingId,
+}: SkillFormProps & { headingId?: string }) {
+  const id = useId();
+  const { target, choiceKey, project, config, pending } = launch;
+  const { task, workspace, previous } = target;
+  const repoId = workspace?.repoId ?? target.repoId;
+  const defaults = config.workspaceCreate.skill;
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const retry = useRef<() => void>(() => {});
+  const [choice, setChoice] = useState<Omit<SkillSelection, 'arguments'>>(
+    previous ?? { name: defaults.default ?? '', agent: defaults.agent }
+  );
+  const { name, agent, accountId = '', runtime = 'benri' } = choice;
+  const [args, setArgs] = useState(
+    previous?.arguments ?? expandPattern(defaults.arguments, task.id)
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +117,12 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
       void window.benri
         .listProjectSkills(project.id, repoId)
         .then((result) => {
-          if (!cancelled) setCatalog(result);
+          if (cancelled) return;
+          if (!previous && result.ok) {
+            const saved = readSkillChoice(choiceKey, project, result);
+            if (saved) setChoice(saved);
+          }
+          setCatalog(result);
         })
         .catch((err: unknown) => {
           if (!cancelled) setCatalog({ ok: false, root: null, skills: [], error: String(err) });
@@ -87,11 +133,12 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [project.id, repoId]);
+  }, [project, repoId, previous, choiceKey]);
 
   const { skill, agents, provider, privateId, privateLabel, orca, useOrca, ready, selection } =
     resolveSkill();
   const missing = catalogProblem(catalog);
+  const offline = workspace && !useOrca && !launch.relayConnected;
 
   function renderAgentFields() {
     return (
@@ -102,11 +149,9 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
           </label>
           <select
             id={`${id}-agent`}
+            disabled={pending}
             value={agent}
-            onChange={(event) => {
-              setAgent(event.target.value);
-              setAccountId('');
-            }}
+            onChange={(event) => setChoice({ name, agent: event.target.value, runtime })}
           >
             {!agents.includes(agent) && (
               <option value={agent} disabled>
@@ -124,10 +169,11 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
           <label htmlFor={`${id}-account`}>Account</label>
           <select
             id={`${id}-account`}
+            disabled={pending}
             value={accountId}
             onChange={(event) => {
-              setAccountId(event.target.value);
-              if (event.target.value) setRuntime('benri');
+              const accountId = event.target.value;
+              setChoice({ name, agent, accountId, runtime: accountId ? 'benri' : runtime });
             }}
           >
             <option value="">{useOrca ? 'Orca default' : 'Server default'}</option>
@@ -179,8 +225,9 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
               <label htmlFor={`${id}-skill`}>Skill</label>
               <select
                 id={`${id}-skill`}
+                disabled={pending}
                 value={name}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => setChoice({ ...choice, name: event.target.value })}
                 required
               >
                 <option value="" disabled>
@@ -205,8 +252,14 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
                 <label htmlFor={`${id}-runtime`}>Runtime</label>
                 <select
                   id={`${id}-runtime`}
+                  disabled={pending}
                   value={runtime}
-                  onChange={(event) => setRuntime(event.target.value === 'orca' ? 'orca' : 'benri')}
+                  onChange={(event) =>
+                    setChoice({
+                      ...choice,
+                      runtime: event.target.value === 'orca' ? 'orca' : 'benri',
+                    })
+                  }
                 >
                   <option value="benri">Benri (detached, logged &amp; resumable)</option>
                   <option value="orca">Orca session</option>
@@ -217,6 +270,7 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
               <label htmlFor={`${id}-args`}>Arguments</label>
               <input
                 id={`${id}-args`}
+                disabled={pending}
                 type="text"
                 className="mono"
                 maxLength={4096}
@@ -238,7 +292,7 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
       <>
         <header className="skill-picker-head">
           <div>
-            <h2 id={id}>{workspace ? 'Run skill' : 'Create workspace & run skill'}</h2>
+            <h2 id={headingId}>{workspace ? 'Run skill' : 'Create workspace & run skill'}</h2>
             <p>
               <span className="mono skill-key">{task.id}</span>
               {task.title}
@@ -256,19 +310,6 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
             {workspace?.path || catalog?.root}
           </span>
         </div>
-        {!catalog && (
-          <div className="skill-loading" role="status">
-            <Loader2 size={15} className="spin" /> Reading skills and agents…
-          </div>
-        )}
-        {missing && (
-          <div className="skill-warn" role="alert">
-            {missing}
-            <button type="button" className="btn btn-sm" onClick={() => retry.current()}>
-              Retry
-            </button>
-          </div>
-        )}
       </>
     );
   }
@@ -285,6 +326,7 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
       ? agents.includes(agent)
       : Boolean(provider) && agents.includes(agent);
     const ready =
+      !pending &&
       catalog?.ok &&
       skill &&
       agentSupported &&
@@ -301,32 +343,41 @@ export function SkillRun({ target, project, config, onClose, onStart }: Props) {
   }
 
   return (
-    <dialog
-      ref={dialog}
-      className="skill-picker"
-      aria-labelledby={id}
-      onCancel={onClose}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (ready && !offline) onStart(selection);
       }}
     >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (ready) onStart(selection);
-        }}
-      >
-        {renderTarget()}
-        {renderSkillFields()}
-        <footer className="skill-picker-foot">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
+      {headingId && renderTarget()}
+      {!catalog && (
+        <div className="skill-loading" role="status">
+          <Loader2 size={15} className="spin" /> Reading skills and agents…
+        </div>
+      )}
+      {missing && (
+        <div className="skill-warn" role="alert">
+          {missing}
+          <button type="button" className="btn btn-sm" onClick={() => retry.current()}>
+            Retry
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!ready}>
-            <Play size={13} /> {workspace ? 'Run skill' : 'Create & run'}
-          </button>
-        </footer>
-      </form>
-    </dialog>
+        </div>
+      )}
+      {renderSkillFields()}
+      {catalog?.ok && !missing && offline && (
+        <p className="skill-warn" role="status">
+          The server relay must be connected to start a Benri session.
+        </p>
+      )}
+      <footer className="skill-picker-foot">
+        <button type="button" className="btn" onClick={onClose}>
+          {pending ? 'Hide' : 'Cancel'}
+        </button>
+        <button type="submit" className="btn btn-primary" disabled={!ready || offline}>
+          {pending ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+          {pending ? 'Starting…' : workspace ? 'Run skill' : 'Create & run'}
+        </button>
+      </footer>
+    </form>
   );
 }

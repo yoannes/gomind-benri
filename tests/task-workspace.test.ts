@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { GomindAuthService } from '../electron/services/gomind-auth';
 import { GomindTasksService } from '../electron/services/gomind-tasks';
 import { FactoryMonitor } from '../electron/services/monitor';
-import { createOrcaWorktree, launchOrcaAgent } from '../electron/services/orca';
+import { createOrcaWorkspaceAgent, createOrcaWorktree } from '../electron/services/orca';
 import * as ssh from '../electron/services/ssh';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
 import { skillPrompt } from '../src/shared/skills';
@@ -250,7 +250,14 @@ describe('Orca skill sessions', () => {
       f.service.create({ ...request, skill }),
       f.service.create({ ...request, skill }),
     ]);
-    expect(results[0]).toEqual({ ok: true, workspaceId: worktree.id, skill: { ok: true } });
+    expect(results[0]).toEqual({
+      ok: true,
+      workspaceId: worktree.id,
+      skill: {
+        ok: true,
+        session: expect.objectContaining({ sessionId: '123', worktreeId: worktree.id }),
+      },
+    });
     expect(f.creates()).toHaveLength(1);
     expect(f.launches()).toHaveLength(1);
     expect(f.launches()[0][1]).toEqual([
@@ -327,8 +334,16 @@ describe('Orca skill sessions', () => {
       })
     );
     const host = { ...project, orcaMode: 'remote-ssh' as const, orcaBinaryPath: 'mock_orca' };
-    expect(await launchOrcaAgent(host, worktree.id, skill.agent, skillPrompt(skill))).toEqual({
+    const created = await createOrcaWorkspaceAgent(
+      host,
+      { ...worktree, kind: 'worktree' },
+      skill.agent,
+      skillPrompt(skill)
+    );
+    expect(created).toEqual({
       ok: true,
+      surface: 'terminal',
+      terminal: expect.objectContaining({ handle: 'a', worktreeId: worktree.id }),
     });
     const script = `mock_orca() { printf "%s\\0" "$@"; }\n${remote.mock.calls[0][1]}`;
     const result = await ssh.execLocal('/bin/sh', ['-c', script]);
