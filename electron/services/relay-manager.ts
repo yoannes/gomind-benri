@@ -46,7 +46,7 @@ const REMOTE_RELAY_DIR = '$HOME/.local/share/benri';
 const REMOTE_RELAY_BIN = '$HOME/.local/share/benri/benri-relay';
 const REMOTE_RELAY_SHA = '$HOME/.local/share/benri/benri-relay.sha256';
 
-export const RELAY_VERSION = '2.8.1';
+export const RELAY_VERSION = '2.8.2';
 
 export function isBenriAgentId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith('benri-agent-');
