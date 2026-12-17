@@ -22,6 +22,9 @@ export function protection(filename: string) {
   const name = path.split('/').at(-1) ?? '';
   if (configs.some((pattern) => pattern.test(name))) return 'config';
   if (/(^|\/)(?:code-review(?:\/|$)|\.cargo\/config(?:\.toml)?$)/.test(path)) return 'config';
+  if (/(^|\/)e2e\/(?:e2e\.config\.ts|package\.json|run\.sh|readme\.md|stack(?:\/|$))/.test(path)) {
+    return 'config';
+  }
   if (name === 'package.json' || name === 'cargo.toml') return 'manifest';
   if (/(^|\/)(?:agent-guards(?:\/|$)|agent-guards\.test\.ts$)/.test(path)) return 'guard';
   if (
@@ -51,7 +54,9 @@ function settings(path: string, source: string) {
   }
   const { knip, scripts } = JSON.parse(source);
   const checks = Object.entries(scripts ?? {}).filter(([key]) =>
-    /^(?:pre|post)?(?:lint(?::.*)?|format|check|typecheck|hooks:install|install)$/.test(key)
+    /^(?:pre|post)?(?:lint(?::.*)?|format|check|typecheck|test:e2e(?::.*)?|hooks:install|install)$/.test(
+      key
+    )
   );
   return { knip, scripts: Object.fromEntries(checks) };
 }

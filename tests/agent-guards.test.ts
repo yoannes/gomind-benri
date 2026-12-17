@@ -16,6 +16,12 @@ const configs = [
   'tsconfig.json',
   'tsconfig.electron.json',
   '.editorconfig',
+  'e2e/package.json',
+  'e2e/tsconfig.json',
+  'e2e/e2e.config.ts',
+  'e2e/run.sh',
+  'e2e/README.md',
+  'e2e/stack/ssh-server.ts',
   'relay/Cargo.toml',
   'relay/.cargo/config.toml',
   'relay/clippy.toml',
@@ -125,7 +131,7 @@ describe('agent lint policy', () => {
     expect(guard('exec_command', { cmd: ['rm', 'biome.jsonc'] }, root)).toContain('read-only');
   });
 
-  it('allows source edits, documentation, diagnostics and normal Git operations', () => {
+  it('allows source edits, E2E specs, documentation, diagnostics and normal Git operations', () => {
     for (const command of [
       'git diff -- biome.jsonc',
       'rg complexity relay/clippy.toml | head',
@@ -141,6 +147,9 @@ describe('agent lint policy', () => {
       expect(guard('Bash', { command }, root)).toBeUndefined();
     }
     expect(guard('Edit', { path: 'src/app.ts' }, root)).toBeUndefined();
+    expect(guard('Edit', { path: 'e2e/tests/app/projects.e2e.ts' }, root)).toBeUndefined();
+    expect(guard('Edit', { path: 'e2e/app-tests.md' }, root)).toBeUndefined();
+    expect(guard('Edit', { path: 'e2e/relay-tests.md' }, root)).toBeUndefined();
     expect(
       guard('Write', { path: 'README.md', content: 'Read biome.jsonc' }, root)
     ).toBeUndefined();
@@ -231,7 +240,7 @@ it('CI allows dependency and version bumps but catches rule changes and renames'
     git('init', '-q');
     const pkg = {
       dependencies: { example: '1' },
-      scripts: { lint: 'knip' },
+      scripts: { lint: 'knip', 'test:e2e': 'bash e2e/run.sh run' },
       knip: { entry: ['src.ts'] },
     };
     writeFileSync(join(cwd, 'package.json'), JSON.stringify(pkg));
@@ -252,7 +261,7 @@ it('CI allows dependency and version bumps but catches rule changes and renames'
     expect(result.status).toBe(1);
     for (const file of ['package.json', 'Cargo.toml', 'clippy.toml'])
       expect(result.stderr).toContain(file);
-    pkg.scripts.lint = 'true';
+    pkg.scripts['test:e2e'] = 'true';
     writeFileSync(join(cwd, 'package.json'), JSON.stringify(pkg));
     snapshot();
     expect(compare(modified).status).toBe(1);

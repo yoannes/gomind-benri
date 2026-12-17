@@ -35,8 +35,11 @@ configuration files. Propose any policy change in chat for a maintainer.
 - Protect `biome.jsonc`, `lefthook.toml`, `.editorconfig`, `tsconfig*.json`,
   `scripts/check-suppressions.ts`, `relay/clippy.toml`, `relay/.cargo/config.toml`
   and everything in `code-review/`.
-- Leave `package.json` and `relay/Cargo.toml` to maintainers. They contain
-  the Knip configuration, validation scripts and Rust lint levels.
+- Leave `package.json`, `e2e/package.json` and `relay/Cargo.toml` to maintainers.
+  They contain the Knip configuration, validation scripts, E2E runner dependencies
+  and Rust lint levels.
+- Protect `e2e/e2e.config.ts`, `e2e/run.sh`, `e2e/README.md`, `e2e/tsconfig.json`
+  and everything in `e2e/stack/`.
 - Protect `scripts/agent-guards/`, `tests/agent-guards.test.ts`, agent hook
   and permission files in `.claude/`, `.codex/`, `.cursor/` and `.omp/`,
   `AGENTS.md`, `CLAUDE.md`, `.github/CODEOWNERS` and `.github/workflows/ci.yml`.
@@ -56,6 +59,22 @@ source. If a rule seems incorrect, report a minimal example. See
 | Workspaces and skills | Go through `TaskWorkspaceService`. Resolve the checkout from project settings or the host registry. Recheck the repository, branch and account before launch. Keep Git-only projects working without Orca. Never retry an uncertain launch automatically. |
 | Remote commands | Reuse `electron/services/ssh.ts` for SSH and Tailscale. Use argument arrays for local processes and `shellQuote` for remote shell values. Keep host key checks, timeouts and cancellation. |
 | Relay | Coordinate `electron/services/relay-manager.ts` with `relay/src/main.rs` and `protocol.rs`. Reserve stdout for newline-delimited JSON via `send`. Preserve request and subscription IDs, account ownership checks and stream cleanup. Distinguish disconnecting from killing a detached session. |
+| E2E tests | Default to E2E in `e2e/tests/` (`app` and `relay` targets) rather than adding unit tests per file. Follow [code-review/testing.md](code-review/testing.md) and [e2e/README.md](e2e/README.md). Never add `E2E_TEST` branches to production code. |
+
+## Development and E2E testing flow
+
+- While implementing a feature or bug fix, leave `e2e/tests/` untouched and
+  skip `bash e2e/run.sh run` unless the user explicitly asks to edit or run a
+  specific E2E test. Update existing narrow tests in `tests/` or `relay/src/`
+  only when your change breaks them or adds a pure parser or security invariant.
+  Verify your work with build, lint, typecheck, narrow tests and a live UI
+  check when UI changes.
+- Add, prune and run E2E coverage (`e2e/tests/`, `e2e/app-tests.md`,
+  `e2e/relay-tests.md`) in a dedicated test-coverage or verification stage when
+  requested. Map changed behaviors to Happy, Sad and Edge cases, run the
+  `relay` suite and affected `app` feature tags (`bash e2e/run.sh run --target
+  app --tag <tags>`), inspect `e2e/evidences/`, and fix product bugs without
+  weakening assertions.
 
 ## Finish the change
 
