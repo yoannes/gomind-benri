@@ -97,13 +97,60 @@ file targets, patch headers and literal command text. They depend on
 the client loading them and cannot see every indirect write. Run
 `bun test tests/agent-guards.test.ts` to check the adapters and policy.
 
-Once installed on `main`, the required `Desktop and relay` check uses the
-base commit's policy to reject changes to lint configurations, suppression
-checks, review standards and the guards themselves. Renames count as both a
-deletion and an addition. The check compares only Knip and validation scripts
-in `package.json` and the lint tables in `relay/Cargo.toml`, so maintainers
-and Dependabot can update versions and dependencies. Discuss intentional
-policy changes with the maintainer before preparing a patch.
+The required `Desktop and relay` check uses the base commit's lint policy
+to protect lint configurations, suppression checks, review standards and
+the guards themselves. The repository policy below also applies to
+manifest and lockfile updates by maintainers and Dependabot.
+
+## Protected repository files
+
+CI checks both sides of a rename and rejects changes outside this list.
+The same rules apply to every author.
+
+| Allowed work | Scope |
+| --- | --- |
+| App and relay | TypeScript, TSX, CSS and HTML in `src/`, TypeScript in `electron/` and Rust in `relay/src/` |
+| Tests | TypeScript and TSX in `tests/` and Rust in `relay/tests/`, except the policy tests |
+| Documentation | `README.md` and Markdown, PNG, JPEG, GIF and WebP files in `docs/` |
+| Versions | Forward version updates in `package.json`, `bun.lock`, `relay/Cargo.toml` and `relay/Cargo.lock` |
+
+Only regular, non-executable files qualify. Hidden files, agent instructions,
+lint rules, scripts, workflows, ownership and repository policies remain
+protected. For example, changing `AGENTS.md`, redirecting the `CLAUDE.md`
+symlink, adding a workflow or modifying `.github/CODEOWNERS` fails the check.
+
+Version updates must preserve the existing package names, range operators,
+registries, build settings, scripts and trust settings. A changed package
+checksum requires a version bump. Updates that change the dependency graph
+or workflow pins need a separate maintainer decision. Discuss those changes
+before preparing a patch.
+
+The `Desktop and relay` job runs the comparison during `bun test`. A separate
+`Protected files` job loads its workflow and checker from `main` on pull
+requests. It inspects Git entries and parses version files without running
+proposed code. It can catch a PR that removes the test step. The initial
+installation adds the complete checker and updates this guide together.
+Subsequent changes to those files are blocked.
+
+Run `bun test tests/protected-files.test.ts tests/version-updates.test.ts`
+to exercise the policy. To compare committed changes locally, run
+`bun scripts/check-protected-files.ts "$(git merge-base origin/main HEAD)" "$(git rev-parse HEAD)"`.
+
+## Maintainer access
+
+- Keep coding sessions separate from maintainer credentials. Give agents
+  a disposable checkout with no access to the owner's GitHub login, SSH
+  agent, signing keys or release secrets. Use a separate identity with
+  minimal access if an agent needs to propose a branch.
+- After the first successful run, require both `Protected files` and
+  `Desktop and relay` from GitHub Actions on `main`. Apply the rules to
+  administrators and keep force pushes and branch deletion disabled.
+- Review the actual diff, including dependency changes. Allowed source and
+  test files can execute code. Once an independent reviewer is available,
+  [require pull request reviews](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+  and dismiss stale approvals after changes. Keep approval, administration,
+  release tags and [signing](RELEASING.md#configure-signing-once) under
+  human control.
 
 ## Make the change
 
