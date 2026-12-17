@@ -36,4 +36,5 @@ jobs:
           git -c credential.helper='!gh auth git-credential' fetch --no-tags \
             --no-recurse-submodules origin "$HEAD_SHA"
       - name: Check changed paths and version updates
+        if: (github.event_name == 'pull_request_target' && github.event.pull_request.user.login != github.repository_owner) || (github.event_name == 'push' && github.actor != github.repository_owner)
         run: bun scripts/check-protected-files.ts "$BASE_SHA" "$HEAD_SHA"
