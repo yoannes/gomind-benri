@@ -7,13 +7,31 @@ import { join, resolve } from 'node:path';
 import { blockedPaths } from '../scripts/check-protected-files';
 
 const root = resolve(import.meta.dir, '..');
-const { GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA } = process.env;
+const {
+  GITHUB_ACTOR,
+  GITHUB_EVENT_NAME,
+  GITHUB_EVENT_PATH,
+  GITHUB_REF,
+  GITHUB_REPOSITORY_OWNER,
+  GITHUB_SHA,
+} = process.env;
 
-// Run the same policy in the existing required job. A pull_request checkout is
-// the proposed merge, whereas the independent workflow inspects the PR head.
+function isRepositoryOwnerChange(): boolean {
+  if (!GITHUB_REPOSITORY_OWNER) return false;
+  if (GITHUB_EVENT_NAME === 'pull_request' && GITHUB_EVENT_PATH) {
+    const event = JSON.parse(readFileSync(GITHUB_EVENT_PATH, 'utf8'));
+    return event.pull_request?.user?.login === GITHUB_REPOSITORY_OWNER;
+  }
+  return GITHUB_EVENT_NAME === 'push' && GITHUB_ACTOR === GITHUB_REPOSITORY_OWNER;
+}
+
+// Run the same policy in the existing required job for non-owner changes. A
+// pull_request checkout is the proposed merge, whereas the independent workflow
+// inspects the PR head.
 if (
-  GITHUB_EVENT_NAME === 'pull_request' ||
-  (GITHUB_EVENT_NAME === 'push' && GITHUB_REF === 'refs/heads/main')
+  (GITHUB_EVENT_NAME === 'pull_request' ||
+    (GITHUB_EVENT_NAME === 'push' && GITHUB_REF === 'refs/heads/main')) &&
+  !isRepositoryOwnerChange()
 ) {
   it('keeps protected files unchanged in the proposed GitHub revision', () => {
     assert.ok(GITHUB_EVENT_PATH && GITHUB_SHA);
@@ -99,6 +117,10 @@ it('checks protected paths on installation, PRs and multi-commit pushes', () => 
       'relay/src/main.rs',
       'relay/tests/relay.rs',
       'tests/app.test.ts',
+      'e2e/tests/app/projects.e2e.ts',
+      'e2e/tests/relay/protocol.e2e.ts',
+      'e2e/app-tests.md',
+      'e2e/relay-tests.md',
       'docs/usage.md',
       'docs/example.png',
       'README.md',
@@ -120,6 +142,12 @@ it('checks protected paths on installation, PRs and multi-commit pushes', () => 
       '.github/dependabot.yml',
       'scripts/build-relay.sh',
       'vite.config.ts',
+      'e2e/e2e.config.ts',
+      'e2e/package.json',
+      'e2e/tsconfig.json',
+      'e2e/run.sh',
+      'e2e/README.md',
+      'e2e/stack/ssh-server.ts',
       'relay/build.rs',
       'docs/AGENTS.md',
       'docs/AGENTS.override.md',

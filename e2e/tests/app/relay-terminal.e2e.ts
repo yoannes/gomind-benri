@@ -1,0 +1,61 @@
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from '@e2e-dev/electron';
+import { expect } from 'e2e';
+import { createGitRepoFixture } from '../../stack/git-fixture.ts';
+import { startLoopbackSshServer } from '../../stack/ssh-server.ts';
+
+test('connects over loopback SSH, deploys real benri-relay, discovers Git worktrees, and runs a live PTY terminal', {
+  tags: ['app', 'relay', 'terminals'],
+  platforms: ['electron'],
+}, async ({ electron, screen }) => {
+  const root = path.join(tmpdir(), `benri-e2e-relay-${Date.now()}`);
+  const fakeHome = path.join(root, 'client-home');
+  mkdirSync(fakeHome, { recursive: true });
+  const ssh = await startLoopbackSshServer(root);
+  const repo = createGitRepoFixture(ssh.remoteHome);
+
+  try {
+    await electron.launch({
+      env: { BENRI_MAC_DEV_BUNDLE: '1', HOME: fakeHome },
+    });
+
+    await screen.getByRole('button', 'Add Your First Project').tap();
+    await screen.getByLabel('Project name').fill('Loopback Factory');
+    await screen.getByLabel('Server address').fill(ssh.host);
+    await screen.getByLabel('Username').fill(ssh.user);
+    await screen.getByLabel('Port').fill(String(ssh.port));
+    await screen.getByLabel('Identity key path').fill(ssh.clientKeyPath);
+
+    await screen.getByRole('button', 'Workspaces').tap();
+    await screen.getByLabel('Git repository on the server').fill(repo.repoPath);
+
+    // APP-003: Test connection succeeds over real OpenSSH without installing the relay
+    await screen.getByRole('button', 'Test connection').tap();
+    await expect(screen.getByRole('status')).toContainText('Connected to', { timeout: 15_000 });
+    const relayBin = path.join(ssh.remoteHome, '.local', 'share', 'benri', 'benri-relay');
+    expect(existsSync(relayBin)).toBe(false);
+
+    // APP-004: Save installs compiled benri-relay, handshakes hello, and discovers Git worktrees
+    await screen.getByRole('button', 'Add project').tap();
+    await expect(screen.getByText('feat/e2e-demo')).toBeVisible({ timeout: 20_000 });
+    await expect(screen.getByText(/Relay v\d+\.\d+\.\d+/)).toBeVisible({ timeout: 20_000 });
+    expect(existsSync(relayBin)).toBe(true);
+
+    // APP-005: Open detached Benri PTY terminal, run a command, and observe streamed output
+    await screen.getByRole('button', 'Terminal').first().tap();
+    await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
+    await screen.getByRole('button', 'Open in Benri').tap();
+
+    const xterm = electron.locator('.xterm-rows');
+    await expect(xterm).toBeVisible({ timeout: 15_000 });
+    await electron.locator('.xterm-helper-textarea').tap();
+    await electron.keyboard.type('echo BENRI_E2E_LIVE_PTY_42');
+    await electron.keyboard.press('Enter');
+    await expect(xterm).toContainText('BENRI_E2E_LIVE_PTY_42', { timeout: 15_000 });
+  } finally {
+    await ssh.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

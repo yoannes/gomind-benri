@@ -19,10 +19,13 @@ function ordinaryFile(path: string) {
     return false;
   return (
     path === 'README.md' ||
+    path === 'e2e/app-tests.md' ||
+    path === 'e2e/relay-tests.md' ||
     /^src\/.+\.(?:tsx?|css|html)$/.test(path) ||
     /^electron\/.+\.ts$/.test(path) ||
     /^relay\/(?:src|tests)\/.+\.rs$/.test(path) ||
     /^tests\/.+\.tsx?$/.test(path) ||
+    /^e2e\/tests\/.+\.e2e\.ts$/.test(path) ||
     /^docs\/.+\.(?:md|png|jpe?g|gif|webp)$/.test(path)
   );
 }
