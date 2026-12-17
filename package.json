@@ -75,7 +75,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.7",
+    "@biomejs/biome": "2.6.11",
     "@types/bun": "^1.2.15",
     "@types/node": "^24.19.5",
     "@types/react": "^19.2.0",
@@ -84,8 +84,8 @@
     "concurrently": "^9.1.2",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
-    "knip": "6.45.1",
-    "lefthook": "2.2.2",
+    "knip": "6.56.0",
+    "lefthook": "2.3.3",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "wait-on": "^8.0.3"
