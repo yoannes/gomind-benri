@@ -91,12 +91,10 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
   const enqueueInput = useCallback((input: TerminalInput) => {
     const { projectId: pid, handle: h, subId: sid, interactive: isLive } = stateRef.current;
     if (!isLive || !sid) return;
-    const bucket = inputQueueRef.current;
-    if (bucket.subId !== sid) {
-      bucket.subId = sid;
-      bucket.queue = [];
-      bucket.writing = false;
+    if (inputQueueRef.current.subId !== sid) {
+      inputQueueRef.current = { subId: sid, queue: [], writing: false };
     }
+    const bucket = inputQueueRef.current;
     if (input.kind === 'interrupt') {
       bucket.queue.length = 0;
       bucket.queue.push(input);
@@ -111,17 +109,21 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
     if (bucket.writing) return;
 
     bucket.writing = true;
-    const activeSid = sid;
+    const current = () =>
+      inputQueueRef.current === bucket &&
+      stateRef.current.subId === sid &&
+      stateRef.current.interactive;
     const drainQueue = async () => {
-      while (stateRef.current.subId === activeSid && stateRef.current.interactive) {
+      while (current()) {
         const next = bucket.queue.shift();
         if (!next) break;
         const res = await window.benri.sendTerminalInput({
           projectId: pid,
           handle: h,
-          subId: activeSid,
+          subId: sid,
           input: next,
         });
+        if (!current()) return;
         if (!res.ok) {
           stateRef.current.onError?.(res.error);
           bucket.queue.length = 0;
@@ -133,13 +135,14 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
     void (async () => {
       try {
         await drainQueue();
-      } catch (err) {
-        stateRef.current.onError?.(err instanceof Error ? err.message : 'Terminal input failed.');
+      } catch {
+        if (!current()) return;
+        stateRef.current.onError?.(
+          'Terminal input unconfirmed. Check the terminal before trying again.'
+        );
         bucket.queue.length = 0;
       } finally {
-        if (bucket.subId === activeSid) {
-          bucket.writing = false;
-        }
+        bucket.writing = false;
       }
     })();
   }, []);
@@ -241,6 +244,7 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
 
     let resizeTimer: number | null = null;
     const scheduleFit = () => {
+      if (!container.clientWidth || !container.clientHeight) return;
       try {
         fitAddon.fit();
       } catch {
