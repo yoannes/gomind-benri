@@ -127,11 +127,18 @@ describe('Benri-native sessions', () => {
       ok: true as const,
       sessionId: 'benri-agent-a1b2c3d4',
     }));
+    const applyWorkspaceAgent = mock(() => {});
     const pollProject = mock(async () => ({ workspaces: [worktree] }) as ProjectSnapshot);
+    let relayConnected = true;
     const service = new TaskWorkspaceService(
       () => baseProject,
       tasks,
-      { pollProject, applyCliAgent: mock(() => {}), observeOrcaRepo: mock(() => {}) },
+      {
+        pollProject,
+        applyCliAgent: mock(() => {}),
+        applyWorkspaceAgent,
+        observeOrcaRepo: mock(() => {}),
+      },
       {
         listAccounts: mock(async () => ({
           ok: true,
@@ -139,14 +146,14 @@ describe('Benri-native sessions', () => {
           providers: {} as RelayAccountsListResult['providers'],
           error: null,
         })),
-        isConnected: () => true,
+        isConnected: () => relayConnected,
         startBenriAgent,
       }
     );
 
     const skill = { name: 'start-task', agent: 'claude', arguments: 'ex-110' };
 
-    // 1. Default launch uses Benri-native detached worker
+    // 1. Default launch uses Benri-native detached worker and updates the live card immediately
     const resDefault = await service.runSkill({
       projectId: 'p',
       taskId: 'EX-110',
@@ -155,6 +162,7 @@ describe('Benri-native sessions', () => {
     });
     expect(resDefault).toEqual({ ok: true, sessionId: 'benri-agent-a1b2c3d4' });
     expect(startBenriAgent).toHaveBeenCalledTimes(1);
+    expect(applyWorkspaceAgent).toHaveBeenCalledTimes(1);
     expect(startBenriAgent.mock.calls[0][0]).toEqual({
       projectId: 'p',
       provider: 'claude',
@@ -165,7 +173,18 @@ describe('Benri-native sessions', () => {
     });
     expect(local.mock.calls.filter(([, args]) => args[1] === 'launch')).toHaveLength(0);
 
-    // 2. Explicit runtime: 'orca' still routes through Orca
+    // 2. Explicit runtime: 'benri' fails clearly instead of falling back to ephemeral CLI when relay is offline
+    relayConnected = false;
+    const resOffline = await service.runSkill({
+      projectId: 'p',
+      taskId: 'EX-110',
+      workspaceId: worktree.id,
+      skill: { ...skill, runtime: 'benri' },
+    });
+    expect(resOffline.ok).toBe(false);
+    relayConnected = true;
+
+    // 3. Explicit runtime: 'orca' still routes through Orca
     const resOrca = await service.runSkill({
       projectId: 'p',
       taskId: 'EX-110',

@@ -19,8 +19,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
 use transcript::parse_agent_stream_line;
+use transcript::{parse_agent_stream_line_stateful, StreamParserState};
 
 pub const AGENT_PREFIX: &str = "benri-agent-";
 pub const TERMINAL_PREFIX: &str = "benri-term-";
@@ -343,7 +345,62 @@ fn provider_cli_name(provider: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Read normalized transcript entries from `events.jsonl`, coalescing tool state updates by `id`.
+fn apply_tool_event(
+    entries: &mut Vec<Value>,
+    tool_index_by_id: &mut HashMap<String, usize>,
+    ev: TranscriptLogEvent,
+) {
+    if let Some(ref tid) = ev.id {
+        if let Some(&idx) = tool_index_by_id.get(tid) {
+            if let Some(obj) = entries[idx].as_object_mut() {
+                if let Some(ref st) = ev.state {
+                    obj.insert("state".into(), json!(st));
+                }
+                if let Some(ref name) = ev.name {
+                    if !name.is_empty() {
+                        obj.insert("name".into(), json!(name));
+                    }
+                }
+            }
+            return;
+        }
+        tool_index_by_id.insert(tid.clone(), entries.len());
+    }
+    entries.push(json!({
+        "kind": "tool",
+        "name": ev.name.unwrap_or_else(|| "tool".to_string()),
+        "state": ev.state.unwrap_or_else(|| "completed".to_string()),
+    }));
+}
+
+fn apply_message_event(
+    entries: &mut Vec<Value>,
+    msg_index_by_id: &mut HashMap<String, usize>,
+    ev: TranscriptLogEvent,
+) {
+    let Some(text) = ev.text else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    if let Some(ref mid) = ev.id {
+        if let Some(&idx) = msg_index_by_id.get(mid) {
+            if let Some(obj) = entries[idx].as_object_mut() {
+                obj.insert("text".into(), json!(text));
+            }
+            return;
+        }
+        msg_index_by_id.insert(mid.clone(), entries.len());
+    }
+    entries.push(json!({
+        "kind": "message",
+        "role": ev.role.unwrap_or_else(|| "assistant".to_string()),
+        "text": text,
+    }));
+}
+
+/// Read normalized transcript entries from `events.jsonl`, coalescing tool and streaming message updates by `id`.
 pub fn read_agent_entries(dir: &Path) -> Vec<Value> {
     let Ok(file) = File::open(events_path(dir)) else {
         return Vec::new();
@@ -351,6 +408,7 @@ pub fn read_agent_entries(dir: &Path) -> Vec<Value> {
     let reader = BufReader::new(file);
     let mut entries: Vec<Value> = Vec::new();
     let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut msg_index_by_id: HashMap<String, usize> = HashMap::new();
 
     for line in reader.lines().map_while(Result::ok) {
         let trimmed = line.trim();
@@ -361,36 +419,9 @@ pub fn read_agent_entries(dir: &Path) -> Vec<Value> {
             continue;
         };
         if ev.kind == "tool" {
-            if let Some(ref tid) = ev.id {
-                if let Some(&idx) = tool_index_by_id.get(tid) {
-                    if let Some(obj) = entries[idx].as_object_mut() {
-                        if let Some(ref st) = ev.state {
-                            obj.insert("state".into(), json!(st));
-                        }
-                        if let Some(ref name) = ev.name {
-                            if !name.is_empty() {
-                                obj.insert("name".into(), json!(name));
-                            }
-                        }
-                    }
-                    continue;
-                }
-                tool_index_by_id.insert(tid.clone(), entries.len());
-            }
-            entries.push(json!({
-                "kind": "tool",
-                "name": ev.name.unwrap_or_else(|| "tool".to_string()),
-                "state": ev.state.unwrap_or_else(|| "completed".to_string()),
-            }));
-        } else if let Some(text) = ev.text {
-            if text.is_empty() {
-                continue;
-            }
-            entries.push(json!({
-                "kind": "message",
-                "role": ev.role.unwrap_or_else(|| "assistant".to_string()),
-                "text": text,
-            }));
+            apply_tool_event(&mut entries, &mut tool_index_by_id, ev);
+        } else {
+            apply_message_event(&mut entries, &mut msg_index_by_id, ev);
         }
     }
     entries
@@ -457,8 +488,7 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
                 "--verbose",
                 "--output-format",
                 "stream-json",
-                "--permission-mode",
-                "acceptEdits",
+                "--dangerously-skip-permissions",
             ]);
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
@@ -471,6 +501,7 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
                     "exec",
                     "resume",
                     "--json",
+                    "--dangerously-bypass-approvals-and-sandbox",
                     "--skip-git-repo-check",
                     sid,
                     "-",
@@ -479,8 +510,7 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
                 cmd.args([
                     "exec",
                     "--json",
-                    "--sandbox",
-                    "workspace-write",
+                    "--dangerously-bypass-approvals-and-sandbox",
                     "--skip-git-repo-check",
                     "-",
                 ]);
@@ -488,7 +518,11 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
             cmd.stdin(Stdio::piped());
         }
         "antigravity" => {
-            cmd.args(["--output-format", "stream-json", "--mode", "auto"]);
+            cmd.args([
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+            ]);
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
             }
@@ -515,13 +549,14 @@ fn record_agent_output(
     dir: &Path,
     meta: &mut SessionMeta,
     provider: &str,
+    turn_id: u64,
     pipe: std::process::ChildStdout,
-) -> bool {
-    let mut emitted_assistant = false;
+) -> StreamParserState {
+    let mut stream_state = StreamParserState::new(turn_id);
     let reader = BufReader::new(pipe);
     for line in reader.lines().map_while(Result::ok) {
         append_raw_line(dir, "stdout", &line);
-        let parsed = parse_agent_stream_line(provider, &line, emitted_assistant);
+        let parsed = parse_agent_stream_line_stateful(provider, &line, &mut stream_state);
         let mut meta_dirty = false;
         if let Some(sid) = parsed.session_id {
             if meta.provider_session_id.as_deref() != Some(sid.as_str()) {
@@ -529,11 +564,13 @@ fn record_agent_output(
                 meta_dirty = true;
             }
         }
-        if parsed.emitted_assistant_text {
-            emitted_assistant = true;
-        }
+        stream_state.emitted_assistant |= parsed.emitted_assistant_text;
+        stream_state.emitted_system |= parsed.emitted_system_text;
+        stream_state.had_denial_or_error |= parsed.had_denial_or_error;
         for ev in parsed.events {
-            if ev.kind == "message" && ev.role.as_deref() == Some("assistant") {
+            if ev.kind == "message"
+                && matches!(ev.role.as_deref(), Some("assistant") | Some("system"))
+            {
                 if let Some(ref txt) = ev.text {
                     meta.last_reply = Some(txt.clone());
                     meta_dirty = true;
@@ -543,10 +580,81 @@ fn record_agent_output(
         }
         if meta_dirty {
             meta.updated_at = unix_ts_secs();
-            let _ = write_json_atomic(&meta_path(dir), meta);
+            write_worker_meta(dir, meta);
         }
     }
-    emitted_assistant
+    // Flush any buffered Antigravity streaming response that didn't emit a trailing DONE update.
+    for ev in stream_state.flush_pending_agy() {
+        if let Some(ref txt) = ev.text {
+            meta.last_reply = Some(txt.clone());
+        }
+        let _ = append_jsonl(&events_path(dir), &ev);
+    }
+    stream_state
+}
+
+fn maybe_record_turn_error(
+    dir: &Path,
+    meta: &mut SessionMeta,
+    provider: &str,
+    exit_code: i32,
+    stderr_tail: &str,
+    stream_state: &mut StreamParserState,
+) {
+    if stream_state.emitted_assistant || stream_state.emitted_system {
+        return;
+    }
+    let clean_err = strip_ansi(stderr_tail).trim().to_string();
+    let err_msg = if !clean_err.is_empty() {
+        Some(clean_err)
+    } else if exit_code != 0 {
+        Some(format!("{} exited with code {}", provider, exit_code))
+    } else {
+        None
+    };
+    if let Some(msg) = err_msg {
+        stream_state.emitted_system = true;
+        let _ = append_jsonl(
+            &events_path(dir),
+            &TranscriptLogEvent {
+                ts: unix_ts_secs(),
+                kind: "message".to_string(),
+                id: None,
+                role: Some("system".to_string()),
+                text: Some(msg.clone()),
+                name: None,
+                state: None,
+            },
+        );
+        meta.last_reply = Some(msg);
+    }
+}
+
+fn try_dequeue_next_turn(dir: &Path, meta: &mut SessionMeta, spec: &mut AgentTurnSpec) -> bool {
+    let Some(sid) = meta.provider_session_id.clone() else {
+        return false;
+    };
+    let Some(next_prompt) = pop_queued_prompt(dir) else {
+        return false;
+    };
+    let _ = append_jsonl(
+        &events_path(dir),
+        &TranscriptLogEvent {
+            ts: unix_ts_secs(),
+            kind: "message".to_string(),
+            id: None,
+            role: Some("user".to_string()),
+            text: Some(next_prompt.clone()),
+            name: None,
+            state: None,
+        },
+    );
+    meta.last_prompt = Some(next_prompt.clone());
+    meta.updated_at = unix_ts_secs();
+    write_worker_meta(dir, meta);
+    spec.prompt = next_prompt;
+    spec.resume_session_id = Some(sid);
+    true
 }
 
 fn run_agent_worker(dir: &Path) {
@@ -565,9 +673,15 @@ fn run_agent_worker(dir: &Path) {
     meta.pid = i32::try_from(std::process::id()).ok();
     meta.state = "working".to_string();
     meta.updated_at = unix_ts_secs();
-    let _ = write_json_atomic(&meta_path(dir), &meta);
+    write_worker_meta(dir, &mut meta);
+
+    let mut turn_counter: u64 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .saturating_mul(100);
 
     loop {
+        turn_counter = turn_counter.saturating_add(1);
         let bin_name = match provider_cli_name(&spec.provider) {
             Ok(b) => b,
             Err(e) => {
@@ -637,10 +751,10 @@ fn run_agent_worker(dir: &Path) {
             })
         });
 
-        let emitted_assistant = child
-            .stdout
-            .take()
-            .is_some_and(|pipe| record_agent_output(dir, &mut meta, &spec.provider, pipe));
+        let mut stream_state = child.stdout.take().map_or_else(
+            || StreamParserState::new(turn_counter),
+            |pipe| record_agent_output(dir, &mut meta, &spec.provider, turn_counter, pipe),
+        );
 
         let status = child.wait();
         let exit_code = status.ok().and_then(|s| s.code()).unwrap_or(1);
@@ -648,55 +762,23 @@ fn run_agent_worker(dir: &Path) {
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
 
-        if exit_code != 0 && !emitted_assistant {
-            let clean_err = strip_ansi(&stderr_tail).trim().to_string();
-            let err_msg = if clean_err.is_empty() {
-                format!("{} exited with code {}", spec.provider, exit_code)
-            } else {
-                clean_err
-            };
-            let _ = append_jsonl(
-                &events_path(dir),
-                &TranscriptLogEvent {
-                    ts: unix_ts_secs(),
-                    kind: "message".to_string(),
-                    id: None,
-                    role: Some("system".to_string()),
-                    text: Some(err_msg.clone()),
-                    name: None,
-                    state: None,
-                },
-            );
-            meta.last_reply = Some(err_msg);
-        }
+        maybe_record_turn_error(
+            dir,
+            &mut meta,
+            &spec.provider,
+            exit_code,
+            &stderr_tail,
+            &mut stream_state,
+        );
+
+        let turn_ok = exit_code == 0 && !stream_state.had_denial_or_error;
 
         // If a follow-up message was queued while working and we have a session ID to resume, run it next.
-        if exit_code == 0 {
-            if let Some(ref sid) = meta.provider_session_id {
-                if let Some(next_prompt) = pop_queued_prompt(dir) {
-                    let _ = append_jsonl(
-                        &events_path(dir),
-                        &TranscriptLogEvent {
-                            ts: unix_ts_secs(),
-                            kind: "message".to_string(),
-                            id: None,
-                            role: Some("user".to_string()),
-                            text: Some(next_prompt.clone()),
-                            name: None,
-                            state: None,
-                        },
-                    );
-                    meta.last_prompt = Some(next_prompt.clone());
-                    meta.updated_at = unix_ts_secs();
-                    let _ = write_json_atomic(&meta_path(dir), &meta);
-                    spec.prompt = next_prompt;
-                    spec.resume_session_id = Some(sid.clone());
-                    continue;
-                }
-            }
+        if turn_ok && try_dequeue_next_turn(dir, &mut meta, &mut spec) {
+            continue;
         }
 
-        meta.state = if exit_code == 0 {
+        meta.state = if turn_ok {
             "done".to_string()
         } else {
             "exited".to_string()
@@ -704,7 +786,7 @@ fn run_agent_worker(dir: &Path) {
         meta.exit_code = Some(exit_code);
         meta.pid = None;
         meta.updated_at = unix_ts_secs();
-        let _ = write_json_atomic(&meta_path(dir), &meta);
+        write_worker_meta(dir, &mut meta);
         break;
     }
 }
@@ -727,7 +809,7 @@ fn record_worker_failure(dir: &Path, meta: &mut SessionMeta, message: &str, code
     meta.exit_code = Some(code);
     meta.pid = None;
     meta.updated_at = unix_ts_secs();
-    let _ = write_json_atomic(&meta_path(dir), meta);
+    write_worker_meta(dir, meta);
 }
 
 fn spawn_terminal_pty(
@@ -2548,5 +2630,70 @@ mod tests {
         assert!(priv_dir.exists());
         assert!(delete_session_dir(&priv_dir, "alice").is_ok());
         assert!(!priv_dir.exists());
+    }
+
+    #[test]
+    fn parses_agy_step_update_streaming_deltas_and_denied_actions() {
+        let dir = std::env::temp_dir().join(format!("benri-test-agy-steps-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let lines = [
+            r#"{"event":"init","conversation_id":"00000000-0000-4000-8000-000000000001","init":{"cwd":"/repo","permission_mode":"always-proceed"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Review "}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"complete.\n"}}"#,
+            r#"{"event":"result","result":{"conversation_id":"00000000-0000-4000-8000-000000000001","status":"SUCCESS","response":"Review complete.\n","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#,
+        ];
+
+        let mut sid = None;
+        let mut st = StreamParserState::new(7);
+        for line in lines {
+            let parsed = parse_agent_stream_line_stateful("antigravity", line, &mut st);
+            if parsed.session_id.is_some() {
+                sid = parsed.session_id;
+            }
+            if parsed.emitted_assistant_text {
+                st.emitted_assistant = true;
+            }
+            if parsed.emitted_system_text {
+                st.emitted_system = true;
+            }
+            if parsed.had_denial_or_error {
+                st.had_denial_or_error = true;
+            }
+            for ev in parsed.events {
+                append_jsonl(&events_path(&dir), &ev).unwrap();
+            }
+        }
+        for ev in st.flush_pending_agy() {
+            append_jsonl(&events_path(&dir), &ev).unwrap();
+        }
+
+        assert_eq!(sid.as_deref(), Some("00000000-0000-4000-8000-000000000001"));
+        assert!(st.had_denial_or_error);
+        let entries = read_agent_entries(&dir);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            entries[0],
+            json!({"kind": "tool", "name": "read_file", "state": "completed"})
+        );
+        assert_eq!(
+            entries[1],
+            json!({"kind": "tool", "name": "shell", "state": "failed"})
+        );
+        assert_eq!(
+            entries[2],
+            json!({"kind": "message", "role": "assistant", "text": "Review complete."})
+        );
+        assert_eq!(
+            entries[3],
+            json!({"kind": "message", "role": "system", "text": "Agent tool permission was denied in headless mode: Bash (command)."})
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -143,6 +143,9 @@ function shouldUseOrca(
   }
   if (!orca && !isCliAgent(skill.agent))
     throw new Error('Choose a supported CLI agent (Claude, Codex, or Antigravity).');
+  if (skill.runtime === 'benri' && !relayReady) {
+    throw new Error('Server relay is not connected yet. Wait for Relay to connect and try again.');
+  }
   if (
     !orca &&
     !relayReady &&
@@ -165,7 +168,8 @@ export class TaskWorkspaceService {
   private readonly monitor: Pick<
     FactoryMonitor,
     'pollProject' | 'applyCliAgent' | 'observeOrcaRepo'
-  >;
+  > &
+    Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent'>>;
   private readonly relay?: Pick<RelayManager, 'listAccounts'> &
     Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent'>>;
 
@@ -260,15 +264,33 @@ export class TaskWorkspaceService {
       return result;
     }
     if (relayReady && this.relay?.startBenriAgent && isCliAgent(skill.agent)) {
+      const prompt = skillPrompt(skill);
       const started = await this.relay.startBenriAgent({
         projectId: project.id,
         provider: skill.agent,
         worktreePath: ws.path,
         title: skill.name,
-        prompt: skillPrompt(skill),
+        prompt,
         accountId: skill.accountId,
       });
       if (started.ok) {
+        const nowSecs = Date.now() / 1000;
+        this.monitor.applyWorkspaceAgent?.(project, {
+          sessionId: started.sessionId,
+          source: 'benri',
+          kind: 'chat',
+          agentType: skill.agent,
+          state: 'working',
+          title: skill.name,
+          worktreeId: ws.id,
+          worktreePath: ws.path,
+          terminalHandle: null,
+          paneKey: null,
+          lastPrompt: prompt,
+          lastReply: null,
+          createdAt: nowSecs,
+          updatedAt: nowSecs,
+        });
         void this.monitor.pollProject(project, true).catch(() => {});
       }
       return started;
