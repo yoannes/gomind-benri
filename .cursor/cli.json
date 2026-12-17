@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "deny": [
+      "Write(biome.jsonc)",
+      "Write(lefthook.toml)",
+      "Write(.editorconfig)",
+      "Write(tsconfig*.json)",
+      "Write(package.json)",
+      "Write(relay/Cargo.toml)",
+      "Write(relay/clippy.toml)",
+      "Write(relay/.cargo/config.toml)",
+      "Write(scripts/check-suppressions.ts)",
+      "Write(code-review/**)",
+      "Write(scripts/agent-guards/**)",
+      "Write(tests/agent-guards.test.ts)",
+      "Write(.claude/settings.json)",
+      "Write(.codex/config.toml)",
+      "Write(.codex/hooks.json)",
+      "Write(.cursor/cli.json)",
+      "Write(.cursor/hooks.json)",
+      "Write(.omp/hooks/**)",
+      "Write(.github/workflows/ci.yml)",
+      "Write(.github/CODEOWNERS)",
+      "Write(AGENTS.md)",
+      "Write(CLAUDE.md)"
+    ]
+  }
+}

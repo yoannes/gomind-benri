@@ -84,6 +84,27 @@ loads the Linux x86_64 binary from disk.
 - For documentation alone, check links, paths and examples. Describe the
   checks you ran and any platform you could not verify.
 
+## Agent guards
+
+Open Benri as the project root with Bun on `PATH`. Review the project
+hooks before enabling them. In Codex, trust the project and review the
+hook with [`/hooks`](https://developers.openai.com/codex/hooks/#review-and-trust-hooks).
+Restart existing sessions after changing hook configuration.
+
+Codex, Claude Code, Cursor and OMP use the same
+[read-only policy](AGENTS.md#read-only-lint-policy). The hooks inspect
+file targets, patch headers and literal command text. They depend on
+the client loading them and cannot see every indirect write. Run
+`bun test tests/agent-guards.test.ts` to check the adapters and policy.
+
+Once installed on `main`, the required `Desktop and relay` check uses the
+base commit's policy to reject changes to lint configurations, suppression
+checks, review standards and the guards themselves. Renames count as both a
+deletion and an addition. The check compares only Knip and validation scripts
+in `package.json` and the lint tables in `relay/Cargo.toml`, so maintainers
+and Dependabot can update versions and dependencies. Discuss intentional
+policy changes with the maintainer before preparing a patch.
+
 ## Make the change
 
 - Use the [code review standards](code-review/README.md) for the layers you

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$(git rev-parse --show-toplevel)/scripts/agent-guards/pre-tool-use.ts\" codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

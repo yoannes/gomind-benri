@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "bun scripts/agent-guards/pre-tool-use.ts cursor",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ]
+  }
+}

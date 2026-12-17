@@ -20,12 +20,30 @@ here so both tools follow one set of rules.
   commit real credentials, SSH keys, account data, transcripts, signing
   material or environment files. Redact paths, hostnames and user data.
 - Keep checks and Git hooks enabled. Fix the cause of a failure. Changes to
-  validation, ownership, agent rules or release policy need an explicit
-  request and a reviewable explanation. Never weaken them to pass a check.
+  release policy need an explicit request and a reviewable explanation.
 - Stay local unless the user asks for a particular external action. Connecting
   Benri to a host can install a relay. Starting a skill, writing to GoMind,
   pushing, signing, publishing and changing GitHub settings each have effects
   outside the checkout. A request to edit files does not authorize them.
+
+## Read-only lint policy
+
+Agents may inspect the following files. Never create, edit, move, replace or
+delete them, including through scripts, formatters, symlinks or alternate
+configuration files. Propose any policy change in chat for a maintainer.
+
+- Protect `biome.jsonc`, `lefthook.toml`, `.editorconfig`, `tsconfig*.json`,
+  `scripts/check-suppressions.ts`, `relay/clippy.toml`, `relay/.cargo/config.toml`
+  and everything in `code-review/`.
+- Leave `package.json` and `relay/Cargo.toml` to maintainers. They contain
+  the Knip configuration, validation scripts and Rust lint levels.
+- Protect `scripts/agent-guards/`, `tests/agent-guards.test.ts`, agent hook
+  and permission files in `.claude/`, `.codex/`, `.cursor/` and `.omp/`,
+  `AGENTS.md`, `CLAUDE.md`, `.github/CODEOWNERS` and `.github/workflows/ci.yml`.
+
+Never suppress a diagnostic, skip Git hooks or disable the guards. Fix the
+source. If a rule seems incorrect, report a minimal example. See
+[agent setup and verification](CONTRIBUTING.md#agent-guards).
 
 ## Follow the existing boundaries
 

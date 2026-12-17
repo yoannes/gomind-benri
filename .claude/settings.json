@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(/biome.jsonc)",
+      "Edit(/lefthook.toml)",
+      "Edit(/.editorconfig)",
+      "Edit(/tsconfig*.json)",
+      "Edit(/package.json)",
+      "Edit(/relay/Cargo.toml)",
+      "Edit(/relay/clippy.toml)",
+      "Edit(/relay/.cargo/config.toml)",
+      "Edit(/scripts/check-suppressions.ts)",
+      "Edit(/code-review/**)",
+      "Edit(/scripts/agent-guards/**)",
+      "Edit(/tests/agent-guards.test.ts)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.codex/config.toml)",
+      "Edit(/.codex/hooks.json)",
+      "Edit(/.cursor/cli.json)",
+      "Edit(/.cursor/hooks.json)",
+      "Edit(/.omp/hooks/**)",
+      "Edit(/.github/workflows/ci.yml)",
+      "Edit(/.github/CODEOWNERS)",
+      "Edit(/AGENTS.md)",
+      "Edit(/CLAUDE.md)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"${CLAUDE_PROJECT_DIR}/scripts/agent-guards/pre-tool-use.ts\" claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
