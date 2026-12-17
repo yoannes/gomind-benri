@@ -5,6 +5,7 @@ import {
   ChevronDown,
   CircleAlert,
   CircleCheck,
+  CircleStop,
   Copy,
   LoaderCircle,
   Terminal,
@@ -21,6 +22,26 @@ type Block = { key: string } & (
   | { type: 'message'; role: string; text: string }
 );
 
+function messageRole(entry: AgentTranscriptEntry) {
+  if (entry.kind === 'question' || entry.kind === 'approval') return entry.kind;
+  return entry.role || 'assistant';
+}
+
+// Active requests stay next to the composer. Their running tool trace adds
+// no information until Orca resolves the request.
+function historyEntries(entries: AgentTranscriptEntry[]) {
+  const waiting = entries.some((entry) => entry.kind === 'question' && entry.pending);
+  return entries.filter((entry) => {
+    if (entry.pending) return false;
+    return !(
+      waiting &&
+      entry.kind === 'tool' &&
+      entry.state === 'running' &&
+      entry.name === 'ask_question'
+    );
+  });
+}
+
 function groupEntries(entries: AgentTranscriptEntry[]) {
   const blocks: Block[] = [];
   // Orca returns a rolling window without stable message IDs. Anchor traces to
@@ -31,7 +52,7 @@ function groupEntries(entries: AgentTranscriptEntry[]) {
     seen.set(prefix, occurrence + 1);
     return `${prefix}:${occurrence}`;
   };
-  for (const entry of entries) {
+  for (const entry of historyEntries(entries)) {
     if (entry.kind === 'tool') {
       const name = entry.name || 'tool';
       const tool = { key: nextKey(`tool:${name}`), name, state: entry.state || 'completed' };
@@ -39,7 +60,7 @@ function groupEntries(entries: AgentTranscriptEntry[]) {
       if (previous?.type === 'tools') previous.items.push(tool);
       else blocks.push({ key: `tools-${previous?.key ?? 'start'}`, type: 'tools', items: [tool] });
     } else if (entry.text) {
-      const role = entry.role || 'assistant';
+      const role = messageRole(entry);
       const prefix = `${role}:${entry.text.slice(0, 80)}`;
       blocks.push({ key: nextKey(prefix), type: 'message', role, text: entry.text });
     }
@@ -106,7 +127,12 @@ const Message = memo(function Message({ role, text }: { role: string; text: stri
   const mine = role === 'user';
   return (
     <article className={mine ? 'chat-mine' : 'chat-reply'} aria-label={mine ? 'You' : role}>
-      {mine ? (
+      {role === 'question' || role === 'approval' ? (
+        <div className="chat-past-request">
+          <small>{role === 'question' ? 'Question' : 'Approval request'}</small>
+          {text}
+        </div>
+      ) : mine ? (
         <div className="chat-bubble">{text}</div>
       ) : (
         <div className="chat-markdown">
@@ -121,9 +147,17 @@ const Message = memo(function Message({ role, text }: { role: string; text: stri
   );
 });
 
+function toolStatus(state: string) {
+  if (state === 'running') return { icon: LoaderCircle, className: 'chat-running' };
+  if (state === 'failed' || state === 'error')
+    return { icon: CircleAlert, className: 'chat-failed' };
+  return { icon: state === 'interrupted' ? CircleStop : CircleCheck, className: '' };
+}
+
 function ToolTrace({ items, live }: { items: Tool[]; live: boolean }) {
   const failures = items.filter(({ state }) => state === 'failed' || state === 'error').length;
   const running = items.filter(({ state }) => state === 'running').length;
+  const interrupted = items.filter(({ state }) => state === 'interrupted').length;
   const shell = items.every(({ name }) => name === 'shell');
   const Icon = shell ? Terminal : Wrench;
   const label =
@@ -139,16 +173,15 @@ function ToolTrace({ items, live }: { items: Tool[]; live: boolean }) {
         <span>{label}</span>
         {failures > 0 && <span className="chat-failed">{failures} failed</span>}
         {running > 0 && <span className="chat-running">{running} running</span>}
+        {interrupted > 0 && <span>{interrupted} interrupted</span>}
         <ChevronDown size={13} />
       </summary>
       <ol>
         {items.map(({ key, name, state }) => {
-          const failed = state === 'failed' || state === 'error';
-          const busy = state === 'running';
-          const Status = busy ? LoaderCircle : failed ? CircleAlert : CircleCheck;
+          const { icon: Status, className } = toolStatus(state);
           return (
-            <li key={key} className={failed ? 'chat-failed' : busy ? 'chat-running' : ''}>
-              <Status size={13} className={busy && live ? 'spin' : undefined} />
+            <li key={key} className={className}>
+              <Status size={13} className={state === 'running' && live ? 'spin' : undefined} />
               <code>{name}</code>
               <span>{state}</span>
             </li>

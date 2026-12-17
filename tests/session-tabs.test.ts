@@ -80,8 +80,8 @@ it('keeps the session title and actions out of the chat body when switching tabs
       projectId: 'a',
       active: false,
       actionsHost: null,
-      draft: { text: 'Unsent draft' },
-      setDraft: () => {},
+      draft: { text: 'Unsent draft', outgoing: [] },
+      onDraft: () => {},
     })
   );
   expect(html).toContain('aria-label="Message history"');

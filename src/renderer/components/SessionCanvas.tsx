@@ -11,7 +11,7 @@ import {
 } from 'react';
 import type { Dashboard } from '../use-dashboard';
 import { type SessionRow, sessionAgent, sessionTitle } from '../workspace-sessions';
-import type { ChatDraft } from './AgentChat';
+import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
 import { ProviderIcon } from './ProviderIcon';
 import { TerminalSession } from './TerminalSession';
 import './session-canvas.css';
@@ -224,6 +224,7 @@ interface Props {
     | 'snapshot'
     | 'canLaunchSessions'
     | 'selectedWorkspaceId'
+    | 'selectedGomindUser'
     | 'allEnrichedWorkspaces'
     | 'showWorkspaceCard'
     | 'setLaunchTarget'
@@ -305,7 +306,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
         {tabs.view && !tabs.active && <EmptyWorkspace name={name} tabs={tabs} onLaunch={launch} />}
         {snapshot?.connected && (
           <SessionPages
-            key={tabs.scope}
+            key={JSON.stringify([tabs.scope, dashboard.selectedGomindUser?.id])}
             projectId={projectId}
             dashboard={dashboard}
             actionsHost={actionsHost}
@@ -345,8 +346,14 @@ function SessionPages({
                   projectId={projectId}
                   active={active}
                   actionsHost={active ? actionsHost : null}
-                  draft={drafts[row.key]}
-                  setDraft={(draft) => setDrafts((prev) => ({ ...prev, [row.key]: draft }))}
+                  draft={drafts[row.key] ?? emptyDraft}
+                  onDraft={(action) =>
+                    setDrafts((prev) => {
+                      const draft = prev[row.key] ?? emptyDraft;
+                      const next = updateDraft(draft, action);
+                      return draft === next ? prev : { ...prev, [row.key]: next };
+                    })
+                  }
                 />
               ) : (
                 <TerminalSession

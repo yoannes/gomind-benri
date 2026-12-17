@@ -1,0 +1,152 @@
+.chat-request,
+.chat-outbox {
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+
+.chat-request header,
+.chat-outbox > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 8px 12px 8px 16px;
+}
+
+.chat-request {
+  display: flex;
+  flex-direction: column;
+  min-height: 120px;
+}
+
+.chat-request header {
+  color: var(--amber);
+  background-color: var(--amber-soft);
+  border-radius: 12px 12px 0 0;
+  min-height: 40px;
+}
+
+.chat-request :where(header) strong {
+  margin-right: auto;
+}
+
+.chat-request :where(header) span {
+  color: var(--text-primary);
+}
+
+.chat-request button,
+.chat-outbox button {
+  flex: none;
+  height: 24px;
+  width: 24px;
+  color: var(--text-primary);
+}
+
+.chat-request button:disabled,
+.chat-outbox button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.chat-request button:enabled:hover,
+.chat-outbox button:enabled:hover {
+  background: var(--gray-soft);
+}
+
+.chat-outbox .chat-steer {
+  width: auto;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--accent-hover);
+  white-space: nowrap;
+}
+
+.chat-outbox .chat-steer:enabled:hover {
+  background: var(--accent-soft);
+}
+
+.chat-request-body {
+  max-height: 30vh;
+  min-height: 46px;
+  padding: 12px 16px 6px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.chat-request-body strong {
+  font-weight: 550;
+}
+
+.chat-request-body ol {
+  list-style: decimal;
+  padding-left: 22px;
+  margin: 8px 0 0;
+}
+
+.chat-request-body li {
+  margin-top: 6px;
+  padding-left: 4px;
+}
+
+.chat-request-body li::marker {
+  color: var(--text-secondary);
+}
+
+.chat-request p,
+.chat-request-body small,
+.chat-past-request small {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.chat-request p {
+  flex: none;
+  margin: 0;
+  padding: 6px 16px 12px;
+}
+
+.chat-past-request {
+  white-space: pre-wrap;
+}
+
+.chat-outbox {
+  max-height: 16vh;
+  overflow: auto;
+}
+
+.chat-outbox > div {
+  align-items: flex-start;
+  line-height: 24px;
+}
+
+.chat-outbox :where(div) > svg {
+  margin-top: 5px;
+}
+
+.chat-outbox > div + div {
+  border-top: 1px solid var(--border);
+}
+
+.chat-outbox span {
+  flex: 1;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+@media (max-height: 560px) {
+  .chat-outbox {
+    max-height: 11vh;
+  }
+  .chat-request p {
+    padding-bottom: 8px;
+  }
+}

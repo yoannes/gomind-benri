@@ -195,6 +195,10 @@ After a successful removal, Benri remembers **Run archive hooks**, **Delete loca
 
 Review **Force remove** before confirming. It can discard uncommitted and untracked files. If an archive hook fails, the option to continue applies only to that removal.
 
+## Steer a running agent
+
+When a Benri agent is working, follow-up messages wait above the composer. Click **Steer** beside a queued message to interrupt the current turn and use that message next in the same session. The remaining messages keep their order. **Steer** becomes available when the agent reports a resumable session and the live relay supports it.
+
 ## Package macOS DMG
 
 When the owner merges a [release PR](RELEASING.md#create-the-draft), GitHub Actions tags the checked commit and prepares a draft GitHub Release for manual publication. Use the following commands to test packaging locally on an Apple Silicon Mac. They do not publish a release.

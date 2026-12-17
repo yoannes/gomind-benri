@@ -3,7 +3,6 @@
 import {
   ArrowDown,
   ArrowUp,
-  Check,
   ChevronDown,
   CircleAlert,
   LoaderCircle,
@@ -15,14 +14,11 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentState, AgentTranscriptEntry, OrcaAgentInfo } from '../../shared/types';
+import { ChatRequests } from './ChatRequests';
 import { ChatTranscript, CopyButton } from './ChatTranscript';
+import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
+import { useAgentTurn } from './use-agent-turn';
 import './agent-chat.css';
-
-export interface ChatDraft {
-  text: string;
-  sending?: boolean;
-  error?: string;
-}
 
 interface Props {
   projectId: string;
@@ -30,6 +26,7 @@ interface Props {
   active: boolean;
   actionsHost: HTMLElement | null;
   state: AgentState;
+  turnId?: string;
   providerSessionId?: string | null;
   readOnly?: boolean;
   entries: AgentTranscriptEntry[];
@@ -40,8 +37,8 @@ interface Props {
   error: string | null;
   source: string | null;
   updatedAt: string | null;
-  draft?: ChatDraft;
-  setDraft: (draft: ChatDraft) => void;
+  draft: ChatDraft;
+  onDraft: (action: ChatAction) => void;
 }
 
 const stateLabels: Record<AgentState, string> = {
@@ -79,16 +76,12 @@ function LiveToggle({
   );
 }
 
-function deliveryMessage(isBenri: boolean, queued: boolean) {
-  if (isBenri) return queued ? 'Queued for next turn' : 'Sent';
-  return queued ? 'Queued in Orca' : 'Accepted by Orca';
-}
-
 export function AgentChat({
   projectId,
   agent,
   actionsHost,
   state,
+  turnId,
   providerSessionId,
   readOnly,
   entries,
@@ -99,31 +92,34 @@ export function AgentChat({
   error,
   source,
   updatedAt,
-  draft = { text: '' },
-  setDraft,
+  draft,
+  onDraft,
   active,
 }: Props) {
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const following = useRef(true);
   const [showJump, setShowJump] = useState(false);
-  const [receipt, setReceipt] = useState('');
   const [sendNow, setSendNow] = useState(false);
-  const [stopping, setStopping] = useState(false);
   const { sessionId } = agent;
+  const turn = useAgentTurn(projectId, sessionId, turnId);
   const isBenri = agent.source === 'benri' || Boolean(sessionId?.startsWith('benri-agent-'));
   const isPrivateReadOnly = Boolean(readOnly ?? agent.readOnly);
   const resumeId = providerSessionId ?? agent.providerSessionId ?? null;
   const provider = agent.agentType?.toLowerCase();
   const name = provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent';
-  const working = state === 'working';
+  const pending = entries.filter((entry) => entry.pending);
+  const waiting = pending.length > 0;
+  const working = !waiting && state === 'working';
+  const queue = waiting || (working && !sendNow);
+  const sendLabel = queue ? 'Queue message' : 'Send message';
   const writable =
     !isPrivateReadOnly &&
     agent.kind === 'chat' &&
     !!sessionId &&
     (isBenri ? working || Boolean(resumeId) : state !== 'exited');
-  const ready =
-    active && writable && !draft.sending && !!draft.text.trim() && !error && live && !loading;
+  const connected = active && writable && !error && live && !loading;
+  const ready = connected && !draft.sending && !turn.busy && !!draft.text.trim();
 
   useLayoutEffect(() => {
     if (active && writable) input.current?.focus();
@@ -132,12 +128,6 @@ export function AgentChat({
   useEffect(() => {
     if (!working) setSendNow(false);
   }, [working]);
-
-  useEffect(() => {
-    if (!receipt) return;
-    const timer = setTimeout(() => setReceipt(''), 3500);
-    return () => clearTimeout(timer);
-  }, [receipt]);
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -164,8 +154,8 @@ export function AgentChat({
   const submit = async () => {
     if (!ready || !sessionId) return;
     const text = draft.text;
-    setDraft({ text, sending: true });
-    setReceipt('');
+    const id = crypto.randomUUID();
+    onDraft({ type: 'send', id, text, entries });
     jumpToLatest();
     input.current?.focus();
     try {
@@ -175,17 +165,21 @@ export function AgentChat({
         text,
         now: working && sendNow,
       });
-      if (!result.ok) {
-        setDraft({ text, error: result.error });
-        return;
-      }
-      // The transcript is authoritative. A busy chat may echo an accepted message later.
-      setDraft({ text: '' });
-      setReceipt(deliveryMessage(isBenri, Boolean(result.queued)));
-      setSendNow(false);
+      onDraft({ type: 'receipt', id, result });
+      if (result.ok) setSendNow(false);
     } catch {
-      setDraft({ text, error: 'Delivery unconfirmed. Check the chat before sending again.' });
+      onDraft({
+        type: 'receipt',
+        id,
+        result: { ok: false, error: 'Delivery unconfirmed. Check the chat before sending again.' },
+      });
     }
+  };
+
+  const steerMessage = (queueId: string) => {
+    void turn.steer(queueId);
+    jumpToLatest();
+    input.current?.focus();
   };
 
   function renderComposer() {
@@ -206,14 +200,11 @@ export function AgentChat({
         <textarea
           ref={input}
           aria-label={`Message ${name}`}
-          placeholder={`Message ${name}…`}
+          placeholder={waiting ? 'Queue a follow-up…' : `Message ${name}…`}
           rows={1}
-          readOnly={draft.sending}
+          readOnly={!!draft.sending}
           value={draft.text}
-          onChange={(event) => {
-            setDraft({ text: event.target.value });
-            setReceipt('');
-          }}
+          onChange={(event) => onDraft({ type: 'edit', text: event.target.value })}
           onKeyDown={(event) => {
             if (
               event.key === 'Enter' &&
@@ -246,7 +237,7 @@ export function AgentChat({
               aria-label="Delivery while the agent is working"
               value={sendNow ? 'now' : 'queue'}
               onChange={(event) => setSendNow(event.target.value === 'now')}
-              disabled={draft.sending}
+              disabled={!!draft.sending}
             >
               <option value="queue">Queue after reply</option>
               <option value="now">Send now</option>
@@ -269,21 +260,13 @@ export function AgentChat({
       <div className="chat-controls">
         {renderDelivery()}
         <span className="chat-hint" role="status">
-          {draft.sending ? (
-            'Sending…'
-          ) : receipt ? (
-            <>
-              <Check size={13} /> {receipt}
-            </>
-          ) : (
-            'Shift + Enter for a new line'
-          )}
+          {draft.sending ? 'Sending…' : 'Shift + Enter for a new line'}
         </span>
         <button
           type="submit"
           className="chat-send"
-          aria-label={working && !sendNow ? 'Queue message' : 'Send message'}
-          title={working && !sendNow ? 'Queue message (Enter)' : 'Send message (Enter)'}
+          aria-label={sendLabel}
+          title={`${sendLabel} (Enter)`}
           disabled={!ready}
         >
           {draft.sending ? (
@@ -303,12 +286,24 @@ export function AgentChat({
   }
 
   function renderFooter() {
+    const canSteer = connected && isBenri && working && !agent.archived && !!turnId;
     return (
       <footer className="chat-foot">
-        {error && (
+        <ChatRequests
+          projectId={projectId}
+          sessionId={connected && !isBenri ? sessionId : null}
+          entries={pending}
+          draft={isPrivateReadOnly ? emptyDraft : draft}
+          isBenri={isBenri}
+          onSteer={canSteer ? steerMessage : undefined}
+          steering={turn.steering}
+          busy={turn.busy}
+          onDraft={onDraft}
+        />
+        {(error || (connected && turn.error)) && (
           <div className="chat-notice chat-failed" role="alert">
             <CircleAlert size={15} />
-            {error}
+            {error || turn.error}
           </div>
         )}
         {!live && (
@@ -340,17 +335,10 @@ export function AgentChat({
           <button
             type="button"
             className="chat-icon"
-            disabled={stopping}
+            disabled={turn.busy}
             aria-label="Stop agent"
             title="Stop running agent"
-            onClick={async () => {
-              setStopping(true);
-              try {
-                await window.benri.stopBenriAgent(projectId, sessionId);
-              } finally {
-                setStopping(false);
-              }
-            }}
+            onClick={() => void turn.stop()}
           >
             <Square size={14} />
           </button>

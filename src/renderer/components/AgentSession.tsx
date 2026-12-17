@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { AgentState, AgentTranscriptEntry } from '../../shared/types';
 import type { AgentRow } from '../workspace-sessions';
-import { AgentChat, type ChatDraft } from './AgentChat';
+import { AgentChat } from './AgentChat';
+import type { ChatAction, ChatDraft } from './chat-draft';
 import { useInspectorStream } from './use-inspector-stream';
 
 export function AgentSession({
@@ -10,18 +11,19 @@ export function AgentSession({
   active,
   actionsHost,
   draft,
-  setDraft,
+  onDraft,
 }: {
   row: AgentRow;
   projectId: string;
   active: boolean;
   actionsHost: HTMLElement | null;
-  draft?: ChatDraft;
-  setDraft: (draft: ChatDraft) => void;
+  draft: ChatDraft;
+  onDraft: (action: ChatAction) => void;
 }) {
   const [live, setLive] = useState(true);
   const [entries, setEntries] = useState<AgentTranscriptEntry[]>([]);
   const [agentLiveState, setAgentLiveState] = useState<AgentState | null>(null);
+  const [turnId, setTurnId] = useState<string>();
   const [providerSessionId, setProviderSessionId] = useState<string | null>(null);
   const [agentReadOnly, setAgentReadOnly] = useState<boolean | undefined>(undefined);
   const [limited, setLimited] = useState(false);
@@ -35,8 +37,12 @@ export function AgentSession({
     request,
     active && live,
     (ev) => {
-      if (ev.entries) setEntries(ev.entries);
+      if (ev.entries) {
+        setEntries(ev.entries);
+        onDraft({ type: 'transcript', entries: ev.entries });
+      }
       if (ev.agentState) setAgentLiveState(ev.agentState);
+      setTurnId(ev.turnId);
       if (ev.providerSessionId !== undefined) setProviderSessionId(ev.providerSessionId);
       if (typeof ev.readOnly === 'boolean') setAgentReadOnly(ev.readOnly);
       if (typeof ev.limited === 'boolean') setLimited(ev.limited);
@@ -50,6 +56,7 @@ export function AgentSession({
       active={active}
       actionsHost={actionsHost}
       state={agentLiveState ?? agent.state}
+      turnId={turnId}
       providerSessionId={providerSessionId ?? agent.providerSessionId}
       readOnly={agent.readOnly || agentReadOnly}
       entries={entries}
@@ -61,7 +68,7 @@ export function AgentSession({
       updatedAt={updatedAt}
       source={source}
       draft={draft}
-      setDraft={setDraft}
+      onDraft={onDraft}
     />
   );
 }

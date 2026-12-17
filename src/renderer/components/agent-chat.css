@@ -274,7 +274,15 @@
 /* The composer stays put as the conversation scrolls. */
 .chat-foot {
   flex: none;
-  padding: 0 var(--gutter) 20px;
+  display: flex;
+  flex-direction: column;
+  max-height: 85%;
+  overflow-y: auto;
+  padding: 4px var(--gutter) 20px;
+}
+
+.chat-foot > :where(:not(.chat-request)) {
+  flex: none;
 }
 
 .chat-composer {
