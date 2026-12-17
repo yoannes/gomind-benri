@@ -2,7 +2,6 @@ import { hasControlCharacters } from '../../src/shared/control-characters';
 import type {
   AgentMessageRequest,
   AgentMessageResult,
-  AgentTranscriptEntry,
   AgentTranscriptResult,
   ContainerInfo,
   OrcaPortInfo,
@@ -19,6 +18,7 @@ import type {
   WorkspaceTerminalCreateResult,
 } from '../../src/shared/types';
 import { taskWorkspaceNames } from '../../src/shared/workflow';
+import { parseAgentDelivery, parseAgentTranscriptJson } from './orca-chat';
 import { parseOrcaSnapshot } from './orca-snapshot';
 import {
   type AnyRecord,
@@ -29,7 +29,6 @@ import {
   basename,
   extractRepoIdFromWorktreeId,
   firstString,
-  normalizeAgentState,
   normalizeTerminalStatus,
   parseOrcaEnvelope,
   worktreeLink,
@@ -116,6 +115,7 @@ export {
   parseOrcaSnapshot,
   resolveProjectContainerIds,
 } from './orca-snapshot';
+export { parseAgentTranscriptJson };
 
 function localOrcaBinary(project: ProjectInput): string {
   return project.orcaBinaryPath?.trim() || (process.platform === 'linux' ? 'orca-ide' : 'orca');
@@ -745,71 +745,7 @@ if [ -z "$ORCA_BIN" ]; then echo "Orca CLI not found" >&2; exit 1; fi
     response = await execRemote(project, script, 20000);
   }
 
-  // execFile errors may contain the command (including the entire private draft).
-  const envelope = parseOrcaEnvelope(response.stdout || response.stderr, true);
-  const result = asRecord(envelope.result);
-  if (
-    !response.ok ||
-    !envelope.ok ||
-    !result ||
-    result.accepted === false ||
-    result.status === 'refused'
-  ) {
-    return {
-      ok: false,
-      error:
-        envelope.error ||
-        asString(result?.message) ||
-        'Delivery unconfirmed. Check the conversation before sending again.',
-    };
-  }
-  return { ok: true, queued: result.queued === true || result.status === 'queued' };
-}
-
-export function parseAgentTranscriptJson(sessionId: string, raw: string): AgentTranscriptResult {
-  const env = parseOrcaEnvelope(raw);
-  if (!env.ok) {
-    return {
-      ok: false,
-      sessionId,
-      kind: null,
-      agent: null,
-      source: null,
-      state: 'unknown',
-      limited: false,
-      entries: [],
-      error: env.error ?? 'Could not parse agent transcript',
-    };
-  }
-
-  const resRec = asRecord(env.result);
-  const rawEntries = asArray(resRec?.entries ?? resRec?.messages);
-  const entries: AgentTranscriptEntry[] = [];
-
-  for (const item of rawEntries) {
-    const r = asRecord(item);
-    if (!r) continue;
-    const kind = asString(r.kind) ?? (asString(r.text) ? 'message' : 'tool');
-    entries.push({
-      kind,
-      role: asString(r.role),
-      text: asString(r.text) ?? asString(r.content),
-      name: asString(r.name) ?? asString(r.toolName),
-      state: asString(r.state) ?? asString(r.status),
-    });
-  }
-
-  return {
-    ok: true,
-    sessionId: asString(resRec?.orcaSessionId) ?? sessionId,
-    kind: asString(resRec?.kind),
-    agent: asString(resRec?.agent),
-    source: asString(resRec?.source),
-    state: normalizeAgentState(resRec?.state),
-    limited: Boolean(resRec?.limited),
-    entries,
-    error: null,
-  };
+  return parseAgentDelivery(response, sessionId);
 }
 
 export async function fetchAgentTranscript(

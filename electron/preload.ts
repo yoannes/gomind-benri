@@ -36,6 +36,8 @@ const api: BenriApi = {
   subscribeInspector: (req: InspectorSubscribeRequest) =>
     ipcRenderer.invoke('inspector:subscribe', req),
   unsubscribeInspector: (subId: string) => ipcRenderer.invoke('inspector:unsubscribe', subId),
+  getPendingChat: (projectId, sessionId) =>
+    ipcRenderer.invoke('orca:pending-chat', projectId, sessionId),
   sendAgentMessage: (request) => ipcRenderer.invoke('orca:agent-send', request),
   steerBenriAgent: (request) => ipcRenderer.invoke('benri:agent-steer', request),
   stopBenriAgent: (projectId: string, sessionId: string) =>

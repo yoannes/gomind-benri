@@ -721,6 +721,19 @@ export interface AgentTranscriptEntry {
   text?: string | null;
   name?: string | null;
   state?: string | null;
+  /** Only an explicitly pending question or approval needs a response. */
+  pending?: boolean;
+  questions?: AgentQuestion[];
+}
+
+export interface AgentQuestion {
+  question: string;
+  options: { label: string; description?: string }[];
+}
+
+export interface OrcaPendingChat {
+  questions: AgentQuestion[];
+  queued: string[];
 }
 
 export interface AgentTranscriptResult {
@@ -827,6 +840,7 @@ export interface BenriApi {
   setAutoRefresh: (enabled: boolean) => Promise<{ enabled: boolean }>;
   subscribeInspector: (req: InspectorSubscribeRequest) => Promise<{ subId: string }>;
   unsubscribeInspector: (subId: string) => Promise<{ ok: boolean }>;
+  getPendingChat: (projectId: string, sessionId: string) => Promise<OrcaPendingChat | null>;
   sendAgentMessage: (request: AgentMessageRequest) => Promise<AgentMessageResult>;
   steerBenriAgent: (request: AgentSteerRequest) => Promise<AgentSteerResult>;
   stopBenriAgent: (

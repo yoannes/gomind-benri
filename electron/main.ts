@@ -43,6 +43,7 @@ import {
   openTerminalInOrca,
   sendAgentMessage,
 } from './services/orca';
+import { readPendingChat } from './services/orca-pending-chat';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
@@ -255,6 +256,22 @@ function projectChat(projectId: string, sessionId: string) {
   }
 }
 
+async function pendingChat(projectId: string, sessionId: string) {
+  if (typeof projectId !== 'string' || typeof sessionId !== 'string' || isBenriAgentId(sessionId))
+    return null;
+  const project = store.get(projectId);
+  const chat = project && projectChat(projectId, sessionId);
+  if (!project || !chat?.paneKey || !chat.worktreeId || chat.source === 'benri') return null;
+  const owner = gomindAuth.getOwnerUser(projectId)?.id;
+  const details = await readPendingChat(project, sessionId, chat.paneKey, chat.worktreeId);
+  if (store.get(projectId) !== project || owner !== gomindAuth.getOwnerUser(projectId)?.id)
+    return null;
+  const current = projectChat(projectId, sessionId);
+  return current?.paneKey === chat.paneKey && current.worktreeId === chat.worktreeId
+    ? details
+    : null;
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('projects:list', () => store.list());
 
@@ -336,6 +353,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle('inspector:unsubscribe', (_event, subId: string) => {
     relayManager.unsubscribeInspector(subId);
     return { ok: true };
+  });
+
+  ipcMain.handle('orca:pending-chat', (event, projectId: string, sessionId: string) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== mainWindow?.webContents.mainFrame || frame.url !== rendererUrl())
+      return null;
+    return pendingChat(projectId, sessionId);
   });
 
   ipcMain.handle('orca:agent-send', async (_event, request: AgentMessageRequest) => {

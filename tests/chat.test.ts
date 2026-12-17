@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { sendAgentMessage } from '../electron/services/orca';
+import { parseAgentDelivery, parseAgentTranscriptJson } from '../electron/services/orca-chat';
 import * as ssh from '../electron/services/ssh';
 import type { AgentMessageRequest, ProjectConfig } from '../src/shared/types';
 
@@ -31,6 +32,47 @@ const response: ssh.ExecResult = {
 };
 
 afterEach(() => mock.restore());
+
+describe('Orca chat payloads', () => {
+  it('keeps structured choices and only treats explicit requests as pending', () => {
+    const parse = (entries: unknown) =>
+      parseAgentTranscriptJson('demo', JSON.stringify({ ok: true, result: { entries } }));
+    const question = {
+      kind: 'question',
+      pending: true,
+      questions: [
+        { question: 'Format?', options: ['Text', null, { label: 'PDF', description: 'Print' }] },
+        { question: 'Scope?' },
+      ],
+    };
+    const chat = parse([question, { kind: 'approval', pending: 'false' }]);
+    expect(chat.state).toBe('waiting');
+    expect(chat.entries[0]).toMatchObject({
+      text: 'Format?\nScope?',
+      questions: [
+        {
+          question: 'Format?',
+          options: [{ label: 'Text' }, { label: 'PDF', description: 'Print' }],
+        },
+        { question: 'Scope?', options: [] },
+      ],
+    });
+    expect(chat.entries[1].pending).toBe(false);
+    expect(parse([question, { kind: 'approval', pending: true }]).state).toBe('blocked');
+    expect(parse({}).ok).toBe(false);
+  });
+
+  it('distinguishes submitted, queued and unknown delivery receipts for prefixed sessions', () => {
+    function receipt(delivery: string) {
+      const result = { status: 'accepted', receipt: { delivery, orcaSessionId: 'demo' } };
+      const stdout = JSON.stringify({ ok: true, result });
+      return parseAgentDelivery({ ...response, stdout }, 'orca_session_id:demo');
+    }
+    expect(receipt('admitted_submitted')).toEqual({ ok: true, queued: false });
+    expect(receipt('admitted_queued')).toEqual({ ok: true, queued: true });
+    expect(receipt('unknown').ok).toBe(false);
+  });
+});
 
 describe('Orca chat replies', () => {
   it('uses the selected session and paired environment and queues by default', async () => {
