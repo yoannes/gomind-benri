@@ -3,6 +3,12 @@ name: Benri release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA from the merged release PR
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,7 +19,10 @@ concurrency:
 
 jobs:
   candidate:
-    if: github.repository == 'yoannes/gomind-benri' && github.ref_type == 'tag' && github.event.created
+    if: >-
+      github.repository == 'yoannes/gomind-benri' && github.ref_type == 'tag' &&
+      startsWith(github.ref_name, 'v') &&
+      (github.event.created || github.event_name == 'workflow_dispatch')
     name: Validate release tag
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -25,7 +34,13 @@ jobs:
           persist-credentials: false
       - name: Require a versioned commit from main
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $EXPECTED_SHA != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The tag does not point to the expected release commit."
+            exit 1
+          fi
           git merge-base --is-ancestor HEAD origin/main
           test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
           version=$(node -p "require('./package.json').version")

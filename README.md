@@ -181,7 +181,7 @@ If startup fails, **Retry skill** targets the existing checkout. If prompt deliv
 
 ## Package macOS DMG
 
-Maintainers publish from a version tag through [GitHub Actions and GitHub Releases](RELEASING.md). Use the following commands to test packaging locally on an Apple Silicon Mac. They do not publish a release.
+When the owner merges a [release PR](RELEASING.md#create-the-draft), GitHub Actions tags the checked commit and prepares a draft GitHub Release for manual publication. Use the following commands to test packaging locally on an Apple Silicon Mac. They do not publish a release.
 
 ### Signed and notarized local build
 

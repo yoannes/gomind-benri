@@ -1,10 +1,10 @@
 # Releasing Benri
 
-The [release workflow](.github/workflows/release.yml) prepares an Apple
-Silicon build when a maintainer pushes a version tag. It stops at a
-**draft GitHub Release**. A maintainer reviews the downloads and publishes
-the draft. Pull requests and pushes to `main` run [Linux CI](.github/workflows/ci.yml)
-without starting a macOS runner.
+Merge a [release PR](#create-the-draft) to tag the tested commit and start
+the Apple Silicon build. The [release workflow](.github/workflows/release.yml)
+stops at a **draft GitHub Release**. A maintainer reviews the downloads and
+publishes the draft. Ordinary merges and direct pushes to `main` run Linux
+checks without creating tags or starting a macOS runner.
 
 ## Before opening the repository
 
@@ -27,10 +27,13 @@ without starting a macOS runner.
 ## Configure signing once
 
 In [Settings → Environments](https://github.com/yoannes/gomind-benri/settings/environments),
-select `release`. Limit deployments to **tags** matching `v*`. Restrict
-creation and changes of those tags to trusted release maintainers before
-adding signing credentials. Anyone able to push a matching tag could supply
-workflow code that uses the environment.
+select `release`. Limit deployments to **tags** matching `v*`. Before adding
+signing credentials, review who can create matching tags and protect them
+against updates and deletion. Anyone able to push a matching tag could
+supply workflow code that uses the environment. If you restrict tag creation
+with a [ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#restrict-creations),
+check that the [tagging job](.github/workflows/release-pr.yml) can still
+create new tags with its repository token.
 
 Store these five values as **environment secrets**. Keep them out of the
 repository, release notes, job logs and packaged app.
@@ -45,8 +48,10 @@ repository, release notes, job logs and packaged app.
 
 On macOS, you can send the encoded certificate directly to GitHub with
 `base64 -i /path/to/certificate.p12 | gh secret set MAC_CSC_LINK --env release --repo yoannes/gomind-benri`.
-GitHub supplies its own job token for the draft.
-Only the final Linux job has permission to write repository contents.
+GitHub supplies the job tokens. The tag job can create refs and read CI
+results. A separate job can dispatch the build. Neither checks out PR code
+or uses signing secrets. Within the build, only the final Linux job can
+write repository contents.
 
 ## Check the candidate
 
@@ -68,20 +73,31 @@ Only the final Linux job has permission to write repository contents.
 
 ## Create the draft
 
-Merge the version change and workflow into `main`. Tag the tested commit
-with `v` followed by the exact `package.json` version. For example, to
-release version `0.1.0` from the current tip of `main` after verifying it,
-run the following commands from the Benri repository.
+1. Create `release/0.1.1` from `main` in this repository. Set the desktop
+   version in `package.json` to `0.1.1`. Use the intended version throughout.
+2. Open a PR to `main` titled exactly `Release v0.1.1`. Include the release
+   notes and verification results. Review the diff and wait for
+   `Desktop and relay` and `Protected files` to pass.
+3. Merge the PR as the repository owner. [Tag release PR](.github/workflows/release-pr.yml)
+   checks the branch, title and merged version. It waits for both checks
+   on the resulting `main` commit, then creates `v0.1.1` at that exact
+   commit even if `main` has advanced. It never moves an existing tag.
+4. Under [GitHub's trigger rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow),
+   a push using the built-in token does not start another workflow. The
+   next job explicitly starts **Benri release** on `v0.1.1` with the
+   expected commit SHA. No personal access token is needed.
 
-```sh
-git fetch origin main
-git tag -a v0.1.0 origin/main -m "Benri 0.1.0"
-git push origin refs/tags/v0.1.0
-```
-
-For a preview, use a version like `0.1.0-beta.1` and tag `v0.1.0-beta.1`.
+For a preview, use `release/0.1.1-beta.1` and `Release v0.1.1-beta.1`.
 The workflow also accepts `-alpha.N` and `-rc.N`. These drafts are marked
 as prereleases. Keep the GitHub **Latest** designation for stable releases.
+
+If a check fails or times out, fix the cause and verify both checks passed
+on the same commit before rerunning the failed tag job. If the tag exists
+and dispatch failed, check [Actions](https://github.com/yoannes/gomind-benri/actions)
+for an existing build before rerunning **only the failed dispatch job**.
+Manually pushed version tags still trigger the build directly.
+
+## What the build does
 
 1. Linux checks the tag, ancestry on `main`, version and presence of signing
    secrets. It runs the same desktop and relay checks as pull requests.

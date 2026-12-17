@@ -1,0 +1,89 @@
+name: Tag release PR
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions: {}
+
+env:
+  GH_REPO: ${{ github.repository }}
+  GH_TOKEN: ${{ github.token }}
+  MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+
+jobs:
+  tag:
+    if: >-
+      github.repository == 'yoannes/gomind-benri' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.merged_by.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      # Read the manifest as data. Never check out the PR or run repository
+      # code with the tag writer's credentials.
+      - name: Match the branch and title to the merged desktop version
+        id: version
+        shell: bash
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          [[ $MERGE_SHA =~ ^[0-9a-f]{40}$ ]]
+          version=$(gh api "repos/$GH_REPO/contents/package.json?ref=$MERGE_SHA" \
+            --jq '.content | @base64d | fromjson | .version')
+          number='(0|[1-9][0-9]*)'
+          pattern="^$number\.$number\.$number(-(alpha|beta|rc)\.$number)?$"
+          if [[ ! $version =~ $pattern || $BRANCH != "release/$version" || $PR_TITLE != "Release v$version" ]]; then
+            echo "::error::Expected release/<version> and Release v<version> matching package.json."
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Wait for both main checks on the merge commit
+        shell: bash
+        run: |
+          for workflow in ci.yml protected-files.yml; do
+            runs="repos/$GH_REPO/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$MERGE_SHA&per_page=1"
+            while true; do
+              result=$(gh api "$runs" --jq '.workflow_runs[0].conclusion // "pending"')
+              case "$result" in
+                success) break ;;
+                pending) sleep 15 ;;
+                *) echo "::error::$workflow ended with $result on $MERGE_SHA"; exit 1 ;;
+              esac
+            done
+          done
+      - name: Create a new tag without moving any existing tag
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          base=$(gh api "repos/$GH_REPO/compare/$MERGE_SHA...main" --jq .merge_base_commit.sha)
+          if [[ $base != "$MERGE_SHA" ]]; then
+            echo "::error::The release commit is no longer on main."
+            exit 1
+          fi
+          gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$MERGE_SHA"
+
+  dispatch:
+    needs: tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      # A tag created with GITHUB_TOKEN does not trigger a push workflow.
+      - name: Start the draft release at the new tag
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          gh api --method POST "repos/$GH_REPO/actions/workflows/release.yml/dispatches" \
+            -f "ref=$TAG" -f "inputs[expected_sha]=$MERGE_SHA"
