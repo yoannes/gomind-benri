@@ -1,5 +1,4 @@
 import {
-  Activity,
   ArrowLeft,
   CheckCircle2,
   ChevronRight,
@@ -12,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import React from 'react';
+import { SidebarBrand } from './BenriBrand';
 import { ConnectionSettings } from './ConnectionSettings';
 import { GomindSettings } from './GomindSettings';
 import { ProviderSettings } from './ProviderSettings';
@@ -159,13 +159,7 @@ export function ProjectSettings(props: ProjectSettingsProps) {
       noValidate
     >
       <aside className="sidebar">
-        <div className="sidebar-drag">
-          <div className="brand">
-            <Activity size={16} color="var(--accent)" />
-            <span>Benri</span>
-            <span className="brand-tag">Factory</span>
-          </div>
-        </div>
+        <SidebarBrand />
         <nav className="settings-nav" aria-label="Project settings">
           <button
             type="button"

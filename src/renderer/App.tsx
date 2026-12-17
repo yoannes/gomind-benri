@@ -1,5 +1,6 @@
-import { Plus, Server } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { lazy, Suspense } from 'react';
+import { BenriMark } from './components/BenriBrand';
 import { ProjectHeader } from './components/ProjectHeader';
 import {
   DashboardToolbar,
@@ -100,9 +101,7 @@ export function App() {
       <main className="main-pane">
         {!selectedProject ? (
           <div className="empty-state">
-            <div className="empty-icon">
-              <Server size={26} />
-            </div>
+            <BenriMark />
             <h2>Monitor Your Software Factory</h2>
             <p>
               Connect to remote build servers over SSH or Tailscale to track container health, Git

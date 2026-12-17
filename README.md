@@ -1,4 +1,4 @@
-# Benri
+# ![Benri](docs/benri-header.png)
 
 Benri is an open-source desktop app for monitoring remote development environments over **SSH** or **Tailscale**. See which Git worktrees are active, check container health and follow AI coding agents from one dashboard.
 

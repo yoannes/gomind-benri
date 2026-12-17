@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron';
 import { isSkillName } from '../src/shared/skills';
 import type {
   AccountLoginEvent,
@@ -24,6 +24,7 @@ import type {
   WorkspaceTerminalCreateRequest,
 } from '../src/shared/types';
 import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
+import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
 import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
@@ -94,7 +95,11 @@ function broadcastAccountLoginEvent(event: AccountLoginEvent): void {
 }
 
 function openMainWindow(): void {
+  const iconPath = appIconPath(app.getAppPath(), app.isPackaged);
+  const icon = iconPath ? nativeImage.createFromPath(iconPath) : undefined;
+  if (icon && !icon.isEmpty()) app.dock?.setIcon(icon);
   mainWindow = new BrowserWindow({
+    icon,
     width: 1360,
     height: 880,
     minWidth: 980,

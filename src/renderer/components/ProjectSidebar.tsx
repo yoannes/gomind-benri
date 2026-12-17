@@ -1,14 +1,7 @@
-import {
-  Activity,
-  Box,
-  FolderGit2,
-  Pause,
-  Play,
-  Plus,
-  Terminal as TerminalIcon,
-} from 'lucide-react';
+import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
 import type { ProjectOverallHealth, ProjectSnapshot } from '../../shared/types';
 import type { Dashboard } from '../use-dashboard';
+import { SidebarBrand } from './BenriBrand';
 import { ProjectHealthDot } from './StatusBadge';
 
 function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; direct: boolean }) {
@@ -67,13 +60,7 @@ export function ProjectSidebar({ dashboard }: { dashboard: Dashboard }) {
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-drag">
-        <div className="brand">
-          <Activity size={16} style={{ color: 'var(--accent)' }} />
-          <span>Benri</span>
-          <span className="brand-tag">Factory</span>
-        </div>
-      </div>
+      <SidebarBrand />
 
       <div className="sidebar-header">
         <span className="sidebar-title">Projects ({projects.length})</span>

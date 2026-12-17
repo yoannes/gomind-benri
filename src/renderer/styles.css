@@ -103,33 +103,44 @@ select {
 }
 
 .sidebar-drag {
+  container-type: inline-size;
   height: 40px;
+  flex-shrink: 0;
   -webkit-app-region: drag;
   display: flex;
   align-items: center;
-  padding: 0 14px 0 78px;
+  gap: 8px;
+  padding: 0 14px 0 92px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 700;
-  font-size: 13px;
-  letter-spacing: 0.02em;
-  color: var(--text-primary);
+.sidebar-drag svg {
+  height: 16px;
+  min-width: 0;
+}
+
+.sidebar-drag .brand-wordmark {
+  /* Trim the letter edges at title bar size without changing the logo paths. */
+  stroke: var(--bg-sidebar);
+  stroke-width: 22;
+  stroke-linejoin: round;
 }
 
 .brand-tag {
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 9px;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent);
   background: var(--accent-soft);
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 4px;
+}
+
+@container (width < 136px) {
+  .sidebar-drag .brand-tag {
+    display: none;
+  }
 }
 
 .sidebar-header {
@@ -969,15 +980,10 @@ tbody tr:hover {
   color: var(--text-muted);
 }
 
-.empty-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.empty-state .benri-mark {
+  width: 80px;
+  margin-bottom: 8px;
+  color: var(--text-primary);
 }
 
 .empty-state h2 {
