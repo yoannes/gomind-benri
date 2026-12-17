@@ -23,6 +23,14 @@ function normWorkspacePath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
 }
 
+export function isRootWorkspace(workspace: OrcaWorkspaceInfo, project: ProjectConfig | null) {
+  const root = normWorkspacePath(project?.repositoryPath || project?.orcaRepoPath);
+  return (
+    Boolean(workspace.isMainWorktree) ||
+    (Boolean(root) && normWorkspacePath(workspace.path) === root)
+  );
+}
+
 export interface EnrichedWorkspace {
   workspace: OrcaWorkspaceInfo;
   task: GomindTaskInfo | null;
@@ -186,10 +194,6 @@ export function useWorkspaceList({
     if (!snapshot) return [];
     const cfg = tasksSnap?.config ?? null;
     const tasks = tasksSnap?.tasks ?? [];
-    const rootPath = normWorkspacePath(
-      selectedProject?.repositoryPath || selectedProject?.orcaRepoPath
-    );
-
     return snapshot.workspaces.map((ws) => {
       const task =
         cfg && tasks.length > 0
@@ -200,20 +204,10 @@ export function useWorkspaceList({
         .filter((c): c is ContainerInfo => Boolean(c));
       const attention = classifyWorkspaceAttention(ws, task, linkedContainers, cfg, nowMs);
       const isMine = matchesGomindUserAssignee(task?.assignee, selectedGomindUser);
-      const isRoot =
-        Boolean(ws.isMainWorktree) ||
-        (Boolean(rootPath) && normWorkspacePath(ws.path) === rootPath);
+      const isRoot = isRootWorkspace(ws, selectedProject);
       return { workspace: ws, task, attention, isMine, isRoot };
     });
-  }, [
-    snapshot,
-    tasksSnap,
-    containersById,
-    nowMs,
-    selectedGomindUser,
-    selectedProject?.repositoryPath,
-    selectedProject?.orcaRepoPath,
-  ]);
+  }, [snapshot, tasksSnap, containersById, nowMs, selectedGomindUser, selectedProject]);
 
   const rootWorkspacesCount = useMemo(
     () => allEnrichedWorkspaces.filter((w) => w.isRoot).length,

@@ -355,7 +355,11 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
           ) : filteredWorkspaces.length === 0 ? (
             <EmptyWorkspaces dashboard={dashboard} />
           ) : (
-            <WorkspaceGrid dashboard={dashboard} selectedProject={selectedProject} />
+            <WorkspaceGrid
+              key={selectedProject.id}
+              dashboard={dashboard}
+              selectedProject={selectedProject}
+            />
           )}
         </section>
       )}
@@ -398,6 +402,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     return (
       <WorkspaceCard
         key={ws.id}
+        ref={dashboard.workspaceRefFor(ws.id)}
         projectId={selectedProject.id}
         workspace={ws}
         containersById={containersById}

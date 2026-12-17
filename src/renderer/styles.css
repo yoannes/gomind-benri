@@ -476,6 +476,7 @@ select {
 }
 
 .workspace-card {
+  scroll-margin-top: 12px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -491,6 +492,7 @@ select {
   border-color: rgba(52, 211, 153, 0.5);
 }
 
+.workspace-card[aria-current="location"],
 .workspace-card button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

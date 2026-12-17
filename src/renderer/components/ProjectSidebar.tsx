@@ -1,6 +1,18 @@
-import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
+import {
+  Box,
+  Folder,
+  FolderGit2,
+  GitBranch,
+  MessagesSquare,
+  Pause,
+  Play,
+  Plus,
+  Terminal as TerminalIcon,
+} from 'lucide-react';
 import type { ProjectConfig, ProjectSnapshot } from '../../shared/types';
 import type { Dashboard } from '../use-dashboard';
+import { isRootWorkspace } from '../use-workspace-list';
+import { workspaceSessions } from '../workspace-sessions';
 import { SidebarBrand } from './BenriBrand';
 import { ProjectMenu } from './ProjectMenu';
 import { ProjectHealthDot } from './StatusBadge';
@@ -55,6 +67,8 @@ type SidebarState = Pick<
   | 'snapshots'
   | 'selectedId'
   | 'selectProject'
+  | 'selectWorkspace'
+  | 'selectedWorkspaceId'
   | 'gomindStatuses'
   | 'pollingIds'
   | 'setHistoryOpen'
@@ -65,10 +79,11 @@ type SidebarState = Pick<
 >;
 
 function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard: SidebarState }) {
-  const { selectProject } = dashboard;
+  const { selectedWorkspaceId, selectProject, selectWorkspace } = dashboard;
   const snapshot = dashboard.snapshots[project.id];
   const selected = dashboard.selectedId === project.id;
   const address = `${project.sshUser ? `${project.sshUser}@` : ''}${project.serverAddress}`;
+  const workspaces = snapshot?.connected ? snapshot.workspaces : [];
 
   return (
     <li>
@@ -106,6 +121,45 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
           onDelete={() => void dashboard.handleDeleteProject(project)}
         />
       </div>
+      {workspaces.length > 0 && (
+        <ul className="sidebar-workspaces" aria-label={`Workspaces in ${project.name}`}>
+          {workspaces.map((workspace) => {
+            const root = isRootWorkspace(workspace, project);
+            const sessions = workspaceSessions(workspace);
+            const count = sessions.length;
+            const SessionIcon = sessions.some((row) => row.kind === 'terminal')
+              ? TerminalIcon
+              : MessagesSquare;
+            const Icon = workspace.kind === 'folder' ? Folder : GitBranch;
+            return (
+              <li key={workspace.id}>
+                <button
+                  type="button"
+                  className="sidebar-workspace"
+                  aria-current={selected && selectedWorkspaceId === workspace.id}
+                  onClick={() => selectWorkspace(project.id, workspace.id)}
+                  title={[workspace.name, workspace.branch, workspace.path]
+                    .filter(Boolean)
+                    .join('\n')}
+                >
+                  <Icon size={13} />
+                  <span className="sidebar-workspace-name">{workspace.name}</span>
+                  {root && <span className="sidebar-workspace-root">Root</span>}
+                  {count > 0 && (
+                    <span
+                      className="sidebar-workspace-terminals"
+                      title={`${count} session${count === 1 ? '' : 's'}`}
+                    >
+                      <SessionIcon size={12} />
+                      {count}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </li>
   );
 }

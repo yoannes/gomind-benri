@@ -92,12 +92,72 @@
   gap: 4px;
 }
 
+.sidebar-workspaces {
+  list-style: none;
+  margin: 4px 0 0 13px;
+  padding: 0 0 0 9px;
+  border-left: 1px solid var(--border);
+}
+
+.sidebar-workspace {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sidebar-workspace > svg {
+  flex-shrink: 0;
+}
+
+.sidebar-workspace-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sidebar-workspace-terminals {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-workspace-name + :is(.sidebar-workspace-root, .sidebar-workspace-terminals) {
+  margin-left: auto;
+}
+
+.sidebar-workspace-root {
+  font-size: 11px;
+}
+
+.sidebar-workspace:hover {
+  color: var(--text-primary);
+  background: var(--bg-card);
+}
+
+.sidebar-workspace[aria-current="true"] {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
 .project-list button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.project-item:focus-visible :is(.project-name, .project-addr) {
+.project-item:focus-visible :is(.project-name, .project-addr),
+.sidebar-workspace:focus-visible .sidebar-workspace-name {
   white-space: normal;
   overflow-wrap: anywhere;
 }

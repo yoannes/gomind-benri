@@ -8,7 +8,6 @@ import type {
   ProjectInput,
   ProjectSnapshot,
   ProjectTasksSnapshot,
-  WorkspaceAttentionKind,
   WorkspaceGroupBy,
 } from '../shared/types';
 import type { PendingRemoveWorkspace } from './components/ConfirmRemoveWorkspaceModal';
@@ -18,73 +17,8 @@ import type { SkillTarget } from './components/SkillRun';
 import { useWorkspaceCreation } from './components/use-workspace-creation';
 import { useWorkspaceRemoval } from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
+import { useProjectNavigation } from './use-project-navigation';
 import { useWorkspaceList } from './use-workspace-list';
-
-type DashboardTab = 'overview' | 'workspaces' | 'terminals' | 'containers';
-
-const ASSIGNEE_FILTER_STORAGE_KEY = 'benri:assigneeFilter:v1';
-const SHOW_ROOT_STORAGE_KEY = 'benri:showRootWorkspace:v1';
-
-function readSavedShowRootMap(): Record<string, boolean> {
-  try {
-    const raw = window.localStorage.getItem(SHOW_ROOT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([, value]) => typeof value === 'boolean')
-    );
-  } catch {
-    return {};
-  }
-}
-
-function readSavedShowRoot(projectId: string): boolean {
-  return readSavedShowRootMap()[projectId] === true;
-}
-
-function writeSavedShowRoot(projectId: string, show: boolean): void {
-  try {
-    const next = readSavedShowRootMap();
-    if (show) next[projectId] = true;
-    else delete next[projectId];
-    window.localStorage.setItem(SHOW_ROOT_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function readSavedAssigneeFilters(): Record<string, string> {
-  try {
-    const raw = window.localStorage.getItem(ASSIGNEE_FILTER_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([, value]) => typeof value === 'string' && value.length > 0)
-    );
-  } catch {
-    return {};
-  }
-}
-
-function readSavedAssigneeFilter(projectId: string): string {
-  return readSavedAssigneeFilters()[projectId] ?? 'all';
-}
-
-function writeSavedAssigneeFilter(projectId: string, value: string): void {
-  try {
-    const next = readSavedAssigneeFilters();
-    if (!value || value === 'all') {
-      delete next[projectId];
-    } else {
-      next[projectId] = value;
-    }
-    window.localStorage.setItem(ASSIGNEE_FILTER_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
-}
 
 function inspectorMatchesWorkspace(
   inspector: InspectorTarget | null,
@@ -106,7 +40,21 @@ function inspectorMatchesWorkspace(
 
 export function useDashboard() {
   const [projects, setProjects] = useState<ProjectConfig[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const { revealWorkspace, forgetProject, setWorkspaceTarget, ...navigation } =
+    useProjectNavigation(projects);
+  const {
+    selectedId,
+    selectedProject,
+    cardTargetId,
+    selectProject,
+    activeTab,
+    setActiveTab,
+    search,
+    attentionFilter,
+    assigneeFilter,
+    statusFilter,
+    showRoot,
+  } = navigation;
   const [snapshots, setSnapshots] = useState<Record<string, ProjectSnapshot>>({});
   const [gomindStatuses, setGomindStatuses] = useState<Record<string, GomindAuthStatus>>({});
   const [tasksSnapshots, setTasksSnapshots] = useState<Record<string, ProjectTasksSnapshot>>({});
@@ -114,12 +62,6 @@ export function useDashboard() {
   const [pollingIds, setPollingIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
-  const [search, setSearch] = useState('');
-  const [attentionFilter, setAttentionFilter] = useState<'all' | WorkspaceAttentionKind>('all');
-  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [showRoot, setShowRoot] = useState<boolean>(false);
   const [groupBy, setGroupBy] = useState<WorkspaceGroupBy>('attention');
   const [containerScope, setContainerScope] = useState<'project' | 'all'>('project');
   const [containerFilter, setContainerFilter] = useState<
@@ -163,9 +105,6 @@ export function useDashboard() {
       setProjects(projList);
       setSnapshots(snapMap);
       setGomindStatuses(gmMap ?? {});
-      if (projList.length > 0) {
-        setSelectedId((prev) => prev ?? projList[0].id);
-      }
     };
     void boot();
 
@@ -202,11 +141,6 @@ export function useDashboard() {
     };
   }, []);
 
-  const selectedProject = useMemo(
-    () => projects.find((p) => p.id === selectedId) ?? null,
-    [projects, selectedId]
-  );
-
   const { snapshot, tasksSnap, selectedGomindStatus, direct, showContainers } = projectView(
     selectedProject,
     snapshots,
@@ -216,7 +150,7 @@ export function useDashboard() {
   useEffect(() => {
     if ((direct && activeTab === 'terminals') || (!showContainers && activeTab === 'containers'))
       setActiveTab('overview');
-  }, [direct, activeTab, showContainers]);
+  }, [direct, activeTab, showContainers, setActiveTab]);
   const selectedGomindUser = selectedGomindStatus?.user ?? null;
   const workspaceCreation = useWorkspaceCreation(selectedProject?.id);
   const clearRemovedWorkspaceUi = (target: PendingRemoveWorkspace) => {
@@ -262,10 +196,6 @@ export function useDashboard() {
   useEffect(() => {
     if (!selectedProject) return;
     let cancelled = false;
-    setAttentionFilter('all');
-    setAssigneeFilter(readSavedAssigneeFilter(selectedProject.id));
-    setShowRoot(readSavedShowRoot(selectedProject.id));
-    setStatusFilter('all');
     void window.benri
       .getProjectTasks(selectedProject.id)
       .then((snap) => {
@@ -281,31 +211,15 @@ export function useDashboard() {
     };
   }, [selectedProject]);
 
-  const toggleShowRoot = () => {
-    setShowRoot((prev) => {
-      const next = !prev;
-      if (selectedProject) writeSavedShowRoot(selectedProject.id, next);
-      return next;
-    });
-  };
-
-  const updateAssigneeFilter = (next: string | ((prev: string) => string)) => {
-    setAssigneeFilter((prev) => {
-      const value = typeof next === 'function' ? next(prev) : next;
-      if (selectedProject) writeSavedAssigneeFilter(selectedProject.id, value);
-      return value;
-    });
-  };
-
   const handleSaveProject = async (input: ProjectInput, existingId?: string, presetId?: string) => {
     if (existingId) {
       const updated = await window.benri.updateProject(existingId, input);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      setSelectedId(updated.id);
+      selectProject(updated.id);
     } else {
       const created = await window.benri.addProject(input, presetId);
       setProjects((prev) => [...prev, created]);
-      setSelectedId(created.id);
+      selectProject(created.id);
     }
   };
 
@@ -319,15 +233,8 @@ export function useDashboard() {
       );
       return;
     }
-    writeSavedAssigneeFilter(project.id, 'all');
-    writeSavedShowRoot(project.id, false);
-    setProjects((prev) => {
-      const next = prev.filter((p) => p.id !== project.id);
-      if (selectedId === project.id) {
-        setSelectedId(next[0]?.id ?? null);
-      }
-      return next;
-    });
+    forgetProject(project.id);
+    setProjects((prev) => prev.filter((p) => p.id !== project.id));
   };
 
   const handleToggleAutoRefresh = async () => {
@@ -382,6 +289,27 @@ export function useDashboard() {
       return hay.includes(query);
     });
   }, [allTerminalsFlat, query]);
+
+  const { filteredWorkspaces } = workspaceList;
+  useEffect(() => {
+    if (!cardTargetId) return;
+    if (
+      (activeTab !== 'overview' && activeTab !== 'workspaces') ||
+      !filteredWorkspaces.some(({ workspace }) => workspace.id === cardTargetId)
+    ) {
+      setWorkspaceTarget(null);
+    }
+  }, [activeTab, filteredWorkspaces, cardTargetId, setWorkspaceTarget]);
+
+  const selectWorkspace = (projectId: string, workspaceId: string) => {
+    const project = projects.find((item) => item.id === projectId);
+    const workspace = snapshots[projectId]?.workspaces.find((item) => item.id === workspaceId);
+    if (!project || !workspace || !snapshots[projectId]?.connected) return;
+    const visible =
+      selectedId === projectId &&
+      filteredWorkspaces.some((item) => item.workspace.id === workspaceId);
+    revealWorkspace(project, workspace, visible);
+  };
 
   const isContainerScoped = Array.isArray(snapshot?.projectContainerIds);
 
@@ -456,11 +384,15 @@ export function useDashboard() {
     projects,
     setSettings,
     snapshots,
-    selectedId,
-    selectProject: setSelectedId,
+    ...navigation,
+    selectProject: (id: string | null) => {
+      setWorkspaceTarget(null);
+      if (id !== selectedId) selectProject(id);
+    },
+    selectedWorkspaceId: cardTargetId,
+    selectWorkspace,
     handleToggleAutoRefresh,
     autoRefresh,
-    selectedProject,
     workspaceCreation,
     snapshot,
     tasksSnap,
@@ -471,22 +403,10 @@ export function useDashboard() {
     handleDeleteProject,
     direct,
     showContainers,
-    activeTab,
-    setActiveTab,
     kpis,
-    search,
-    setSearch,
     selectedGomindUser,
     groupBy,
     setGroupBy,
-    attentionFilter,
-    setAttentionFilter,
-    showRoot,
-    toggleShowRoot,
-    assigneeFilter,
-    updateAssigneeFilter,
-    statusFilter,
-    setStatusFilter,
     query,
     containersById,
     setInspector,

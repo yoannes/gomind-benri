@@ -60,7 +60,9 @@ function sidebar(snapshots: Record<string, ProjectSnapshot>) {
         gomindStatuses: {},
         pollingIds: new Set(['atlas']),
         selectedId: 'studio',
+        selectedWorkspaceId: 'git:/demo/main',
         selectProject: () => {},
+        selectWorkspace: () => {},
         setSettings: () => {},
         setHistoryOpen: () => {},
         handleDeleteProject: async () => {},
@@ -85,6 +87,28 @@ function sidebar(snapshots: Record<string, ProjectSnapshot>) {
   };
 }
 
+it('nests workspaces under each project and scopes identical worktree IDs to the selected project', () => {
+  const labels = sidebar({ atlas: snapshot('atlas'), studio: snapshot('studio') });
+  expect(labels('ul[aria-label="Workspaces in Atlas"] button')).toEqual([
+    'main',
+    'Root',
+    'atlas-preview',
+  ]);
+  expect(labels('ul[aria-label="Workspaces in Studio"] button')).toEqual([
+    'main',
+    'Root',
+    'studio-preview',
+  ]);
+  expect(labels('ul ul button[aria-current="true"]')).toEqual(['main', 'Root']);
+  expect(labels('ul[aria-label="Workspaces in Atlas"] button[aria-current="true"]')).toEqual([]);
+});
+
+it('keeps project controls without stale workspace rows while loading or after removal', () => {
+  const labels = sidebar({ studio: { ...snapshot('studio'), workspaces: [] } });
+  expect(labels('.project-name')).toEqual(['Atlas', 'Studio']);
+  expect(labels('ul ul button')).toEqual([]);
+});
+
 it('keeps the menu separate from dashboard navigation and scopes it to each project', () => {
   const labels = sidebar({ atlas: snapshot('atlas') });
   const atlas = '.project-menu[aria-label="Atlas"]';
@@ -107,4 +131,23 @@ it('keeps the menu separate from dashboard navigation and scopes it to each proj
   expect(labels(`${studio} .project-accounts dd`)).toEqual([]);
   expect(labels(`${atlas} .project-menu-status`)).toContain('Syncing…');
   expect(labels(`${studio} .project-menu-status`)).toContain('Awaiting data');
+});
+
+it('shows a completed chat in the session count and drops stale workspaces on disconnect', () => {
+  const studio = snapshot('studio');
+  studio.workspaces[1].agents.push({
+    sessionId: 'chat-1',
+    kind: 'chat',
+    title: 'Status check',
+    agentType: 'codex',
+    state: 'done',
+    worktreeId: studio.workspaces[1].id,
+    worktreePath: studio.workspaces[1].path,
+    terminalHandle: null,
+    paneKey: null,
+    lastPrompt: null,
+    lastReply: null,
+  });
+  expect(sidebar({ studio })('.sidebar-workspace-terminals')).toEqual(['1']);
+  expect(sidebar({ studio: { ...studio, connected: false } })('ul ul button')).toEqual([]);
 });

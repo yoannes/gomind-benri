@@ -28,7 +28,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { type Ref, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
 import type {
   AgentState,
@@ -46,10 +46,12 @@ import {
   formatIdleDuration,
   type WorkspaceAttentionInfo,
 } from '../../shared/workflow';
+import { sessionTitle, standaloneAgents } from '../workspace-sessions';
 import { PullRequestChip } from './PullRequestChip';
 import { ContainerHealthBadge, TaskPriorityBadge } from './StatusBadge';
 
 interface Props {
+  ref?: Ref<HTMLElement>;
   projectId: string;
   workspace: OrcaWorkspaceInfo;
   containersById: Map<string, ContainerInfo>;
@@ -114,8 +116,7 @@ function replyPreview(text: string) {
 function sessionSummary(session: SessionProps['session']) {
   const terminal = 'handle' in session;
   const type = terminal ? session.agentIdentity : session.agentType;
-  const name = !terminal && session.title === session.lastPrompt ? null : session.title;
-  const title = name || type || (terminal ? session.handle : 'Agent');
+  const title = sessionTitle(session);
   const activity = latestActivity(session);
   const action = terminal ? 'Screen' : session.kind === 'chat' ? 'Chat' : 'Transcript';
 
@@ -321,6 +322,7 @@ function workspaceClass(workspace: OrcaWorkspaceInfo, attention: Props['attentio
 }
 
 export function WorkspaceCard({
+  ref,
   projectId,
   workspace,
   containersById,
@@ -431,16 +433,8 @@ export function WorkspaceCard({
 
   const { containersBadgeClass, healthyContainerCount } = containerHealth(linkedContainers);
 
-  const terminalHandles = new Set(workspace.terminals.map((t) => t.handle));
-  const terminalPaneKeys = new Set(
-    workspace.terminals.filter((t) => t.tabId && t.leafId).map((t) => `${t.tabId}:${t.leafId}`)
-  );
-  const standaloneAgents = workspace.agents.filter((a) => {
-    if (a.terminalHandle && terminalHandles.has(a.terminalHandle)) return false;
-    if (a.paneKey && terminalPaneKeys.has(a.paneKey)) return false;
-    return true;
-  });
-  const hasSessions = workspace.terminals.length > 0 || standaloneAgents.length > 0;
+  const agents = standaloneAgents(workspace);
+  const hasSessions = workspace.terminals.length > 0 || agents.length > 0;
   const hasDetails =
     hasSessions || !!workspace.path || !!workspace.comment || workspace.ports.length > 1;
 
@@ -544,7 +538,7 @@ export function WorkspaceCard({
         )}
         {hasSessions && (
           <div className="session-list">
-            {standaloneAgents.map((agent, idx) => (
+            {agents.map((agent, idx) => (
               <SessionRow
                 key={agent.sessionId ?? agent.paneKey ?? `agent-${idx}`}
                 session={agent}
@@ -738,6 +732,9 @@ export function WorkspaceCard({
 
   return (
     <article
+      ref={ref}
+      tabIndex={ref ? -1 : undefined}
+      aria-current={ref ? 'location' : undefined}
       className={workspaceClass(workspace, attention)}
       data-compact={hasDetails && !expanded}
       aria-label={workspace.name}
