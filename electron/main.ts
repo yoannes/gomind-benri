@@ -30,6 +30,7 @@ import { installAppUpdates } from './services/app-updates';
 import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
+import { relaunchMacDevBundle } from './services/mac-dev-bundle';
 import { FactoryMonitor, testProjectConnection } from './services/monitor';
 import {
   closeOrcaTerminal,
@@ -106,6 +107,7 @@ function openMainWindow(): void {
     height: 880,
     minWidth: 980,
     minHeight: 640,
+    title: 'Benri',
     backgroundColor: '#0b0e14',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 14 },
@@ -720,15 +722,8 @@ async function openProjectStore(userDataDir: string): Promise<ProjectStore | nul
   }
 }
 
-app.whenReady().then(async () => {
-  const userDataDir = app.getPath('userData');
-  const projects = await openProjectStore(userDataDir);
-  if (!projects) {
-    app.quit();
-    return;
-  }
-  store = projects;
-  const cipher: SecretCipher = {
+function createSecretCipher(): SecretCipher {
+  return {
     async encrypt(plain) {
       if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
       if (process.platform === 'linux') {
@@ -750,53 +745,82 @@ app.whenReady().then(async () => {
       return result;
     },
   };
-  gomindAuth = new GomindAuthService(
-    userDataDir,
-    (url) => shell.openExternal(url),
-    cipher,
-    (projectId, status) => {
-      broadcastGomindStatus(projectId, status);
-      relayManager?.onProjectOwnerChanged(projectId);
-      if (status.connected) gomindTasks.syncSchedules();
+}
+
+function startApplication(): void {
+  app.whenReady().then(async () => {
+    const userDataDir = app.getPath('userData');
+    const projects = await openProjectStore(userDataDir);
+    if (!projects) {
+      app.quit();
+      return;
     }
-  );
-  try {
-    await gomindAuth.ready;
-  } catch {
-    dialog.showErrorBox(
-      'Could not secure saved GoMind sign-ins',
-      'Benri could not read or update gomind-auth.json. Check the file and its permissions before restarting.'
+    store = projects;
+    const cipher = createSecretCipher();
+    gomindAuth = new GomindAuthService(
+      userDataDir,
+      (url) => shell.openExternal(url),
+      cipher,
+      (projectId, status) => {
+        broadcastGomindStatus(projectId, status);
+        relayManager?.onProjectOwnerChanged(projectId);
+        if (status.connected) gomindTasks.syncSchedules();
+      }
     );
-    app.quit();
-    return;
-  }
-  gomindTasks = new GomindTasksService(() => store.list(), gomindAuth, broadcastTasksSnapshot);
-  monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState);
-  relayManager = new RelayManager({
-    onStatus: (projectId, status) => monitor.applyRelayStatus(projectId, status),
-    onHostContainers: (projectId, payload) => monitor.applyRelayHostContainers(projectId, payload),
-    onStreamEvent: broadcastStreamEvent,
-    onAccountLoginEvent: broadcastAccountLoginEvent,
-    resolveOwnerUserId: async (projectId) =>
-      (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
-    getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
-  });
-  monitor.setBenriSessionsProvider((projectId) => relayManager.listBenriSessions(projectId));
-
-  registerIpcHandlers();
-  openMainWindow();
-  installAppUpdates();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      openMainWindow();
+    try {
+      await gomindAuth.ready;
+    } catch {
+      dialog.showErrorBox(
+        'Could not secure saved GoMind sign-ins',
+        'Benri could not read or update gomind-auth.json. Check the file and its permissions before restarting.'
+      );
+      app.quit();
+      return;
     }
+    gomindTasks = new GomindTasksService(() => store.list(), gomindAuth, broadcastTasksSnapshot);
+    monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState);
+    relayManager = new RelayManager({
+      onStatus: (projectId, status) => monitor.applyRelayStatus(projectId, status),
+      onHostContainers: (projectId, payload) =>
+        monitor.applyRelayHostContainers(projectId, payload),
+      onStreamEvent: broadcastStreamEvent,
+      onAccountLoginEvent: broadcastAccountLoginEvent,
+      resolveOwnerUserId: async (projectId) =>
+        (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
+      getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
+    });
+    monitor.setBenriSessionsProvider((projectId) => relayManager.listBenriSessions(projectId));
+
+    registerIpcHandlers();
+    openMainWindow();
+    installAppUpdates();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        openMainWindow();
+      }
+    });
   });
+
+  app.on('window-all-closed', () => {
+    if (process.platform === 'darwin') stopServices();
+    else app.quit();
+  });
+
+  app.on('before-quit', stopServices);
+}
+
+const relaunched = relaunchMacDevBundle({
+  isPackaged: app.isPackaged,
+  getCacheDir: () => path.join(app.getPath('home'), 'Library', 'Caches'),
+  hideDock: () => app.dock?.hide(),
+  showDock: () => {
+    void app.dock?.show();
+  },
+  exit: (code) => app.exit(code),
+  onFallback: startApplication,
 });
 
-app.on('window-all-closed', () => {
-  if (process.platform === 'darwin') stopServices();
-  else app.quit();
-});
-
-app.on('before-quit', stopServices);
+if (!relaunched) {
+  startApplication();
+}
