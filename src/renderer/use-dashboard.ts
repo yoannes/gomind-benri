@@ -11,10 +11,12 @@ import type {
   WorkspaceAttentionKind,
   WorkspaceGroupBy,
 } from '../shared/types';
+import type { PendingRemoveWorkspace } from './components/ConfirmRemoveWorkspaceModal';
 import type { InspectorTarget } from './components/InspectorDrawer';
 import type { SettingsSection } from './components/ProjectSettings';
 import type { SkillTarget } from './components/SkillRun';
 import { useWorkspaceCreation } from './components/use-workspace-creation';
+import { useWorkspaceRemoval } from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useWorkspaceList } from './use-workspace-list';
 
@@ -82,6 +84,24 @@ function writeSavedAssigneeFilter(projectId: string, value: string): void {
   } catch {
     // ignore storage errors
   }
+}
+
+function inspectorMatchesWorkspace(
+  inspector: InspectorTarget | null,
+  target: PendingRemoveWorkspace
+): boolean {
+  if (!inspector || inspector.projectId !== target.projectId) return false;
+  const { workspace } = target;
+  if (inspector.kind === 'terminal') {
+    return workspace.terminals.some((t) => t.handle === inspector.terminal.handle);
+  }
+  if (inspector.kind === 'agent') {
+    return Boolean(
+      inspector.agent.sessionId &&
+        workspace.agents.some((a) => a.sessionId === inspector.agent.sessionId)
+    );
+  }
+  return workspace.linkedContainerIds.includes(inspector.container.id);
 }
 
 export function useDashboard() {
@@ -199,6 +219,15 @@ export function useDashboard() {
   }, [direct, activeTab, showContainers]);
   const selectedGomindUser = selectedGomindStatus?.user ?? null;
   const workspaceCreation = useWorkspaceCreation(selectedProject?.id);
+  const clearRemovedWorkspaceUi = (target: PendingRemoveWorkspace) => {
+    const { workspace } = target;
+    const handles = new Set(workspace.terminals.map((t) => t.handle));
+    setInspector((prev) => (inspectorMatchesWorkspace(prev, target) ? null : prev));
+    setPendingCloseTerminal((prev) => (prev && handles.has(prev.terminal.handle) ? null : prev));
+    setLaunchTarget((prev) => (prev?.workspace.id === workspace.id ? null : prev));
+    setSkillRun((prev) => (prev?.workspace?.id === workspace.id ? null : prev));
+  };
+  const workspaceRemoval = useWorkspaceRemoval(selectedProject?.id, clearRemovedWorkspaceUi);
 
   const prUrls = useMemo(() => {
     const urls: string[] = [];
@@ -464,6 +493,7 @@ export function useDashboard() {
     containersById,
     setInspector,
     setPendingCloseTerminal,
+    setPendingRemoveWorkspace: workspaceRemoval.setPending,
     setLaunchTarget,
     prByUrl,
     filteredTerminals,
@@ -479,6 +509,10 @@ export function useDashboard() {
     inspector,
     pendingCloseTerminal,
     handleConfirmCloseTerminal,
+    pendingRemoveWorkspace: workspaceRemoval.pending,
+    handleConfirmRemoveWorkspace: workspaceRemoval.confirm,
+    removalNotices: workspaceRemoval.notices,
+    dismissRemovalNotice: workspaceRemoval.dismissNotice,
     launchTarget,
     skillRun,
     refreshGomindStatuses,

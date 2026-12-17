@@ -5,9 +5,13 @@ import type {
   OrcaWorkspaceInfo,
   ProjectInput,
   WorkflowConfig,
+  WorkspaceRemoveResult,
 } from '../../src/shared/types';
 import { taskWorkspaceNames } from '../../src/shared/workflow';
-import { execRemote, shellQuote } from './ssh';
+import { type ExecResult, execRemote, shellQuote } from './ssh';
+
+const GIT_WORKTREE_REMOVED_MARKER = '___BENRI_WORKTREE_REMOVED___';
+const GIT_BRANCH_OUTCOME_PREFIX = '___BENRI_BRANCH_OUTCOME___=';
 
 export interface GitRepository {
   root: string;
@@ -191,4 +195,138 @@ pwd -P`;
     };
   }
   return { ok: true, path: createdPath };
+}
+
+export interface GitWorktreeRemoveOptions {
+  force?: boolean;
+  deleteBranch?: boolean;
+  branch?: string | null;
+}
+
+export function buildRemoveGitWorktreeScript(
+  root: string,
+  targetPath: string,
+  options: GitWorktreeRemoveOptions = {}
+): string {
+  if (!path.isAbsolute(targetPath) || hasControlCharacters(targetPath)) {
+    throw new Error('Invalid worktree path.');
+  }
+  const branch = options.branch?.trim() || null;
+  if (options.deleteBranch && branch && (branch.startsWith('-') || hasControlCharacters(branch))) {
+    throw new Error('Invalid Git branch name.');
+  }
+  const branchCleanup =
+    options.deleteBranch && branch
+      ? `
+branch=${shellQuote(branch)}
+if checked=$(git check-ref-format --branch "$branch" 2>/dev/null) && [ "$checked" = "$branch" ]; then
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    if git branch -d -- "$branch" >/dev/null 2>&1; then
+      printf '%sdeleted\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
+    else
+      printf '%spreserved\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
+    fi
+  else
+    printf '%snot-found\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
+  fi
+else
+  printf '%sskipped\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
+fi`
+      : '';
+
+  return `${enterCheckout(root)}
+root_real="$(pwd -P)"
+target=${shellQuote(targetPath)}
+if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+  echo "Worktree directory not found." >&2
+  exit 2
+fi
+if [ -d "$target" ]; then
+  target_real="$(cd -P -- "$target" && pwd -P)"
+else
+  target_real="$target"
+fi
+if [ "$target_real" = "$root_real" ]; then
+  echo "The main repository checkout cannot be removed." >&2
+  exit 3
+fi
+git worktree remove ${options.force ? '--force ' : ''}-- "$target_real" >&2
+printf '%s\\n' '${GIT_WORKTREE_REMOVED_MARKER}'${branchCleanup}`;
+}
+
+function parseGitRemoveSuccess(
+  lines: string[],
+  options: GitWorktreeRemoveOptions
+): WorkspaceRemoveResult {
+  const outcomeLine = lines.find((line) => line.startsWith(GIT_BRANCH_OUTCOME_PREFIX));
+  const outcome = outcomeLine ? outcomeLine.slice(GIT_BRANCH_OUTCOME_PREFIX.length) : null;
+  const branch = options.branch?.trim();
+  const warning =
+    outcome === 'preserved' && branch
+      ? `Workspace removed, but branch "${branch}" was kept because Git could not confirm it is merged.`
+      : undefined;
+  return {
+    ok: true,
+    ...(outcome ? { branchDeleted: outcome === 'deleted', branchDeleteOutcome: outcome } : {}),
+    ...(warning ? { warning } : {}),
+  };
+}
+
+function parseGitRemoveFailure(
+  result: Pick<ExecResult, 'exitCode' | 'stderr' | 'error'>,
+  options: GitWorktreeRemoveOptions
+): WorkspaceRemoveResult {
+  const detail = result.stderr.trim() || result.error || 'Could not remove Git worktree.';
+  if (result.exitCode === 3 || /is a main working tree/i.test(detail)) {
+    return {
+      ok: false,
+      code: 'root_protected',
+      error: 'The main repository checkout cannot be removed.',
+    };
+  }
+  if (result.exitCode === 2) {
+    return { ok: false, code: 'not_found', error: detail };
+  }
+  if (!options.force && /contains modified or untracked files|is dirty|use --force/i.test(detail)) {
+    return { ok: false, code: 'uncommitted_changes', error: detail };
+  }
+  if (result.exitCode === null) {
+    return {
+      ok: false,
+      code: 'unconfirmed',
+      error: detail || 'Git worktree removal was not confirmed. Check the worktree list.',
+    };
+  }
+  return { ok: false, code: 'failed', error: detail };
+}
+
+export function parseRemoveGitWorktreeResult(
+  result: Pick<ExecResult, 'ok' | 'exitCode' | 'stdout' | 'stderr' | 'error'>,
+  options: GitWorktreeRemoveOptions = {}
+): WorkspaceRemoveResult {
+  const lines = result.stdout.split('\n').map((line) => line.trim());
+  if (lines.includes(GIT_WORKTREE_REMOVED_MARKER)) {
+    return parseGitRemoveSuccess(lines, options);
+  }
+  return parseGitRemoveFailure(result, options);
+}
+
+export async function removeGitWorktree(
+  project: ProjectInput,
+  root: string,
+  targetPath: string,
+  options: GitWorktreeRemoveOptions = {}
+): Promise<WorkspaceRemoveResult> {
+  let script: string;
+  try {
+    script = buildRemoveGitWorktreeScript(root, targetPath, options);
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'invalid_request',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const result = await execRemote(project, script, 120000);
+  return parseRemoveGitWorktreeResult(result, options);
 }

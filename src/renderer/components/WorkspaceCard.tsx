@@ -24,6 +24,7 @@ import {
   Monitor,
   Send,
   Terminal as TerminalIcon,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -63,6 +64,7 @@ interface Props {
   onRunSkill?: () => void;
   onCreateAgent?: () => void;
   onCreateTerminal?: () => void;
+  onRemoveWorkspace?: () => void;
   skillPending?: boolean;
   prStatus?: PullRequestStatus | null;
 }
@@ -333,6 +335,7 @@ export function WorkspaceCard({
   onRunSkill,
   onCreateAgent,
   onCreateTerminal,
+  onRemoveWorkspace,
   skillPending,
   prStatus,
 }: Props) {
@@ -750,21 +753,39 @@ export function WorkspaceCard({
           </div>
         </div>
 
-        {linkedContainers.length > 0 && (
-          <button
-            type="button"
-            className={`workspace-health ${containersBadgeClass}`}
-            onClick={() => setContainersExpanded((prev) => !prev)}
-            aria-expanded={containersExpanded}
-            title={`${healthyContainerCount} of ${linkedContainers.length} containers healthy or running`}
-          >
-            <Box size={14} />
-            <span className="mono">
-              {healthyContainerCount}/{linkedContainers.length}
-            </span>
-            {linkedContainers.length === 1 ? 'container' : 'containers'}
-            <ChevronDown size={13} />
-          </button>
+        {(linkedContainers.length > 0 || onRemoveWorkspace) && (
+          <div className="workspace-header-actions">
+            {linkedContainers.length > 0 && (
+              <button
+                type="button"
+                className={`workspace-health ${containersBadgeClass}`}
+                onClick={() => setContainersExpanded((prev) => !prev)}
+                aria-expanded={containersExpanded}
+                title={`${healthyContainerCount} of ${linkedContainers.length} containers healthy or running`}
+              >
+                <Box size={14} />
+                <span className="mono">
+                  {healthyContainerCount}/{linkedContainers.length}
+                </span>
+                {linkedContainers.length === 1 ? 'container' : 'containers'}
+                <ChevronDown size={13} />
+              </button>
+            )}
+            {onRemoveWorkspace && (
+              <button
+                type="button"
+                className={`workspace-remove-btn${isStaleStack ? ' stale' : ''}`}
+                onClick={onRemoveWorkspace}
+                aria-label={`Remove workspace ${workspace.name}`}
+                title={
+                  isStaleStack ? 'Remove stale workspace and run archive hooks' : 'Remove workspace'
+                }
+              >
+                <Trash2 size={13} />
+                {isStaleStack && <span>Remove</span>}
+              </button>
+            )}
+          </div>
         )}
       </div>
 

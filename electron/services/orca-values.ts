@@ -56,15 +56,21 @@ export function parseOrcaEnvelope(
   ok: boolean;
   result: unknown;
   error: string | null;
+  errorCode: string | null;
 } {
   const trimmed = raw.trim();
-  if (!trimmed) return { ok: false, result: null, error: null };
+  if (!trimmed) return { ok: false, result: null, error: null, errorCode: null };
 
   // Find first JSON object or array in case warnings were printed before JSON
   const jsonStart = trimmed.search(/[[{]/);
 
   if (jsonStart === -1) {
-    return { ok: false, result: null, error: requireReceipt ? null : trimmed.slice(0, 300) };
+    return {
+      ok: false,
+      result: null,
+      error: requireReceipt ? null : trimmed.slice(0, 300),
+      errorCode: null,
+    };
   }
 
   try {
@@ -73,18 +79,24 @@ export function parseOrcaEnvelope(
     if (rec && typeof rec.ok === 'boolean') {
       if (!rec.ok) {
         const errObj = asRecord(rec.error);
+        const errorCode = asString(errObj?.code);
         const msg =
           asString(errObj?.message) ??
           asString(rec.error) ??
-          asString(errObj?.code) ??
+          errorCode ??
           'Orca CLI returned ok=false';
-        return { ok: false, result: rec.result ?? null, error: msg };
+        return { ok: false, result: rec.result ?? null, error: msg, errorCode };
       }
-      return { ok: true, result: rec.result ?? rec, error: null };
+      return { ok: true, result: rec.result ?? rec, error: null, errorCode: null };
     }
-    return { ok: !requireReceipt, result: parsed, error: null };
+    return { ok: !requireReceipt, result: parsed, error: null, errorCode: null };
   } catch {
-    return { ok: false, result: null, error: requireReceipt ? null : trimmed.slice(0, 300) };
+    return {
+      ok: false,
+      result: null,
+      error: requireReceipt ? null : trimmed.slice(0, 300),
+      errorCode: null,
+    };
   }
 }
 

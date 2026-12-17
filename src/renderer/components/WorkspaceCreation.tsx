@@ -2,6 +2,7 @@ import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { useEffect } from 'react';
 import type { SkillSelection } from '../../shared/types';
 import type { Creation, WorkspaceCreation } from './use-workspace-creation';
+import type { WorkspaceRemovalNotice } from './use-workspace-removal';
 
 type RetrySkill = (taskId: string, workspaceId: string, skill: SkillSelection) => void;
 
@@ -9,7 +10,13 @@ export function WorkspaceNotices({
   requests,
   dismiss,
   onRetry,
-}: WorkspaceCreation & { onRetry: RetrySkill }) {
+  removalNotices = [],
+  onDismissRemoval,
+}: WorkspaceCreation & {
+  onRetry: RetrySkill;
+  removalNotices?: WorkspaceRemovalNotice[];
+  onDismissRemoval?: (id: string) => void;
+}) {
   return (
     <div className="workspace-notices">
       {requests.map((request) => (
@@ -20,6 +27,44 @@ export function WorkspaceNotices({
           onRetry={onRetry}
         />
       ))}
+      {removalNotices.map((notice) => (
+        <RemovalNotice key={notice.id} notice={notice} onDismiss={onDismissRemoval} />
+      ))}
+    </div>
+  );
+}
+
+function RemovalNotice({
+  notice,
+  onDismiss,
+}: {
+  notice: WorkspaceRemovalNotice;
+  onDismiss?: (id: string) => void;
+}) {
+  useEffect(() => {
+    if (notice.warning || !onDismiss) return;
+    const timer = setTimeout(() => onDismiss(notice.id), 4500);
+    return () => clearTimeout(timer);
+  }, [notice.id, notice.warning, onDismiss]);
+
+  return (
+    <div className="workspace-notice" role={notice.warning ? 'alert' : 'status'}>
+      {notice.warning ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+      <div>
+        <strong>
+          {notice.label} · {notice.title}
+        </strong>
+        {notice.warning && <div>{notice.warning}</div>}
+      </div>
+      {onDismiss && (
+        <button
+          type="button"
+          aria-label={`Dismiss ${notice.label} notification`}
+          onClick={() => onDismiss(notice.id)}
+        >
+          <X size={14} />
+        </button>
+      )}
     </div>
   );
 }

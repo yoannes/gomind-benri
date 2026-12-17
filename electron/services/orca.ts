@@ -177,7 +177,7 @@ if [ -z "$ORCA_BIN" ]; then echo "Orca CLI not found on remote host" >&2; exit 1
 }
 
 // Keep the preflight and the write on the same explicitly selected Orca host.
-async function runOrcaCommand(
+export async function runOrcaCommand(
   project: ProjectConfig,
   command: 'worktree' | 'agent' | 'terminal',
   args: string[],
@@ -203,7 +203,9 @@ if [ -z "$ORCA_BIN" ]; then echo "Orca CLI not found on remote host" >&2; exit 1
 export function orcaWorktreeSelector(
   workspace: Pick<OrcaWorkspaceInfo, 'id' | 'kind' | 'path'>
 ): string {
-  if (workspace.kind === 'folder') return `folder:${workspace.id}`;
+  if (workspace.kind === 'folder') {
+    return workspace.id.includes('::') ? `id:${workspace.id}` : `folder:${workspace.id}`;
+  }
   if (workspace.kind === 'worktree' && workspace.id.includes('::')) return `id:${workspace.id}`;
   return `path:${workspace.path}`;
 }

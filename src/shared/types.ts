@@ -310,6 +310,41 @@ export type TaskWorkspaceResult =
   | { ok: true; warning?: string; workspaceId?: string; skill?: SkillRunResult }
   | { ok: false; error: string };
 
+export interface WorkspaceRemoveRequest {
+  projectId: string;
+  workspaceId: string;
+  force?: boolean;
+  deleteBranch?: boolean;
+  runHooks?: boolean;
+  allowFailedArchiveHook?: boolean;
+}
+
+export type WorkspaceRemoveErrorCode =
+  | 'invalid_request'
+  | 'not_found'
+  | 'root_protected'
+  | 'archive_hook_failed'
+  | 'uncommitted_changes'
+  | 'busy'
+  | 'settings_changed'
+  | 'provider_unavailable'
+  | 'unconfirmed'
+  | 'failed';
+
+export type WorkspaceRemoveResult =
+  | {
+      ok: true;
+      branchDeleted?: boolean;
+      branchDeleteOutcome?: string | null;
+      archiveHookOverride?: boolean;
+      warning?: string;
+    }
+  | {
+      ok: false;
+      code: WorkspaceRemoveErrorCode;
+      error: string;
+    };
+
 export interface TaskCommentAddRequest {
   projectId: string;
   taskId: string;
@@ -831,6 +866,7 @@ export interface BenriApi {
   getProjectTasks: (projectId: string) => Promise<ProjectTasksSnapshot>;
   syncProjectTasks: (projectId: string) => Promise<ProjectTasksSnapshot>;
   createTaskWorkspace: (request: TaskWorkspaceRequest) => Promise<TaskWorkspaceResult>;
+  removeWorkspace: (request: WorkspaceRemoveRequest) => Promise<WorkspaceRemoveResult>;
   getTaskComments: (
     projectId: string,
     taskId: string

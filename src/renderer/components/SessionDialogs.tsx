@@ -1,5 +1,6 @@
 import type { Dashboard } from '../use-dashboard';
 import { ConfirmCloseTerminalModal } from './ConfirmCloseTerminalModal';
+import { ConfirmRemoveWorkspaceModal } from './ConfirmRemoveWorkspaceModal';
 import { InspectorDrawer } from './InspectorDrawer';
 import { SessionHistory } from './SessionHistory';
 import { SkillRun } from './SkillRun';
@@ -15,6 +16,9 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
     pendingCloseTerminal,
     setPendingCloseTerminal,
     handleConfirmCloseTerminal,
+    pendingRemoveWorkspace,
+    setPendingRemoveWorkspace,
+    handleConfirmRemoveWorkspace,
     launchTarget,
     direct,
     setLaunchTarget,
@@ -61,6 +65,14 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           workspaceName={pendingCloseTerminal.workspaceName}
           onCancel={() => setPendingCloseTerminal(null)}
           onConfirm={handleConfirmCloseTerminal}
+        />
+      )}
+      {pendingRemoveWorkspace && selectedProject?.id === pendingRemoveWorkspace.projectId && (
+        <ConfirmRemoveWorkspaceModal
+          key={`${pendingRemoveWorkspace.projectId}:${pendingRemoveWorkspace.workspace.id}`}
+          target={pendingRemoveWorkspace}
+          onCancel={() => setPendingRemoveWorkspace(null)}
+          onConfirm={handleConfirmRemoveWorkspace}
         />
       )}
       {launchTarget && selectedProject && (

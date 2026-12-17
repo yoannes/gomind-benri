@@ -27,6 +27,7 @@ const api: BenriApi = {
   listOrcaEnvironments: () => ipcRenderer.invoke('orca:environments'),
   listOrcaRepos: (input: ProjectInput) => ipcRenderer.invoke('orca:repos', input),
   createTaskWorkspace: (request) => ipcRenderer.invoke('workspaces:create-for-task', request),
+  removeWorkspace: (request) => ipcRenderer.invoke('workspaces:remove', request),
   getProjectUsage: (projectId: string, includeUnselected: boolean) =>
     ipcRenderer.invoke('relay:project-usage', projectId, includeUnselected),
   getAllSnapshots: () => ipcRenderer.invoke('monitor:get-snapshots'),

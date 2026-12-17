@@ -20,6 +20,7 @@ import type {
   TerminalInputRequest,
   WorkspaceAgentCreateRequest,
   WorkspaceAgentCreateResult,
+  WorkspaceRemoveRequest,
   WorkspaceSkillRequest,
   WorkspaceTerminalCreateRequest,
 } from '../src/shared/types';
@@ -47,6 +48,7 @@ import { listTailscalePeers } from './services/tailscale';
 import { TaskWorkspaceService } from './services/task-workspace';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
 import { readRepoWorkflow } from './services/workflow-file';
+import { WorkspaceRemoveService } from './services/workspace-remove';
 
 let mainWindow: BrowserWindow | null = null;
 let store: ProjectStore;
@@ -288,6 +290,14 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('workspaces:create-for-task', (_event, request: TaskWorkspaceRequest) =>
     taskWorkspaces.create(request)
+  );
+  const workspaceRemovals = new WorkspaceRemoveService(
+    (id) => store.get(id),
+    monitor,
+    relayManager
+  );
+  ipcMain.handle('workspaces:remove', (_event, request: WorkspaceRemoveRequest) =>
+    workspaceRemovals.remove(request)
   );
 
   ipcMain.handle('monitor:get-snapshots', () => monitor.getAllSnapshots());

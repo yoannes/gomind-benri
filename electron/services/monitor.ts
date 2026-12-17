@@ -487,6 +487,20 @@ export class FactoryMonitor {
     this.onUpdate(next);
   }
 
+  removeWorkspace(project: ProjectConfig, workspaceId: string): void {
+    this.workspaceActivity.delete(`${project.id}:${workspaceId}`);
+    this.skillSessions.get(project.id)?.cli.delete(workspaceId);
+    this.relayHostCache.delete(project.id);
+    const current = this.snapshots.get(project.id);
+    if (!current || !workspaceId) return;
+    const workspaces = current.workspaces.filter((ws) => ws.id !== workspaceId);
+    if (workspaces.length === current.workspaces.length) return;
+    const projectContainerIds = resolveProjectContainerIds(project, workspaces, current.containers);
+    const next = { ...current, workspaces, projectContainerIds };
+    this.snapshots.set(project.id, next);
+    this.onUpdate(next);
+  }
+
   private stampWorkspaceActivity(
     projectId: string,
     workspaces: ProjectSnapshot['workspaces']

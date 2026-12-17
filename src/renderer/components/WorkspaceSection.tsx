@@ -374,6 +374,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     tasksSnap,
     setInspector,
     setPendingCloseTerminal,
+    setPendingRemoveWorkspace,
     setSkillRun,
     snapshot,
     direct,
@@ -383,8 +384,17 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
   } = dashboard;
   const runtimeReady =
     snapshot?.relay?.state === 'connected' || (!direct && snapshot?.orcaRuntime.running);
-  function renderWorkspace({ workspace: ws, task, attention, isMine }: EnrichedWorkspace) {
+  function renderWorkspace({ workspace: ws, task, attention, isMine, isRoot }: EnrichedWorkspace) {
     const canLaunch = runtimeReady && ws.path;
+    const canRemove =
+      !isRoot &&
+      Boolean(ws.path) &&
+      (ws.kind === 'git-worktree'
+        ? Boolean(snapshot?.connected)
+        : Boolean(snapshot?.orcaRuntime.running));
+    const linkedContainers = ws.linkedContainerIds
+      .map((id) => containersById.get(id))
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
     return (
       <WorkspaceCard
         key={ws.id}
@@ -431,6 +441,20 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
         }
         onCreateTerminal={
           canLaunch ? () => setLaunchTarget({ kind: 'terminal', workspace: ws, task }) : undefined
+        }
+        onRemoveWorkspace={
+          canRemove
+            ? () =>
+                setPendingRemoveWorkspace({
+                  projectId: selectedProject.id,
+                  workspace: ws,
+                  task,
+                  linkedContainers,
+                  supportsArchiveHooks:
+                    ws.kind !== 'git-worktree' || Boolean(snapshot?.gitWorktrees?.hasOrcaConfig),
+                  isStaleStack: attention.kind === 'stale_stack',
+                })
+            : undefined
         }
         skillPending={workspaceCreation.requests.some(
           (item) => !item.result && item.taskId === task?.id
