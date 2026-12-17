@@ -12,6 +12,10 @@ import type {
 import { parseAgentTranscriptJson, parseTerminalScreenJson } from './orca';
 
 type Message = Record<string, unknown>;
+export function isRelayMessageId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+}
+
 function stringField(value: unknown) {
   return typeof value === 'string' ? value : null;
 }
@@ -161,6 +165,7 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     .map((item) => ({
       kind: typeof item.kind === 'string' ? item.kind : 'message',
+      queueId: isRelayMessageId(item.queueId) ? item.queueId : undefined,
       role: stringField(item.role),
       text: stringField(item.text),
       name: stringField(item.name),
@@ -172,6 +177,7 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
     reset: true,
     entries,
     agentState: normalizeBenriAgentState(msg.state),
+    turnId: isRelayMessageId(msg.turnId) ? msg.turnId : undefined,
     providerSessionId: stringField(msg.providerSessionId),
     readOnly: Boolean(msg.readOnly),
     limited: Boolean(msg.limited),

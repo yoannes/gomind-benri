@@ -2,7 +2,7 @@
 
 Planned TS-to-Rust wire contract cases run serially against the real compiled native `benri-relay` binary (`target: relay`). Catalog rows describe planned coverage, not run results.
 
-| # | Command / boundary | Happy | Sad |
+| # | Command / boundary | Happy | Sad and edge cases |
 | --- | --- | --- | --- |
 | RELAY-001 | `hello` handshake | Startup emits `{ type: "hello", runtime: "rust", version, arch, hostname, os }` with `version` matching `relay/Cargo.toml`. | — |
 | RELAY-002 | `ping` | `ping` returns `{ type: "pong", ts }` with a numeric timestamp. | — |
@@ -12,3 +12,5 @@ Planned TS-to-Rust wire contract cases run serially against the real compiled na
 | RELAY-006 | `benri_sessions_list` / kill / delete | Created terminal appears in `benri_sessions_list`; `benri_terminal_kill` + `benri_session_delete` removes it cleanly. | Deleting a nonexistent or invalid session ID fails without affecting other sessions. |
 | RELAY-007 | Cross-owner isolation | Owner A lists/deletes only Owner A's private sessions and accounts. | Owner B cannot read, archive, or delete Owner A's private session or account (and traversal IDs are rejected). |
 | RELAY-008 | `shutdown` | `shutdown` cancels active subscriptions and exits cleanly with code `0`. | Closing stdin triggers clean shutdown without leaving orphan worker processes. |
+| RELAY-009 | `benri_agent_steer` | Interrupt the active turn of a private session, resume with the selected message and consume the remaining messages in order. | Reject the wrong owner, malformed or unknown IDs, stale turns and already consumed messages without interrupting the new turn. |
+| RELAY-010 | Queue identity | Match accepted messages to the transcript by queue ID, including two identical prompts. | A repeated tool ID after an interruption belongs to the new turn. Verify each prompt reaches the CLI exactly once per submission. |

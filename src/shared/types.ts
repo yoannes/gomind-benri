@@ -715,6 +715,8 @@ export interface TerminalScreenResult {
 
 export interface AgentTranscriptEntry {
   kind: 'message' | 'tool' | string;
+  /** Benri echoes the queue ID when a follow-up becomes the next prompt. */
+  queueId?: string;
   role?: string | null;
   text?: string | null;
   name?: string | null;
@@ -740,7 +742,18 @@ export interface AgentMessageRequest {
   now: boolean;
 }
 
-export type AgentMessageResult = { ok: true; queued: boolean } | { ok: false; error: string };
+export type AgentMessageResult =
+  | { ok: true; queued: boolean; queueId?: string }
+  | { ok: false; error: string };
+
+export interface AgentSteerRequest {
+  projectId: string;
+  sessionId: string;
+  turnId: string;
+  queueId: string;
+}
+
+export type AgentSteerResult = { ok: true } | { ok: false; error: string };
 
 export type InspectorSubscribeRequest =
   | {
@@ -775,6 +788,8 @@ export interface InspectorStreamEvent {
   entries?: AgentTranscriptEntry[];
   terminalStatus?: TerminalStatus;
   agentState?: AgentState;
+  /** Present only for a running, writable Benri turn that can be resumed. */
+  turnId?: string;
   providerSessionId?: string | null;
   readOnly?: boolean;
   limited?: boolean;
@@ -813,6 +828,7 @@ export interface BenriApi {
   subscribeInspector: (req: InspectorSubscribeRequest) => Promise<{ subId: string }>;
   unsubscribeInspector: (subId: string) => Promise<{ ok: boolean }>;
   sendAgentMessage: (request: AgentMessageRequest) => Promise<AgentMessageResult>;
+  steerBenriAgent: (request: AgentSteerRequest) => Promise<AgentSteerResult>;
   stopBenriAgent: (
     projectId: string,
     sessionId: string

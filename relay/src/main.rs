@@ -14,10 +14,10 @@ use crate::protocol::{
     detect_orca_binary, get_hostname, os_name, send, unix_ts_secs, RELAY_VERSION, SHUTDOWN,
 };
 use crate::sessions::{
-    handle_agent_send, handle_agent_start, handle_agent_stop, handle_list_sessions,
-    handle_session_archive, handle_session_delete, handle_terminal_create, handle_terminal_kill,
-    is_benri_agent_id, is_benri_terminal_handle, run_worker, start_benri_agent_sub,
-    start_benri_terminal_sub,
+    handle_agent_send, handle_agent_start, handle_agent_steer, handle_agent_stop,
+    handle_list_sessions, handle_session_archive, handle_session_delete, handle_terminal_create,
+    handle_terminal_kill, is_benri_agent_id, is_benri_terminal_handle, run_worker,
+    start_benri_agent_sub, start_benri_terminal_sub,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -463,6 +463,21 @@ fn main() {
                     owner_user_id,
                     session_id,
                     text,
+                );
+            }
+            "benri_agent_steer" => {
+                let field = |key: &str| {
+                    msg.get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                handle_agent_steer(
+                    field("reqId"),
+                    field("ownerUserId"),
+                    field("sessionId"),
+                    field("turnId"),
+                    field("queueId"),
                 );
             }
             "benri_agent_stop" => {

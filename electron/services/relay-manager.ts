@@ -6,6 +6,8 @@ import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
   AgentMessageResult,
+  AgentSteerRequest,
+  AgentSteerResult,
   ContainerInfo,
   ContainerRuntimeStatus,
   HostMetrics,
@@ -32,7 +34,13 @@ import {
   parseTerminalReceipt,
   parseTerminalScreenJson,
 } from './orca';
-import { relayAgent, relayLoginEvent, relayStreamEvent, relayTerminal } from './relay-events';
+import {
+  isRelayMessageId,
+  relayAgent,
+  relayLoginEvent,
+  relayStreamEvent,
+  relayTerminal,
+} from './relay-events';
 import {
   buildPersistentSshInvocation,
   execLocal,
@@ -1178,7 +1186,7 @@ export class RelayManager {
     }
     const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? '';
     try {
-      const res = await relay.callRpc<{ ok?: boolean; queued?: boolean }>(
+      const res = await relay.callRpc<{ ok?: boolean; queued?: boolean; queueId?: unknown }>(
         {
           type: 'benri_agent_send',
           ownerUserId,
@@ -1187,10 +1195,41 @@ export class RelayManager {
         },
         20000
       );
+      if (res?.queued === true && isRelayMessageId(res.queueId)) {
+        return { ok: true, queued: true, queueId: res.queueId };
+      }
       return { ok: true, queued: Boolean(res?.queued) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  async steerBenriAgent({
+    projectId,
+    sessionId,
+    turnId,
+    queueId,
+  }: AgentSteerRequest): Promise<AgentSteerResult> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId = this.callbacks.getOwnerUserIdSync?.(projectId) ?? '';
+    try {
+      const result = await relay.callRpc<Record<string, unknown>>(
+        { type: 'benri_agent_steer', ownerUserId, sessionId, turnId, queueId },
+        10000
+      );
+      if (result?.accepted === true && result.turnId === turnId && result.queueId === queueId) {
+        return { ok: true };
+      }
+    } catch {
+      // A lost acknowledgement may mean the worker already took the request.
+    }
+    return {
+      ok: false,
+      error: 'Could not confirm the interruption. Check the conversation and queue.',
+    };
   }
 
   async stopBenriAgent(

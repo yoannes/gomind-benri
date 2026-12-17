@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron';
 import { isSkillName } from '../src/shared/skills';
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
   AgentMessageRequest,
+  AgentSteerRequest,
   BenriTerminalCreateRequest,
   GomindAuthStatus,
   InspectorStreamEvent,
@@ -42,6 +44,7 @@ import {
   sendAgentMessage,
 } from './services/orca';
 import { PullRequestCache } from './services/pull-requests';
+import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
 import { ProjectFileError, ProjectStore } from './services/store';
@@ -97,6 +100,13 @@ function broadcastAccountLoginEvent(event: AccountLoginEvent): void {
   }
 }
 
+function rendererUrl() {
+  if (!app.isPackaged && process.env.BENRI_DEV === '1') {
+    return new URL(process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173').href;
+  }
+  return pathToFileURL(path.join(__dirname, '..', '..', 'dist', 'index.html')).href;
+}
+
 function openMainWindow(): void {
   const iconPath = appIconPath(app.getAppPath(), app.isPackaged);
   const icon = iconPath ? nativeImage.createFromPath(iconPath) : undefined;
@@ -118,14 +128,7 @@ function openMainWindow(): void {
     },
   });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
-  const isDev = !app.isPackaged && process.env.BENRI_DEV === '1';
-
-  if (isDev) {
-    void mainWindow.loadURL(devUrl);
-  } else {
-    void mainWindow.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
-  }
+  void mainWindow.loadURL(rendererUrl());
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -241,6 +244,17 @@ async function startBenriWorkspaceAgent(
   };
 }
 
+function projectChat(projectId: string, sessionId: string) {
+  const snapshot = monitor.getAllSnapshots()[projectId];
+  if (!snapshot?.connected) return;
+  for (const workspace of snapshot.workspaces) {
+    const chat = workspace.agents.find(
+      (agent) => agent.kind === 'chat' && agent.sessionId === sessionId
+    );
+    if (chat && !chat.readOnly && !chat.archived) return chat;
+  }
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('projects:list', () => store.list());
 
@@ -338,13 +352,7 @@ function registerIpcHandlers(): void {
       if (result.ok) void monitor.pollProject(project, true).catch(() => {});
       return result;
     }
-    const snapshot = monitor.getAllSnapshots()[project.id];
-    const chat = snapshot?.workspaces.some((workspace) =>
-      workspace.agents.some(
-        (agent) => agent.kind === 'chat' && agent.sessionId === request.sessionId
-      )
-    );
-    if (!chat) {
+    if (!projectChat(project.id, request.sessionId)) {
       return { ok: false, error: 'This chat is no longer available in the selected project.' };
     }
     return sendAgentMessage(project, request);
@@ -354,6 +362,28 @@ function registerIpcHandlers(): void {
     const project = store.get(projectId);
     if (!project) return { ok: false, agents: [], terminals: [], error: 'Project not found.' };
     return relayManager.listBenriSessions(project.id);
+  });
+
+  ipcMain.handle('benri:agent-steer', (event, request: AgentSteerRequest) => {
+    const frame = event.senderFrame;
+    if (
+      !frame ||
+      frame !== mainWindow?.webContents.mainFrame ||
+      frame.url !== rendererUrl() ||
+      typeof request?.projectId !== 'string' ||
+      request.projectId.length > 256 ||
+      typeof request.sessionId !== 'string' ||
+      !/^benri-agent-[a-zA-Z0-9_-]{1,64}$/.test(request.sessionId) ||
+      !isRelayMessageId(request.turnId) ||
+      !isRelayMessageId(request.queueId)
+    ) {
+      return { ok: false, error: 'Invalid steering request.' };
+    }
+    const { projectId, sessionId } = request;
+    if (!store.get(projectId) || projectChat(projectId, sessionId)?.source !== 'benri') {
+      return { ok: false, error: 'This chat is no longer writable in the selected project.' };
+    }
+    return relayManager.steerBenriAgent(request);
   });
 
   ipcMain.handle('benri:agent-stop', async (_event, projectId: string, sessionId: string) => {

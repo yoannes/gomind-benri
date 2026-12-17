@@ -1,9 +1,11 @@
+mod queue;
 mod transcript;
 use crate::accounts::AccountManager;
 use crate::protocol::{
     augmented_path, home_dir, random_hex, send, sha256_hex, strip_ansi, unix_ts_secs, which,
     SHUTDOWN,
 };
+use queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -87,6 +89,9 @@ pub struct SessionMeta {
     pub worktree_path: String,
     pub command: Option<String>,
     pub provider_session_id: Option<String>,
+    /// Set only by a worker that can interrupt its current turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub state: String, // agent: "working"|"done"|"exited"; terminal: "running"|"exited"
     pub pid: Option<i32>,
     pub exit_code: Option<i32>,
@@ -134,13 +139,6 @@ pub struct TranscriptLogEvent {
     pub state: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueuedPrompt {
-    text: String,
-    ts: f64,
-}
-
 fn meta_path(dir: &Path) -> PathBuf {
     dir.join("meta.json")
 }
@@ -151,10 +149,6 @@ fn events_path(dir: &Path) -> PathBuf {
 
 fn raw_log_path(dir: &Path) -> PathBuf {
     dir.join("raw.jsonl")
-}
-
-fn queue_path(dir: &Path) -> PathBuf {
-    dir.join("queue.jsonl")
 }
 
 fn turn_spec_path(dir: &Path) -> PathBuf {
@@ -200,12 +194,23 @@ fn ensure_socket_dir() -> Result<(), String> {
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), random_hex(4)));
     let data = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    Ok(())
+    write_atomic(path, data.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), random_hex(4)));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = file.write_all(data).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 fn read_meta(dir: &Path) -> Option<SessionMeta> {
@@ -284,29 +289,6 @@ fn append_raw_line(dir: &Path, stream: &str, line: &str) {
             "line": line,
         }),
     );
-}
-
-fn pop_queued_prompt(dir: &Path) -> Option<String> {
-    let path = queue_path(dir);
-    let raw = fs::read_to_string(&path).ok()?;
-    let mut lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.is_empty() {
-        return None;
-    }
-    let first = lines.remove(0);
-    let remaining = if lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", lines.join("\n"))
-    };
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if fs::write(&tmp, remaining).is_ok() {
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        let _ = fs::rename(&tmp, &path);
-    }
-    serde_json::from_str::<QueuedPrompt>(first)
-        .ok()
-        .map(|q| q.text)
 }
 
 fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Result<i32, String> {
@@ -393,11 +375,24 @@ fn apply_message_event(
         }
         msg_index_by_id.insert(mid.clone(), entries.len());
     }
-    entries.push(json!({
+    let mut message = json!({
         "kind": "message",
         "role": ev.role.unwrap_or_else(|| "assistant".to_string()),
         "text": text,
-    }));
+    });
+    if message["role"] == "user" {
+        if let Some(id) = ev.id.as_deref().and_then(|id| id.strip_prefix("queued-")) {
+            message["queueId"] = json!(id);
+        }
+        if ev.state.as_deref() == Some("steered") {
+            for entry in entries.iter_mut().rev().take_while(|e| e["role"] != "user") {
+                if entry["kind"] == "tool" && entry["state"] == "running" {
+                    entry["state"] = json!("interrupted");
+                }
+            }
+        }
+    }
+    entries.push(message);
 }
 
 /// Read normalized transcript entries from `events.jsonl`, coalescing tool and streaming message updates by `id`.
@@ -421,6 +416,10 @@ pub fn read_agent_entries(dir: &Path) -> Vec<Value> {
         if ev.kind == "tool" {
             apply_tool_event(&mut entries, &mut tool_index_by_id, ev);
         } else {
+            if ev.role.as_deref() == Some("user") {
+                // The next provider process can reuse the same tool IDs.
+                tool_index_by_id.clear();
+            }
             apply_message_event(&mut entries, &mut msg_index_by_id, ev);
         }
     }
@@ -630,37 +629,77 @@ fn maybe_record_turn_error(
     }
 }
 
-fn try_dequeue_next_turn(dir: &Path, meta: &mut SessionMeta, spec: &mut AgentTurnSpec) -> bool {
-    let Some(sid) = meta.provider_session_id.clone() else {
-        return false;
+fn finish_turn(
+    dir: &Path,
+    meta: &mut SessionMeta,
+    spec: &mut AgentTurnSpec,
+    exit_code: i32,
+    stderr: &str,
+    stream: &mut StreamParserState,
+) -> Result<bool, String> {
+    let queue = Queue::lock(dir)?;
+    let Some(turn) = meta.turn_id.take() else {
+        return Ok(false);
     };
-    let Some(next_prompt) = pop_queued_prompt(dir) else {
-        return false;
-    };
-    let _ = append_jsonl(
-        &events_path(dir),
-        &TranscriptLogEvent {
-            ts: unix_ts_secs(),
-            kind: "message".to_string(),
-            id: None,
-            role: Some("user".to_string()),
-            text: Some(next_prompt.clone()),
-            name: None,
-            state: None,
-        },
-    );
-    meta.last_prompt = Some(next_prompt.clone());
+    // A stop, archive or replacement must win over a late worker completion.
+    if !read_meta(dir).is_some_and(|current| {
+        current.turn_id.as_deref() == Some(&turn) && current.state == "working" && !current.archived
+    }) {
+        return Ok(false);
+    }
+    let selected = queue::selected(dir, &turn)?;
+    let turn_ok = exit_code == 0 && !stream.had_denial_or_error;
+    if selected.is_none() {
+        maybe_record_turn_error(dir, meta, &spec.provider, exit_code, stderr, stream);
+    } else {
+        let _ = fs::remove_file(dir.join("steer.json"));
+    }
+
+    // An explicit steer consumes exactly that prompt even if SIGINT caused
+    // a nonzero exit. Ordinary failures still leave the entire queue alone.
+    if (turn_ok || selected.is_some()) && meta.provider_session_id.is_some() {
+        if let Some(next) = queue.pop(selected.as_deref())? {
+            append_jsonl(
+                &events_path(dir),
+                &TranscriptLogEvent {
+                    ts: unix_ts_secs(),
+                    kind: "message".to_string(),
+                    id: next.id.map(|id| format!("queued-{id}")),
+                    role: Some("user".to_string()),
+                    text: Some(next.text.clone()),
+                    name: None,
+                    state: selected.is_some().then(|| "steered".to_string()),
+                },
+            )?;
+            meta.last_prompt = Some(next.text.clone());
+            spec.prompt = next.text;
+            spec.resume_session_id.clone_from(&meta.provider_session_id);
+            meta.turn_id = Some(random_hex(16));
+            meta.updated_at = unix_ts_secs();
+            write_json_atomic(&meta_path(dir), meta)?;
+            return Ok(true);
+        }
+    }
+
+    meta.state = if turn_ok { "done" } else { "exited" }.to_string();
+    meta.exit_code = Some(exit_code);
+    meta.pid = None;
     meta.updated_at = unix_ts_secs();
-    write_worker_meta(dir, meta);
-    spec.prompt = next_prompt;
-    spec.resume_session_id = Some(sid);
-    true
+    write_json_atomic(&meta_path(dir), meta)?;
+    Ok(false)
 }
 
 fn run_agent_worker(dir: &Path) {
+    // Wait until the spawning relay has recorded this worker's PID.
+    let Ok(startup) = Queue::lock(dir) else {
+        return;
+    };
     let Some(mut meta) = read_meta(dir) else {
         return;
     };
+    if meta.pid != i32::try_from(std::process::id()).ok() || meta.state != "working" {
+        return;
+    }
     let spec_raw = match fs::read_to_string(turn_spec_path(dir)) {
         Ok(s) => s,
         Err(_) => return,
@@ -670,10 +709,7 @@ fn run_agent_worker(dir: &Path) {
         return;
     };
 
-    meta.pid = i32::try_from(std::process::id()).ok();
-    meta.state = "working".to_string();
-    meta.updated_at = unix_ts_secs();
-    write_worker_meta(dir, &mut meta);
+    drop(startup);
 
     let mut turn_counter: u64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -751,43 +787,38 @@ fn run_agent_worker(dir: &Path) {
             })
         });
 
-        let mut stream_state = child.stdout.take().map_or_else(
-            || StreamParserState::new(turn_counter),
-            |pipe| record_agent_output(dir, &mut meta, &spec.provider, turn_counter, pipe),
-        );
-
-        let status = child.wait();
-        let exit_code = status.ok().and_then(|s| s.code()).unwrap_or(1);
+        let stdout = child.stdout.take();
+        let turn = meta.turn_id.clone().unwrap_or_default();
+        let (mut stream_state, status) = thread::scope(|scope| {
+            let wait = scope.spawn(|| queue::wait_for_turn(dir, &turn, &mut child));
+            let stream = stdout.map_or_else(
+                || StreamParserState::new(turn_counter),
+                |pipe| record_agent_output(dir, &mut meta, &spec.provider, turn_counter, pipe),
+            );
+            (stream, wait.join().ok().and_then(Result::ok))
+        });
         let stderr_tail = stderr_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
-
-        maybe_record_turn_error(
+        let Some(status) = status else {
+            record_worker_failure(dir, &mut meta, "Could not confirm the agent stopped.", 1);
+            return;
+        };
+        match finish_turn(
             dir,
             &mut meta,
-            &spec.provider,
-            exit_code,
+            &mut spec,
+            status.code().unwrap_or(1),
             &stderr_tail,
             &mut stream_state,
-        );
-
-        let turn_ok = exit_code == 0 && !stream_state.had_denial_or_error;
-
-        // If a follow-up message was queued while working and we have a session ID to resume, run it next.
-        if turn_ok && try_dequeue_next_turn(dir, &mut meta, &mut spec) {
-            continue;
+        ) {
+            Ok(true) => continue,
+            Ok(false) => break,
+            Err(message) => {
+                record_worker_failure(dir, &mut meta, &message, 1);
+                break;
+            }
         }
-
-        meta.state = if turn_ok {
-            "done".to_string()
-        } else {
-            "exited".to_string()
-        };
-        meta.exit_code = Some(exit_code);
-        meta.pid = None;
-        meta.updated_at = unix_ts_secs();
-        write_worker_meta(dir, &mut meta);
-        break;
     }
 }
 
@@ -1413,6 +1444,7 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                 worktree_path: wt.to_string_lossy().into_owned(),
                 command: None,
                 provider_session_id: None,
+                turn_id: Some(random_hex(16)),
                 state: "working".to_string(),
                 pid: None,
                 exit_code: None,
@@ -1446,9 +1478,10 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                 },
             )?;
 
+            let _startup = Queue::lock(&dir)?;
             let pid = spawn_detached_worker("agent", &dir)?;
             meta.pid = Some(pid);
-            let _ = write_json_atomic(&meta_path(&dir), &meta);
+            write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "sessionId": session_id, "meta": meta }))
         };
 
@@ -1485,6 +1518,7 @@ pub fn handle_agent_send(
                 return Err("Enter a text message.".to_string());
             }
             let dir = session_dir_for(&session_id)?;
+            let queue = Queue::lock(&dir)?;
             let Some(mut meta) = read_reconciled_meta(&dir) else {
                 return Err("Agent session not found on server.".to_string());
             };
@@ -1499,14 +1533,12 @@ pub fn handle_agent_send(
             }
 
             if meta.state == "working" {
-                append_jsonl(
-                    &queue_path(&dir),
-                    &QueuedPrompt {
-                        text,
-                        ts: unix_ts_secs(),
-                    },
-                )?;
-                return Ok(json!({ "ok": true, "queued": true }));
+                let id = queue.push(text)?;
+                // A detached worker from before the update cannot echo IDs.
+                if meta.turn_id.is_none() {
+                    return Ok(json!({ "ok": true, "queued": true }));
+                }
+                return Ok(json!({ "ok": true, "queued": true, "queueId": id }));
             }
 
             let provider = meta
@@ -1545,13 +1577,14 @@ pub fn handle_agent_send(
             )?;
 
             meta.state = "working".to_string();
+            meta.turn_id = Some(random_hex(16));
             meta.last_prompt = Some(text);
             meta.updated_at = now;
             write_json_atomic(&meta_path(&dir), &meta)?;
 
             let pid = spawn_detached_worker("agent", &dir)?;
             meta.pid = Some(pid);
-            let _ = write_json_atomic(&meta_path(&dir), &meta);
+            write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "ok": true, "queued": false }))
         };
 
@@ -1572,10 +1605,38 @@ pub fn handle_agent_send(
     });
 }
 
+pub fn handle_agent_steer(
+    req_id: String,
+    owner_user_id: String,
+    session_id: String,
+    turn_id: String,
+    queue_id: String,
+) {
+    thread::spawn(move || {
+        let run = || -> Result<(), String> {
+            if !is_benri_agent_id(&session_id) {
+                return Err("Invalid Benri agent session ID.".into());
+            }
+            let dir = session_dir_for(&session_id)?;
+            Queue::lock(&dir)?.steer(&owner_user_id, &session_id, &turn_id, &queue_id)
+        };
+        match run() {
+            Ok(()) => send(&json!({
+                "type": "rpc_result", "reqId": req_id, "ok": true,
+                "result": { "accepted": true, "queueId": queue_id, "turnId": turn_id },
+            })),
+            Err(error) => send(&json!({
+                "type": "rpc_result", "reqId": req_id, "ok": false, "error": error,
+            })),
+        }
+    });
+}
+
 pub fn handle_agent_stop(req_id: String, owner_user_id: String, session_id: String) {
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
             let dir = session_dir_for(&session_id)?;
+            let _queue = Queue::lock(&dir)?;
             let Some(mut meta) = read_reconciled_meta(&dir) else {
                 return Err("Agent session not found.".to_string());
             };
@@ -1652,6 +1713,7 @@ pub fn handle_terminal_create(
                 worktree_path: wt.to_string_lossy().into_owned(),
                 command: (!command.trim().is_empty()).then(|| command.trim().to_string()),
                 provider_session_id: None,
+                turn_id: None,
                 state: "running".to_string(),
                 pid: None,
                 exit_code: None,
@@ -1894,7 +1956,13 @@ pub fn start_benri_agent_sub(
             };
             let entries = read_agent_entries(&dir);
             let read_only = is_session_read_only_for(&meta, &caller_owner_user_id);
+            let turn = if read_only {
+                None
+            } else {
+                queue::steerable_turn(&meta)
+            };
             let payload = json!({
+                "turnId": turn,
                 "state": meta.state,
                 "providerSessionId": meta.provider_session_id,
                 "readOnly": read_only,
@@ -1905,6 +1973,7 @@ pub fn start_benri_agent_sub(
                 last_hash = Some(digest);
                 send(&json!({
                     "type": "benri_agent_state",
+                    "turnId": turn,
                     "subId": sub_id,
                     "sessionId": session_id,
                     "providerSessionId": meta.provider_session_id,
@@ -2311,6 +2380,7 @@ mod tests {
             worktree_path: "/tmp".to_string(),
             command: None,
             provider_session_id: Some("sid-1".to_string()),
+            turn_id: None,
             state: "done".to_string(),
             pid: None,
             exit_code: Some(0),
@@ -2427,6 +2497,7 @@ mod tests {
             worktree_path: wt.to_string_lossy().into_owned(),
             command: Some("/bin/sh".to_string()),
             provider_session_id: None,
+            turn_id: None,
             state: "running".to_string(),
             pid: None,
             exit_code: None,
@@ -2506,6 +2577,7 @@ mod tests {
             worktree_path: wt.to_string_lossy().into_owned(),
             command: Some("echo BENRI_STARTUP_OK".to_string()),
             provider_session_id: None,
+            turn_id: None,
             state: "running".to_string(),
             pid: None,
             exit_code: None,
@@ -2595,6 +2667,7 @@ mod tests {
             worktree_path: "/tmp".to_string(),
             command: Some("ls".to_string()),
             provider_session_id: None,
+            turn_id: None,
             state: "exited".to_string(),
             pid: None,
             exit_code: Some(0),

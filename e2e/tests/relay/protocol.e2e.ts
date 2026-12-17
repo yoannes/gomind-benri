@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'e2e';
 import { z } from 'zod';
-import { spawnRelayClient } from '../../stack/relay-client.ts';
+import { type RelayClient, spawnRelayClient } from '../../stack/relay-client.ts';
 
 const repoRoot =
   process.env.BENRI_REPO_ROOT ??
@@ -132,5 +132,140 @@ test('relay binary handshake, ping, malformed command handling, PTY lifecycle, a
     expect(exitCode).toBe(0);
   } finally {
     await relay.close();
+  }
+});
+
+const ownerUserId = 'owner-a';
+const messageId = z.string().regex(/^[a-f0-9]{32}$/);
+
+async function startPrivateAgent(relay: RelayClient) {
+  const bin = path.join(relay.homeDir, '.local', 'bin');
+  mkdirSync(bin, { recursive: true });
+  // Only the first turn waits for interruption. Hold the next turn open so a
+  // replay targeting the old turn can be tested against a still queued prompt.
+  writeFileSync(
+    path.join(bin, 'claude'),
+    `#!/bin/sh
+set -eu
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+[ "$1" = --print ] || exit 1
+prompt=$(cat)
+printf '%s\\n' "$prompt" >> prompts
+if [ "$prompt" = initial ]; then
+  echo '{"type":"tool_use","id":"same","name":"Inspect","session_id":"resume-demo"}'
+  exec sleep 30
+fi
+case "$*" in *"--resume resume-demo") ;; *) exit 2 ;; esac
+echo '{"type":"tool_result","tool_use_id":"same","name":"Inspect"}'
+for i in $(seq 1 150); do
+  if [ -f continue ]; then echo '{"type":"result","result":"Finished"}'; exit 0; fi
+  sleep 0.1
+done
+exit 3
+`,
+    { mode: 0o700 }
+  );
+  const loginId = 'demo-login';
+  const provider = 'claude';
+  relay.send({ type: 'account_login_start', loginId, ownerUserId, provider });
+  const login = await relay.waitFor(
+    (ev) => ev.loginId === loginId && (ev.event === 'completed' || ev.event === 'error')
+  );
+  expect(login.event).toBe('completed');
+  const started = await relay.rpc({
+    type: 'benri_agent_start',
+    ownerUserId,
+    accountId: z.string().min(1).parse(login.accountId),
+    provider,
+    worktreePath: relay.workDir,
+    prompt: 'initial',
+  });
+  expect(started.ok).toBe(true);
+  return z.object({ sessionId: z.string().startsWith('benri-agent-') }).parse(started.result)
+    .sessionId;
+}
+
+async function queuePrompt(relay: RelayClient, sessionId: string, text: string) {
+  const reply = await relay.rpc({ type: 'benri_agent_send', sessionId, ownerUserId, text });
+  expect(reply.ok).toBe(true);
+  return z.object({ queued: z.literal(true), queueId: messageId }).parse(reply.result).queueId;
+}
+
+test('steers only the selected private turn and consumes each queued prompt once', {
+  tags: ['relay'],
+  platforms: ['api'],
+}, async () => {
+  const relay = spawnRelayClient(repoRoot);
+  let sessionId: string | undefined;
+  try {
+    sessionId = await startPrivateAgent(relay);
+    const subscribe = { type: 'subscribe_agent', sessionId, ownerUserId, subId: 'writer' };
+    relay.send(subscribe);
+    const working = await relay.waitFor((ev) => ev.subId === 'writer' && !!ev.turnId);
+    expect(working.type).toBe('benri_agent_state');
+    expect(working.state).toBe('working');
+    expect(working.providerSessionId).toBe('resume-demo');
+    const turnId = messageId.parse(working.turnId);
+    const first = await queuePrompt(relay, sessionId, 'repeat');
+    const second = await queuePrompt(relay, sessionId, 'middle');
+    const queueId = await queuePrompt(relay, sessionId, 'repeat');
+    expect(new Set([first, second, queueId]).size).toBe(3);
+    const steer = { type: 'benri_agent_steer', ownerUserId, sessionId, turnId, queueId };
+
+    // RELAY-009: Read-only clients cannot interrupt even with the right IDs.
+    relay.send({ ...subscribe, ownerUserId: 'owner-b', subId: 'reader' });
+    const reader = await relay.waitFor((ev) => ev.subId === 'reader');
+    expect(reader.readOnly).toBe(true);
+    expect(reader.turnId).toBeNull();
+    for (const invalid of [
+      { ownerUserId: 'owner-b' },
+      { sessionId: '../other' },
+      { turnId: null },
+      { queueId: '0'.repeat(32) },
+    ]) {
+      expect((await relay.rpc({ ...steer, ...invalid })).ok).toBe(false);
+    }
+    expect(readFileSync(path.join(relay.workDir, 'prompts'), 'utf8')).toBe('initial\n');
+
+    // RELAY-010: Identical messages are targeted by receipt, not their text.
+    const accepted = await relay.rpc(steer);
+    expect(accepted.ok).toBe(true);
+    expect(accepted.result).toEqual({ accepted: true, turnId, queueId });
+    const resumed = await relay.waitFor(
+      (ev) => ev.subId === 'writer' && !!ev.turnId && ev.turnId !== turnId
+    );
+    expect(resumed.state).toBe('working');
+    expect(resumed.sessionId).toBe(sessionId);
+    expect((await relay.rpc({ ...steer, queueId: first })).ok).toBe(false);
+    expect((await relay.rpc({ ...steer, turnId: resumed.turnId })).ok).toBe(false);
+    writeFileSync(path.join(relay.workDir, 'continue'), '');
+    const done = await relay.waitFor((ev) => ev.subId === 'writer' && ev.state === 'done');
+    expect(done.turnId).toBeNull();
+    const entries = z
+      .array(
+        z.object({
+          queueId: messageId.optional(),
+          kind: z.string(),
+          state: z.string().optional(),
+        })
+      )
+      .parse(done.entries);
+    expect(entries.flatMap((e) => e.queueId ?? [])).toEqual([queueId, first, second]);
+    expect(entries.filter((e) => e.kind === 'tool').map((e) => e.state)).toEqual([
+      'interrupted',
+      'completed',
+      'completed',
+      'completed',
+    ]);
+    expect(readFileSync(path.join(relay.workDir, 'prompts'), 'utf8')).toBe(
+      'initial\nrepeat\nrepeat\nmiddle\n'
+    );
+    expect((await relay.rpc(steer)).ok).toBe(false);
+  } finally {
+    try {
+      if (sessionId) await relay.rpc({ type: 'benri_session_delete', ownerUserId, id: sessionId });
+    } finally {
+      await relay.close();
+    }
   }
 });
