@@ -9,9 +9,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import { PROVIDER_KINDS } from '../../shared/types';
 import type { Dashboard } from '../use-dashboard';
-import { type SessionRow, sessionTitle } from '../workspace-sessions';
+import { type SessionRow, sessionAgent, sessionTitle } from '../workspace-sessions';
 import type { ChatDraft } from './AgentChat';
 import { ProviderIcon } from './ProviderIcon';
 import { TerminalSession } from './TerminalSession';
@@ -27,8 +26,7 @@ function tabDetails(row: SessionRow) {
   const chat = row.kind === 'agent';
   const name = sessionTitle(chat ? row.agent : row.terminal);
   const status = chat ? row.agent.state : row.terminal.status;
-  const identity = chat ? row.agent.agentType : row.terminal.agentIdentity;
-  const provider = PROVIDER_KINDS.find((kind) => kind === identity?.toLowerCase());
+  const provider = sessionAgent(row)?.provider;
   const Icon = chat ? Bot : status === 'exited' ? CircleStop : Terminal;
   const icon = provider ? <ProviderIcon provider={provider} /> : <Icon size={15} />;
   return { name, status, icon };

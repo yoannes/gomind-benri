@@ -1,4 +1,30 @@
+import { useId } from 'react';
 import type { ProviderKind } from '../../shared/types';
+
+function AntigravityMark() {
+  const id = useId();
+  return (
+    <>
+      <defs>
+        <path
+          id={id}
+          d="M12 .5C5.5 .5 6.8 15.7 1 21.3c-1.3 1.3 .2 3 1.6 1.8C6.5 19.8 7.2 13 12 13s5.5 6.8 9.4 10.1c1.4 1.2 2.9-.5 1.6-1.8C17.2 15.7 18.5 .5 12 .5Z"
+        />
+        <linearGradient id={`${id}-top`} x1="36%" y1="0%" x2="68%" y2="8%">
+          <stop stopColor="#34c478" />
+          <stop offset="0.4" stopColor="#fbbc04" />
+          <stop offset="1" stopColor="#ff5547" />
+        </linearGradient>
+        <linearGradient id={`${id}-base`} x1="50%" y1="2%" x2="42%" y2="50%">
+          <stop stopColor="#4285ff" stopOpacity="0" />
+          <stop offset="1" stopColor="#4285ff" />
+        </linearGradient>
+      </defs>
+      <use href={`#${id}`} fill={`url(#${id}-top)`} />
+      <use href={`#${id}`} fill={`url(#${id}-base)`} />
+    </>
+  );
+}
 
 export function ProviderIcon({ provider }: { provider: ProviderKind }) {
   return (
@@ -19,16 +45,7 @@ export function ProviderIcon({ provider }: { provider: ProviderKind }) {
           ))}
         </g>
       ) : (
-        <g
-          fill="none"
-          stroke="#7aa2f7"
-          strokeWidth="1.7"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        >
-          <path d="M12 3.2 14.2 9.8 20.8 12 14.2 14.2 12 20.8 9.8 14.2 3.2 12 9.8 9.8Z" />
-          <circle cx="12" cy="12" r="1.35" fill="#7aa2f7" stroke="none" />
-        </g>
+        <AntigravityMark />
       )}
     </svg>
   );

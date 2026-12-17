@@ -39,7 +39,11 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
 
     // APP-004: Save installs compiled benri-relay, handshakes hello, and discovers Git worktrees
     await screen.getByRole('button', 'Add project').tap();
-    await expect(screen.getByText('feat/e2e-demo')).toBeVisible({ timeout: 20_000 });
+    const card = screen.getByRole('article', 'demo-app-feature');
+    await expect(card.getByText('feat/e2e-demo')).toBeVisible({ timeout: 20_000 });
+    const workspaces = screen.getByRole('list', 'Workspaces in Loopback Factory');
+    const feature = workspaces.getByRole('button', 'demo-app-feature');
+    await expect(feature).toContainText('feat/e2e-demo');
     const actions = screen.getByRole('button', 'Project actions for Loopback Factory');
     await actions.tap();
     await expect(screen.getByText(/Relay v\d+\.\d+\.\d+/)).toBeVisible({ timeout: 20_000 });
@@ -48,7 +52,6 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     expect(existsSync(relayBin)).toBe(true);
 
     // APP-005: Open detached Benri PTY terminal, run a command, and observe streamed output
-    const card = screen.getByRole('article', 'demo-app-feature');
     await card.getByRole('button', 'Terminal').tap();
     await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
     await screen.getByLabel('Title').fill('Feature shell');
@@ -81,8 +84,8 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     await screen.getByRole('button', /^Loopback Factory\b/).tap();
     await expect(card).toBeVisible();
     await expect(screen.getByRole('tablist', 'Workspace sessions')).toHaveCount(0);
-    const workspaces = screen.getByRole('list', 'Workspaces in Loopback Factory');
-    await workspaces.getByRole('button', /^demo-app-feature\b/).tap();
+    await expect(feature).toHaveAttribute('aria-description', /1 session\b/);
+    await feature.tap();
     await expect(terminal).toBeSelected();
     await screen.getByRole('button', /^Remove$/).tap();
     await screen.getByRole('button', 'Remove terminal').tap();

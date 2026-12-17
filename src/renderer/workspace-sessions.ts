@@ -1,8 +1,9 @@
-import type {
-  OrcaAgentInfo,
-  OrcaTerminalInfo,
-  OrcaWorkspaceInfo,
-  ProjectSnapshot,
+import {
+  type OrcaAgentInfo,
+  type OrcaTerminalInfo,
+  type OrcaWorkspaceInfo,
+  PROVIDER_KINDS,
+  type ProjectSnapshot,
 } from '../shared/types';
 
 type Session = OrcaAgentInfo | OrcaTerminalInfo;
@@ -16,6 +17,14 @@ interface Location {
 export type TerminalRow = Location & { kind: 'terminal'; terminal: OrcaTerminalInfo };
 export type AgentRow = Location & { kind: 'agent'; agent: OrcaAgentInfo };
 export type SessionRow = TerminalRow | AgentRow;
+
+export function sessionAgent(row: SessionRow) {
+  const identity = row.kind === 'agent' ? row.agent.agentType : row.terminal.agentIdentity;
+  const state = row.kind === 'agent' ? row.agent.state : row.terminal.agentState;
+  if (row.kind === 'terminal' && !identity && !state && !row.terminal.agentSessionId) return null;
+  const provider = PROVIDER_KINDS.find((kind) => kind === identity?.toLowerCase());
+  return { key: row.key, identity, provider, state: state ?? 'unknown' };
+}
 
 export function sessionTitle(session: Session) {
   if ('handle' in session) return session.title || session.agentIdentity || session.handle;

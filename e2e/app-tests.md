@@ -2,7 +2,7 @@
 
 Planned Electron UI journeys grouped by feature tag. See [README.md](README.md#rules) for harness isolation rules. Catalog rows describe planned coverage, not run results.
 
-| # | Tag & area | Happy | Sad |
+| # | Tag & area | Happy | Sad and edge cases |
 | --- | --- | --- | --- |
 | APP-001 | `projects` · Add project | Fill connection and repository path, save, and see the project selected in the sidebar and persisted in `projects.json`. | Saving without a repository path or Orca projects switches to Workspaces and shows an alert without saving. |
 | APP-002 | `projects` · Restart & delete | Restart Benri (`app.restart()`) and verify saved projects reload from disk; delete a project and confirm it disappears across restart. | Corrupt `projects.json` shows the recovery error without overwriting the file. |
@@ -17,3 +17,4 @@ Planned Electron UI journeys grouped by feature tag. See [README.md](README.md#r
 | APP-011 | `projects` · Project menu | Open the sidebar menu, inspect Accounts, dismiss the submenu with Escape, and verify settings belong to the selected project. | A disconnected project still offers settings and history. Returning to the dashboard leaves the menu closed. |
 | APP-012 | `workspaces` · Sidebar navigation | Select a newly created task workspace and return to the dashboard by clicking its project. | An empty workspace remains selected when the terminal launcher is canceled. No session is created. |
 | APP-013 | `terminals` · Workspace tabs | Open a terminal tab, close and reopen it, verify shell state survives, and switch between the project dashboard and workspace. | Closing the last tab keeps the workspace selected. Explicit terminal removal clears the session. |
+| APP-014 | `workspaces` · Sidebar details | Verify the branch badge, session count, provider logo and agent activity for a workspace. | A workspace without a linked task still opens a terminal and omits the skill option. |

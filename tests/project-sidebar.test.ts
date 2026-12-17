@@ -2,6 +2,7 @@ import { expect, it } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseGitWorktrees } from '../electron/services/git-worktrees';
+import { indexTerminals, parseAgents } from '../electron/services/orca-sessions';
 import { ProjectSidebar } from '../src/renderer/components/ProjectSidebar';
 import type { ProjectConfig, ProjectSnapshot } from '../src/shared/types';
 
@@ -57,6 +58,7 @@ function sidebar(snapshots: Record<string, ProjectSnapshot>) {
           project('Studio'),
         ],
         snapshots,
+        nowMs: Date.parse('2026-12-15T10:35:00Z'),
         gomindStatuses: {},
         pollingIds: new Set(['atlas']),
         selectedId: 'studio',
@@ -88,19 +90,44 @@ function sidebar(snapshots: Record<string, ProjectSnapshot>) {
 }
 
 it('nests workspaces under each project and scopes identical worktree IDs to the selected project', () => {
-  const labels = sidebar({ atlas: snapshot('atlas'), studio: snapshot('studio') });
-  expect(labels('ul[aria-label="Workspaces in Atlas"] button')).toEqual([
+  const atlas = snapshot('atlas');
+  const index = indexTerminals({ terminals: [{ handle: 'dev', status: 'running' }] });
+  atlas.workspaces[0].terminals = index.terminals;
+  atlas.workspaces[0].agents = parseAgents(
+    [
+      { sessionId: 'attached', terminalHandle: 'dev', agentType: 'claude', state: 'waiting' },
+      { sessionId: 'review', kind: 'chat', agentType: 'codex', state: 'working' },
+    ],
+    index
+  );
+  atlas.workspaces[1].lastActivityAt = '2026-12-15T10:30:00Z';
+  const labels = sidebar({ atlas, studio: snapshot('studio') });
+  const atlasRows = 'ul[aria-label="Workspaces in Atlas"] button';
+  const studioRows = 'ul[aria-label="Workspaces in Studio"] button';
+  expect(labels(`${atlasRows} .sidebar-workspace-heading`)).toEqual([
     'main',
     'Root',
     'atlas-preview',
+    '5m',
   ]);
-  expect(labels('ul[aria-label="Workspaces in Studio"] button')).toEqual([
+  expect(labels(`${studioRows} .sidebar-workspace-heading`)).toEqual([
     'main',
     'Root',
     'studio-preview',
   ]);
-  expect(labels('ul ul button[aria-current="true"]')).toEqual(['main', 'Root']);
-  expect(labels('ul[aria-label="Workspaces in Atlas"] button[aria-current="true"]')).toEqual([]);
+  expect(labels(`${atlasRows} .sidebar-workspace-badge`)).toEqual(['main', 'feature']);
+  expect(labels(`${atlasRows} .sidebar-workspace-meta`)).toEqual(['main', '2', 'feature']);
+  expect(labels(`${atlasRows} .sidebar-workspace-agents > span`, 'title')).toEqual([
+    'Claude · Needs input',
+    'Codex · Working',
+  ]);
+  expect(labels(`${atlasRows} .sidebar-workspace-status`, 'title')).toEqual(['Needs input']);
+  expect(labels(`${atlasRows} .sidebar-workspace-terminals`)).toEqual(['2']);
+  expect(labels('ul ul button[aria-current="true"] .sidebar-workspace-heading')).toEqual([
+    'main',
+    'Root',
+  ]);
+  expect(labels(`${atlasRows}[aria-current="true"]`)).toEqual([]);
 });
 
 it('keeps project controls without stale workspace rows while loading or after removal', () => {
