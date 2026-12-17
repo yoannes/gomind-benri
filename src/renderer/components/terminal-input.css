@@ -2,39 +2,6 @@
   flex: none;
 }
 
-.terminal-drawer .drawer-header > div:first-child > svg {
-  color: var(--accent-hover);
-  flex: none;
-}
-
-.terminal-drawer .drawer-heading > div {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.terminal-drawer .drawer-header > div:last-child {
-  flex: none;
-}
-
-.terminal-drawer .drawer-meta {
-  gap: 10px;
-  align-items: center;
-}
-
-.terminal-update {
-  color: var(--text-secondary);
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
-
-.terminal-drawer .drawer-terminal {
-  min-height: 0;
-  font-size: 13px;
-  padding: 18px 20px;
-  background: #090d14;
-}
-
 .terminal-input-bar {
   padding: 8px 16px 12px;
   background: #090d14;

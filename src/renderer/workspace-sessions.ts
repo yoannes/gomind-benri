@@ -1,4 +1,9 @@
-import type { OrcaAgentInfo, OrcaTerminalInfo, OrcaWorkspaceInfo } from '../shared/types';
+import type {
+  OrcaAgentInfo,
+  OrcaTerminalInfo,
+  OrcaWorkspaceInfo,
+  ProjectSnapshot,
+} from '../shared/types';
 
 type Session = OrcaAgentInfo | OrcaTerminalInfo;
 
@@ -8,9 +13,9 @@ interface Location {
   workspaceName: string;
 }
 
-type TerminalRow = Location & { kind: 'terminal'; terminal: OrcaTerminalInfo };
-type AgentRow = Location & { kind: 'agent'; agent: OrcaAgentInfo };
-type SessionRow = TerminalRow | AgentRow;
+export type TerminalRow = Location & { kind: 'terminal'; terminal: OrcaTerminalInfo };
+export type AgentRow = Location & { kind: 'agent'; agent: OrcaAgentInfo };
+export type SessionRow = TerminalRow | AgentRow;
 
 export function sessionTitle(session: Session) {
   if ('handle' in session) return session.title || session.agentIdentity || session.handle;
@@ -30,7 +35,7 @@ export function standaloneAgents(workspace: OrcaWorkspaceInfo) {
   });
 }
 
-function sessionRow(
+export function sessionRow(
   session: Session,
   workspaceName: string,
   workspaceId: string | null
@@ -48,4 +53,26 @@ export function workspaceSessions(workspace: OrcaWorkspaceInfo) {
   return [...agents, ...workspace.terminals]
     .filter((session) => !session.archived)
     .map((session) => sessionRow(session, workspace.name, workspace.id));
+}
+
+export function projectSessions(
+  snapshot: Pick<ProjectSnapshot, 'connected' | 'workspaces' | 'orphanTerminals'> | null
+) {
+  const rows = new Map<string, SessionRow>();
+  const workspaceIds = new Set<string>();
+  const assigned = new Set<string>();
+  if (!snapshot?.connected) return null;
+  for (const workspace of snapshot.workspaces) {
+    workspaceIds.add(workspace.id);
+    for (const row of workspaceSessions(workspace)) {
+      if (row.kind === 'terminal') assigned.add(row.terminal.handle);
+      rows.set(row.key, row);
+    }
+  }
+  for (const terminal of snapshot.orphanTerminals) {
+    if (assigned.has(terminal.handle) || terminal.archived) continue;
+    const row = sessionRow(terminal, '(unassigned)', null);
+    rows.set(row.key, row);
+  }
+  return { workspaceIds, rows };
 }

@@ -9,6 +9,7 @@ import {
   ProjectTerminals,
 } from './components/ProjectPanels';
 import { ProjectSidebar } from './components/ProjectSidebar';
+import { SessionCanvas } from './components/SessionCanvas';
 import { SessionDialogs } from './components/SessionDialogs';
 import { UsageFooter } from './components/UsageFooter';
 import { WorkspaceNotices } from './components/WorkspaceCreation';
@@ -44,7 +45,7 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
       />
       {snapshot?.host && <HostStrip host={snapshot.host} />}
 
-      <div className="main-scroll">
+      <SessionCanvas dashboard={dashboard} projectId={selectedProject.id}>
         {/* Connection / Runtime alerts */}
         <ProjectAlerts dashboard={dashboard} selectedProject={selectedProject} />
 
@@ -59,7 +60,7 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
 
         {/* Overview & Containers */}
         <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
-      </div>
+      </SessionCanvas>
     </>
   );
 }
@@ -103,7 +104,11 @@ export function App() {
             </button>
           </div>
         ) : (
-          <SelectedProject dashboard={dashboard} selectedProject={selectedProject} />
+          <SelectedProject
+            key={selectedProject.id}
+            dashboard={dashboard}
+            selectedProject={selectedProject}
+          />
         )}
         {selectedProject && (
           <UsageFooter

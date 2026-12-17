@@ -15,6 +15,7 @@ import { ProviderIcon } from './ProviderIcon';
 import './workspace-launcher.css';
 
 export interface WorkspaceLaunchTarget {
+  projectId: string;
   kind: 'terminal' | 'agent';
   workspace: OrcaWorkspaceInfo;
   task?: GomindTaskInfo | null;
@@ -26,8 +27,7 @@ interface Props {
   relayConnected: boolean;
   orcaAvailable: boolean;
   onClose: () => void;
-  onOpenedTerminal: (terminal: OrcaTerminalInfo, workspaceName: string) => void;
-  onOpenedAgent: (agent: OrcaAgentInfo, workspaceName: string) => void;
+  onOpened: (session: OrcaTerminalInfo | OrcaAgentInfo) => void;
 }
 
 const RUNTIME_STORAGE_KEY = 'benri:launchRuntime:v1';
@@ -59,8 +59,7 @@ export function WorkspaceLauncher({
   relayConnected,
   orcaAvailable,
   onClose,
-  onOpenedTerminal,
-  onOpenedAgent,
+  onOpened,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -172,15 +171,12 @@ export function WorkspaceLauncher({
       title: title.trim() || undefined,
       accountId: runtime === 'benri' && accountId ? accountId : undefined,
     });
+    if (!dialog.current?.open) return;
     if (!res.ok) {
       setError(res.error);
       return;
     }
-    if (res.surface === 'chat') {
-      onOpenedAgent(res.agent, workspace.name);
-    } else {
-      onOpenedTerminal(res.terminal, workspace.name);
-    }
+    onOpened(res.surface === 'chat' ? res.agent : res.terminal);
   }
 
   async function createTerminal() {
@@ -191,11 +187,12 @@ export function WorkspaceLauncher({
       title: title.trim() || undefined,
       command: command.trim() || undefined,
     });
+    if (!dialog.current?.open) return;
     if (!res.ok) {
       setError(res.error);
       return;
     }
-    onOpenedTerminal(res.terminal, workspace.name);
+    onOpened(res.terminal);
   }
 
   const handleSubmit = async (event: React.FormEvent) => {

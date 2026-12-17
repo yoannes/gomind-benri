@@ -3,23 +3,19 @@
 import {
   ArrowDown,
   ArrowUp,
-  Bot,
   Check,
   ChevronDown,
   CircleAlert,
-  FolderGit2,
   LoaderCircle,
   MessageSquareText,
   Pause,
   Play,
   Square,
-  X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { AgentState, AgentTranscriptEntry } from '../../shared/types';
+import { createPortal } from 'react-dom';
+import type { AgentState, AgentTranscriptEntry, OrcaAgentInfo } from '../../shared/types';
 import { ChatTranscript, CopyButton } from './ChatTranscript';
-import type { InspectorTarget } from './InspectorDrawer';
-import { ProviderIcon } from './ProviderIcon';
 import './agent-chat.css';
 
 export interface ChatDraft {
@@ -29,7 +25,10 @@ export interface ChatDraft {
 }
 
 interface Props {
-  target: Extract<InspectorTarget, { kind: 'agent' }>;
+  projectId: string;
+  agent: OrcaAgentInfo;
+  active: boolean;
+  actionsHost: HTMLElement | null;
   state: AgentState;
   providerSessionId?: string | null;
   readOnly?: boolean;
@@ -43,7 +42,6 @@ interface Props {
   updatedAt: string | null;
   draft?: ChatDraft;
   setDraft: (draft: ChatDraft) => void;
-  onClose: () => void;
 }
 
 const stateLabels: Record<AgentState, string> = {
@@ -87,7 +85,9 @@ function deliveryMessage(isBenri: boolean, queued: boolean) {
 }
 
 export function AgentChat({
-  target,
+  projectId,
+  agent,
+  actionsHost,
   state,
   providerSessionId,
   readOnly,
@@ -101,9 +101,8 @@ export function AgentChat({
   updatedAt,
   draft = { text: '' },
   setDraft,
-  onClose,
+  active,
 }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const following = useRef(true);
@@ -111,29 +110,24 @@ export function AgentChat({
   const [receipt, setReceipt] = useState('');
   const [sendNow, setSendNow] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const { agent, projectId, workspaceName } = target;
   const { sessionId } = agent;
   const isBenri = agent.source === 'benri' || Boolean(sessionId?.startsWith('benri-agent-'));
   const isPrivateReadOnly = Boolean(readOnly ?? agent.readOnly);
   const resumeId = providerSessionId ?? agent.providerSessionId ?? null;
   const provider = agent.agentType?.toLowerCase();
   const name = provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent';
-  const title = agent.title || agent.lastPrompt || `${name} chat`;
   const working = state === 'working';
   const writable =
     !isPrivateReadOnly &&
     agent.kind === 'chat' &&
     !!sessionId &&
     (isBenri ? working || Boolean(resumeId) : state !== 'exited');
-  const ready = writable && !draft.sending && !!draft.text.trim() && !error && live && !loading;
+  const ready =
+    active && writable && !draft.sending && !!draft.text.trim() && !error && live && !loading;
 
   useLayoutEffect(() => {
-    const panel = dialog.current;
-    if (!panel) return;
-    panel.showModal();
-    input.current?.focus();
-    return () => panel.close();
-  }, []);
+    if (active && writable) input.current?.focus();
+  }, [active, writable]);
 
   useEffect(() => {
     if (!working) setSendNow(false);
@@ -147,7 +141,7 @@ export function AgentChat({
 
   useLayoutEffect(() => {
     const el = list.current;
-    if (!el) return;
+    if (!active || !el) return;
     const follow = () => {
       if (following.current) el.scrollTop = el.scrollHeight;
     };
@@ -157,13 +151,13 @@ export function AgentChat({
     observer.observe(el);
     for (const child of el.children) observer.observe(child);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
 
   const jumpToLatest = () => {
     following.current = true;
     setShowJump(false);
     const el = list.current;
-    if (!el) return;
+    if (!active || !el) return;
     el.scrollTop = el.scrollHeight;
   };
 
@@ -331,25 +325,9 @@ export function AgentChat({
     );
   }
 
-  function renderHeader() {
+  function renderTabActions() {
     return (
-      <header className="chat-head">
-        <div className="chat-avatar">
-          {provider === 'claude' || provider === 'codex' || provider === 'antigravity' ? (
-            <ProviderIcon provider={provider} />
-          ) : (
-            <Bot size={20} />
-          )}
-        </div>
-        <div className="chat-identity">
-          <h2 id="chat-title" title={title}>
-            {title}
-          </h2>
-          <div>
-            <FolderGit2 size={13} />
-            <span title={workspaceName}>{workspaceName}</span>
-          </div>
-        </div>
+      <>
         <LiveToggle
           live={live}
           error={error}
@@ -381,16 +359,7 @@ export function AgentChat({
           text={resumeId || sessionId || ''}
           label={resumeId ? `Copy ${name} session ID (${resumeId})` : 'Copy session ID'}
         />
-        <button
-          type="button"
-          className="chat-icon"
-          aria-label="Close chat"
-          title="Close chat (Esc)"
-          onClick={onClose}
-        >
-          <X size={18} />
-        </button>
-      </header>
+      </>
     );
   }
 
@@ -437,18 +406,10 @@ export function AgentChat({
   }
 
   return (
-    <dialog
-      className="chat-panel"
-      aria-labelledby="chat-title"
-      ref={dialog}
-      onCancel={onClose}
-      closedby="any"
-    >
-      {renderHeader()}
-
+    <div className="chat-panel">
+      {actionsHost && createPortal(renderTabActions(), actionsHost)}
       {renderHistory()}
-
       {renderFooter()}
-    </dialog>
+    </div>
   );
 }

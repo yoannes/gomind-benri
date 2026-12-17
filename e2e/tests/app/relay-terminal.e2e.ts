@@ -48,16 +48,46 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     expect(existsSync(relayBin)).toBe(true);
 
     // APP-005: Open detached Benri PTY terminal, run a command, and observe streamed output
-    await screen.getByRole('button', 'Terminal').first().tap();
+    const card = screen.getByRole('article', 'demo-app-feature');
+    await card.getByRole('button', 'Terminal').tap();
     await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
+    await screen.getByLabel('Title').fill('Feature shell');
     await screen.getByRole('button', 'Open in Benri').tap();
 
+    const terminal = screen.getByRole('tab', /^Feature shell · demo-app-feature · /);
+    await expect(terminal).toBeSelected({ timeout: 15_000 });
+    await expect(screen.getByRole('tab', 'Dashboard')).toHaveCount(0);
+    await expect(card).toBeHidden();
     const xterm = electron.locator('.xterm-rows');
     await expect(xterm).toBeVisible({ timeout: 15_000 });
+    await expect(screen.getByRole('button', 'Ctrl+C')).toBeVisible();
     await electron.locator('.xterm-helper-textarea').tap();
-    await electron.keyboard.type('echo BENRI_E2E_LIVE_PTY_42');
+    await electron.keyboard.type('probe=42; echo BENRI_E2E_LIVE_PTY_$probe');
     await electron.keyboard.press('Enter');
     await expect(xterm).toContainText('BENRI_E2E_LIVE_PTY_42', { timeout: 15_000 });
+
+    // APP-013: Dismissing a tab keeps the shell alive, including its local variables.
+    await screen.getByRole('button', 'Close tab for Feature shell in demo-app-feature').tap();
+    await expect(terminal).toHaveCount(0);
+    await expect(card).toBeHidden();
+    await screen.getByRole('button', 'Reopen Feature shell').tap();
+    await expect(terminal).toBeSelected();
+    await expect(screen.getByRole('button', 'Ctrl+C')).toBeVisible();
+    await electron.locator('.xterm-helper-textarea').tap();
+    await electron.keyboard.type('echo REOPENED_$probe');
+    await electron.keyboard.press('Enter');
+    await expect(xterm).toContainText('REOPENED_42', { timeout: 15_000 });
+
+    await screen.getByRole('button', /^Loopback Factory\b/).tap();
+    await expect(card).toBeVisible();
+    await expect(screen.getByRole('tablist', 'Workspace sessions')).toHaveCount(0);
+    const workspaces = screen.getByRole('list', 'Workspaces in Loopback Factory');
+    await workspaces.getByRole('button', /^demo-app-feature\b/).tap();
+    await expect(terminal).toBeSelected();
+    await screen.getByRole('button', /^Remove$/).tap();
+    await screen.getByRole('button', 'Remove terminal').tap();
+    await expect(terminal).toHaveCount(0);
+    await expect(screen.getByText('No terminals or chats in this workspace.')).toBeVisible();
   } finally {
     await ssh.close();
     rmSync(root, { recursive: true, force: true });

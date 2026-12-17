@@ -1,0 +1,154 @@
+import { expect, it } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { parseGitWorktrees } from '../electron/services/git-worktrees';
+import { indexTerminals, parseAgents } from '../electron/services/orca-sessions';
+import { AgentSession } from '../src/renderer/components/AgentSession';
+import {
+  closeTab,
+  reconcileTabs,
+  selectWorkspaceTabs,
+  workspaceTabs,
+} from '../src/renderer/use-session-tabs';
+import {
+  projectSessions,
+  type SessionRow,
+  sessionRow,
+  workspaceSessions,
+} from '../src/renderer/workspace-sessions';
+
+function fixture() {
+  const workspaces = parseGitWorktrees(
+    'worktree /demo/main\0branch refs/heads/main\0\0worktree /demo/feature\0branch refs/heads/topic\0\0',
+    '/demo/main'
+  );
+  const index = indexTerminals({
+    terminals: [
+      { handle: 'dev', title: 'Shell', status: 'running', tabId: 'one', leafId: 'two' },
+      { handle: 'setup', title: 'Setup', status: 'exited' },
+      { handle: 'logs', title: 'Logs', status: 'running' },
+    ],
+  });
+  workspaces[0].terminals = index.terminals.slice(0, 2);
+  workspaces[0].agents = parseAgents(
+    [
+      { sessionId: 'attached', terminalHandle: 'dev', agentType: 'claude' },
+      { sessionId: 'pane', paneKey: 'one:two', agentType: 'codex' },
+      { sessionId: 'dev', kind: 'chat', title: 'Review', state: 'working' },
+      { kind: 'unknown', title: 'Missing ID' },
+    ],
+    index
+  );
+  workspaces[1].agents = parseAgents(
+    [
+      {
+        sessionId: 'done',
+        kind: 'chat',
+        title: 'Status check',
+        agentType: 'antigravity',
+        state: 'done',
+      },
+    ],
+    index
+  );
+  const orphanTerminals = [index.terminals[0], index.terminals[2]];
+  return { connected: true, workspaces, orphanTerminals };
+}
+
+const initial = { scope: 'a', view: null, visited: [], dismissed: [], extra: [] };
+const rows = Array.from(projectSessions(fixture())?.rows.values() ?? []);
+
+function title(row: SessionRow) {
+  return row.kind === 'terminal' ? row.terminal.title : row.agent.title;
+}
+
+it('selects a completed standalone chat even with no terminals and shows no session tabs on the dashboard', () => {
+  const workspace = fixture().workspaces[1];
+  const state = selectWorkspaceTabs(initial, workspace);
+  const { active, visible } = workspaceTabs(rows, state);
+  expect(visible.map(title)).toEqual(['Status check']);
+  expect(active).toMatchObject({ kind: 'agent', agent: { sessionId: 'done', state: 'done' } });
+  expect(workspaceTabs(rows, { ...state, view: null }).visible).toEqual([]);
+});
+
+it('keeps the session title and actions out of the chat body when switching tabs', () => {
+  const [row] = workspaceSessions(fixture().workspaces[1]);
+  if (row.kind !== 'agent') throw new Error('Expected a chat');
+  const html = renderToStaticMarkup(
+    createElement(AgentSession, {
+      row,
+      projectId: 'a',
+      active: false,
+      actionsHost: null,
+      draft: { text: 'Unsent draft' },
+      setDraft: () => {},
+    })
+  );
+  expect(html).toContain('aria-label="Message history"');
+  expect(html).toContain('Unsent draft');
+  expect(html).not.toContain('Status check');
+  expect(html).not.toContain('Pause live updates');
+  expect(html).not.toContain('Copy session ID');
+});
+
+it('scopes tabs to the workspace, keeps exited terminals and avoids duplicating terminal agents', () => {
+  const workspace = fixture().workspaces[0];
+  const state = selectWorkspaceTabs(initial, workspace);
+  const { active, visible } = workspaceTabs(rows, state);
+  expect(visible.map(title)).toEqual(['Review', 'Shell', 'Setup']);
+  expect(visible[0].key).not.toBe(visible[1].key);
+  expect(active).toMatchObject({ kind: 'terminal', terminal: { handle: 'dev' } });
+  expect(rows.filter((row) => row.workspaceId === null).map(title)).toEqual(['Logs']);
+  expect(projectSessions({ ...fixture(), connected: false })).toBeNull();
+});
+
+it('keeps an empty workspace selected instead of falling back to the dashboard', () => {
+  const workspace = fixture().workspaces[1];
+  workspace.agents = [];
+  const empty = selectWorkspaceTabs(initial, workspace);
+  expect(empty.view).toEqual({ workspaceId: workspace.id, selected: null });
+  expect(workspaceTabs(workspaceSessions(workspace), empty).visible).toEqual([]);
+});
+
+it('keeps dismissed tabs hidden across refreshes and switches to a neighbor on deliberate close', () => {
+  const [workspace, other] = fixture().workspaces;
+  const state = selectWorkspaceTabs(initial, workspace);
+  const { visible } = workspaceTabs(rows, state);
+  const right = closeTab(state, visible, visible[1].key);
+  expect(right.view?.selected).toBe(visible[2].key);
+  const tabSwitch = selectWorkspaceTabs(selectWorkspaceTabs(right, other), workspace);
+  const refreshed = reconcileTabs(tabSwitch, 'a', projectSessions(fixture()));
+  const remaining = workspaceTabs(rows, refreshed);
+  expect(remaining.visible.map(title)).toEqual(['Review', 'Setup']);
+  expect(remaining.active?.key).toBe(visible[2].key);
+  const left = closeTab(refreshed, remaining.visible, visible[2].key);
+  expect(left.view?.selected).toBe(visible[0].key);
+  const last = closeTab(left, workspaceTabs(rows, left).visible, visible[0].key);
+  expect(last.view).toEqual({ workspaceId: workspace.id, selected: null });
+  expect(workspaceTabs(rows, last).available).toHaveLength(3);
+  expect(workspaceTabs(rows, last).visible).toEqual([]);
+});
+
+it('does not redirect input or reactivate a stale handle after a refresh', () => {
+  const snapshot = fixture();
+  const state = selectWorkspaceTabs(initial, snapshot.workspaces[0]);
+  const { visible } = workspaceTabs(rows, state);
+  const background = closeTab(state, visible, visible[0].key);
+  expect(background.view).toEqual(state.view);
+  snapshot.workspaces[0].terminals.shift();
+  const pruned = reconcileTabs(background, 'a', projectSessions(snapshot));
+  expect(pruned.view?.selected).toBeNull();
+  expect(pruned.visited).toEqual([]);
+  expect(reconcileTabs(pruned, 'a', projectSessions(fixture())).view?.selected).toBeNull();
+});
+
+it('drops workspace selection, dismissed tabs and history on removal, disconnect or project change', () => {
+  const snapshot = fixture();
+  const ws = snapshot.workspaces[1];
+  const extra = sessionRow({ ...ws.agents[0], sessionId: 'past', archived: true }, ws.name, ws.id);
+  const state = { ...selectWorkspaceTabs(initial, ws), dismissed: ['missing'], extra: [extra] };
+  snapshot.workspaces.pop();
+  expect(reconcileTabs(state, 'a', projectSessions(snapshot))).toEqual(initial);
+  expect(reconcileTabs(state, 'a', null)).toEqual(initial);
+  expect(reconcileTabs(state, 'b', projectSessions(fixture()))).toEqual({ ...initial, scope: 'b' });
+});

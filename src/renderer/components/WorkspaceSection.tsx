@@ -381,15 +381,13 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     setPendingRemoveWorkspace,
     setSkillRun,
     snapshot,
-    direct,
+    canLaunchSessions,
     setLaunchTarget,
     workspaceCreation,
     prByUrl,
   } = dashboard;
-  const runtimeReady =
-    snapshot?.relay?.state === 'connected' || (!direct && snapshot?.orcaRuntime.running);
   function renderWorkspace({ workspace: ws, task, attention, isMine, isRoot }: EnrichedWorkspace) {
-    const canLaunch = runtimeReady && ws.path;
+    const canLaunch = canLaunchSessions && ws.path;
     const canRemove =
       !isRoot &&
       Boolean(ws.path) &&
@@ -410,23 +408,12 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
         workflowConfig={tasksSnap?.config ?? null}
         attention={attention}
         isMine={isMine}
-        onInspectTerminal={(terminal, workspaceName) =>
-          setInspector({
-            kind: 'terminal',
+        onInspectSession={dashboard.sessionTabs.openSession}
+        onCloseTerminal={(terminal) =>
+          setPendingCloseTerminal({
             projectId: selectedProject.id,
             terminal,
-            workspaceName,
-          })
-        }
-        onCloseTerminal={(terminal) =>
-          setPendingCloseTerminal({ terminal, workspaceName: ws.name })
-        }
-        onInspectAgent={(agent, workspaceName) =>
-          setInspector({
-            kind: 'agent',
-            projectId: selectedProject.id,
-            agent,
-            workspaceName,
+            workspaceName: ws.name,
           })
         }
         onInspectContainer={(container) =>
@@ -442,10 +429,26 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
             : undefined
         }
         onCreateAgent={
-          canLaunch ? () => setLaunchTarget({ kind: 'agent', workspace: ws, task }) : undefined
+          canLaunch
+            ? () =>
+                setLaunchTarget({
+                  projectId: selectedProject.id,
+                  kind: 'agent',
+                  workspace: ws,
+                  task,
+                })
+            : undefined
         }
         onCreateTerminal={
-          canLaunch ? () => setLaunchTarget({ kind: 'terminal', workspace: ws, task }) : undefined
+          canLaunch
+            ? () =>
+                setLaunchTarget({
+                  projectId: selectedProject.id,
+                  kind: 'terminal',
+                  workspace: ws,
+                  task,
+                })
+            : undefined
         }
         onRemoveWorkspace={
           canRemove

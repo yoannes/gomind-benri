@@ -12,6 +12,7 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
     snapshot,
     setHistoryOpen,
     setInspector,
+    sessionTabs,
     inspector,
     pendingCloseTerminal,
     setPendingCloseTerminal,
@@ -36,29 +37,16 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           projectId={selectedProject.id}
           projectName={selectedProject.name}
           workspaces={snapshot?.workspaces ?? []}
-          onOpenAgent={(agent, workspaceName) => {
+          onOpenSession={(session, name, workspaceId) => {
             setHistoryOpen(false);
-            setInspector({
-              kind: 'agent',
-              projectId: selectedProject.id,
-              agent,
-              workspaceName,
-            });
+            sessionTabs.openSession(session, name, workspaceId);
           }}
-          onOpenTerminal={(terminal, workspaceName) => {
-            setHistoryOpen(false);
-            setInspector({
-              kind: 'terminal',
-              projectId: selectedProject.id,
-              terminal,
-              workspaceName,
-            });
-          }}
+          onSessionDeleted={sessionTabs.removeSession}
           onClose={() => setHistoryOpen(false)}
         />
       )}
       <InspectorDrawer target={inspector} onClose={() => setInspector(null)} />
-      {pendingCloseTerminal && selectedProject && (
+      {pendingCloseTerminal && selectedProject?.id === pendingCloseTerminal.projectId && (
         <ConfirmCloseTerminalModal
           key={`${selectedProject.id}:${pendingCloseTerminal.terminal.handle}`}
           terminal={pendingCloseTerminal.terminal}
@@ -83,23 +71,10 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           relayConnected={snapshot?.relay?.state === 'connected'}
           orcaAvailable={!direct && Boolean(snapshot?.orcaRuntime.running)}
           onClose={() => setLaunchTarget(null)}
-          onOpenedTerminal={(terminal, workspaceName) => {
+          onOpened={(session) => {
             setLaunchTarget(null);
-            setInspector({
-              kind: 'terminal',
-              projectId: selectedProject.id,
-              terminal,
-              workspaceName,
-            });
-          }}
-          onOpenedAgent={(agent, workspaceName) => {
-            setLaunchTarget(null);
-            setInspector({
-              kind: 'agent',
-              projectId: selectedProject.id,
-              agent,
-              workspaceName,
-            });
+            const { id, name } = launchTarget.workspace;
+            sessionTabs.openSession(session, name, id);
           }}
         />
       )}

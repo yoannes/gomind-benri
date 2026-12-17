@@ -59,9 +59,12 @@ interface Props {
   workflowConfig?: WorkflowConfig | null;
   attention?: WorkspaceAttentionInfo;
   isMine?: boolean;
-  onInspectTerminal: (terminal: OrcaTerminalInfo, workspaceName: string) => void;
+  onInspectSession: (
+    session: OrcaTerminalInfo | OrcaAgentInfo,
+    workspaceName: string,
+    workspaceId: string
+  ) => void;
   onCloseTerminal?: (terminal: OrcaTerminalInfo) => void;
-  onInspectAgent: (agent: OrcaAgentInfo, workspaceName: string) => void;
   onInspectContainer: (container: ContainerInfo) => void;
   onRunSkill?: () => void;
   onCreateAgent?: () => void;
@@ -330,9 +333,8 @@ export function WorkspaceCard({
   workflowConfig,
   attention,
   isMine,
-  onInspectTerminal,
+  onInspectSession,
   onCloseTerminal,
-  onInspectAgent,
   onInspectContainer,
   onRunSkill,
   onCreateAgent,
@@ -544,7 +546,9 @@ export function WorkspaceCard({
                 session={agent}
                 expanded={expanded}
                 onInspect={
-                  agent.sessionId ? () => onInspectAgent(agent, workspace.name) : undefined
+                  agent.sessionId
+                    ? () => onInspectSession(agent, workspace.name, workspace.id)
+                    : undefined
                 }
               />
             ))}
@@ -553,7 +557,7 @@ export function WorkspaceCard({
                 key={term.handle}
                 session={term}
                 expanded={expanded}
-                onInspect={() => onInspectTerminal(term, workspace.name)}
+                onInspect={() => onInspectSession(term, workspace.name, workspace.id)}
                 onRemove={onCloseTerminal ? () => onCloseTerminal(term) : undefined}
               />
             ))}

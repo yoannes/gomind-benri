@@ -18,6 +18,7 @@ import { useWorkspaceCreation } from './components/use-workspace-creation';
 import { useWorkspaceRemoval } from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useProjectNavigation } from './use-project-navigation';
+import { useSessionTabs } from './use-session-tabs';
 import { useWorkspaceList } from './use-workspace-list';
 
 function inspectorMatchesWorkspace(
@@ -26,15 +27,6 @@ function inspectorMatchesWorkspace(
 ): boolean {
   if (!inspector || inspector.projectId !== target.projectId) return false;
   const { workspace } = target;
-  if (inspector.kind === 'terminal') {
-    return workspace.terminals.some((t) => t.handle === inspector.terminal.handle);
-  }
-  if (inspector.kind === 'agent') {
-    return Boolean(
-      inspector.agent.sessionId &&
-        workspace.agents.some((a) => a.sessionId === inspector.agent.sessionId)
-    );
-  }
   return workspace.linkedContainerIds.includes(inspector.container.id);
 }
 
@@ -75,8 +67,9 @@ export function useDashboard() {
   const [inspector, setInspector] = useState<InspectorTarget | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [skillRun, setSkillRun] = useState<SkillTarget | null>(null);
-  const [launchTarget, setLaunchTarget] = useState<WorkspaceLaunchTarget | null>(null);
+  const [pendingLaunch, setLaunchTarget] = useState<WorkspaceLaunchTarget | null>(null);
   const [pendingCloseTerminal, setPendingCloseTerminal] = useState<{
+    projectId: string;
     terminal: OrcaTerminalInfo;
     workspaceName: string;
   } | null>(null);
@@ -147,18 +140,45 @@ export function useDashboard() {
     tasksSnapshots,
     gomindStatuses
   );
+  const canLaunchSessions = Boolean(
+    snapshot?.connected &&
+      (snapshot.relay?.state === 'connected' || (!direct && snapshot.orcaRuntime.running))
+  );
+  const launchTarget =
+    pendingLaunch &&
+    snapshot?.connected &&
+    snapshot.projectId === pendingLaunch.projectId &&
+    snapshot.workspaces.some(
+      (ws) => ws.id === pendingLaunch.workspace.id && ws.path === pendingLaunch.workspace.path
+    )
+      ? pendingLaunch
+      : null;
   useEffect(() => {
-    if ((direct && activeTab === 'terminals') || (!showContainers && activeTab === 'containers'))
+    if (pendingLaunch && !launchTarget) setLaunchTarget(null);
+  }, [pendingLaunch, launchTarget]);
+
+  const query = search.trim().toLowerCase();
+  const sessionTabs = useSessionTabs(selectedProject, snapshot, query);
+  const showTerminals = !direct || sessionTabs.total > 0;
+  useEffect(() => {
+    if (
+      (!showTerminals && activeTab === 'terminals') ||
+      (!showContainers && activeTab === 'containers')
+    )
       setActiveTab('overview');
-  }, [direct, activeTab, showContainers, setActiveTab]);
+  }, [showTerminals, activeTab, showContainers, setActiveTab]);
   const selectedGomindUser = selectedGomindStatus?.user ?? null;
   const workspaceCreation = useWorkspaceCreation(selectedProject?.id);
   const clearRemovedWorkspaceUi = (target: PendingRemoveWorkspace) => {
     const { workspace } = target;
     const handles = new Set(workspace.terminals.map((t) => t.handle));
     setInspector((prev) => (inspectorMatchesWorkspace(prev, target) ? null : prev));
-    setPendingCloseTerminal((prev) => (prev && handles.has(prev.terminal.handle) ? null : prev));
-    setLaunchTarget((prev) => (prev?.workspace.id === workspace.id ? null : prev));
+    setPendingCloseTerminal((prev) =>
+      prev?.projectId === target.projectId && handles.has(prev.terminal.handle) ? null : prev
+    );
+    setLaunchTarget((prev) =>
+      prev?.projectId === target.projectId && prev.workspace.id === workspace.id ? null : prev
+    );
     setSkillRun((prev) => (prev?.workspace?.id === workspace.id ? null : prev));
   };
   const workspaceRemoval = useWorkspaceRemoval(selectedProject?.id, clearRemovedWorkspaceUi);
@@ -250,22 +270,6 @@ export function useDashboard() {
     return map;
   }, [snapshot]);
 
-  const allTerminalsFlat = useMemo(() => {
-    if (!snapshot) return [];
-    const list: Array<{ terminal: OrcaTerminalInfo; workspaceName: string }> = [];
-    for (const ws of snapshot.workspaces) {
-      for (const t of ws.terminals) {
-        list.push({ terminal: t, workspaceName: ws.name });
-      }
-    }
-    for (const t of snapshot.orphanTerminals) {
-      list.push({ terminal: t, workspaceName: '(unassigned)' });
-    }
-    return list;
-  }, [snapshot]);
-
-  const query = search.trim().toLowerCase();
-
   const workspaceList = useWorkspaceList({
     snapshot,
     tasksSnap,
@@ -281,15 +285,6 @@ export function useDashboard() {
     attentionFilter,
     groupBy,
   });
-  const filteredTerminals = useMemo(() => {
-    if (!query) return allTerminalsFlat;
-    return allTerminalsFlat.filter(({ terminal, workspaceName }) => {
-      const hay =
-        `${workspaceName} ${terminal.title} ${terminal.handle} ${terminal.agentIdentity ?? ''} ${terminal.agentState ?? ''} ${terminal.cwd ?? ''}`.toLowerCase();
-      return hay.includes(query);
-    });
-  }, [allTerminalsFlat, query]);
-
   const { filteredWorkspaces } = workspaceList;
   useEffect(() => {
     if (!cardTargetId) return;
@@ -305,10 +300,17 @@ export function useDashboard() {
     const project = projects.find((item) => item.id === projectId);
     const workspace = snapshots[projectId]?.workspaces.find((item) => item.id === workspaceId);
     if (!project || !workspace || !snapshots[projectId]?.connected) return;
-    const visible =
-      selectedId === projectId &&
-      filteredWorkspaces.some((item) => item.workspace.id === workspaceId);
-    revealWorkspace(project, workspace, visible);
+    if (selectedId !== projectId) selectProject(projectId);
+    setWorkspaceTarget(null);
+    sessionTabs.selectWorkspace(project, workspace);
+  };
+
+  const showWorkspaceCard = (workspaceId: string) => {
+    const workspace = snapshot?.workspaces.find((item) => item.id === workspaceId);
+    if (!selectedProject || !workspace) return;
+    sessionTabs.showDashboard();
+    const visible = filteredWorkspaces.some((item) => item.workspace.id === workspaceId);
+    revealWorkspace(selectedProject, workspace, visible);
   };
 
   const isContainerScoped = Array.isArray(snapshot?.projectContainerIds);
@@ -358,22 +360,20 @@ export function useDashboard() {
   const kpis = useMemo(() => {
     return {
       totalWorkspaces: snapshot?.workspaces.length ?? 0,
-      totalTerminals: allTerminalsFlat.length,
+      totalTerminals: sessionTabs.total,
       totalContainers: projectContainers.length,
     };
-  }, [snapshot, allTerminalsFlat, projectContainers]);
+  }, [snapshot, sessionTabs.total, projectContainers]);
 
   const handleConfirmCloseTerminal = async () => {
-    if (!selectedProject || !pendingCloseTerminal) {
+    if (!pendingCloseTerminal || selectedProject?.id !== pendingCloseTerminal.projectId) {
       return { ok: false, error: 'No terminal selected.' };
     }
     const { terminal } = pendingCloseTerminal;
     const res = await window.benri.closeTerminal(selectedProject.id, terminal.handle);
     if (res.ok) {
-      setPendingCloseTerminal(null);
-      setInspector((prev) =>
-        prev?.kind === 'terminal' && prev.terminal.handle === terminal.handle ? null : prev
-      );
+      setPendingCloseTerminal((prev) => (prev === pendingCloseTerminal ? null : prev));
+      sessionTabs.removeSession('terminal', terminal.handle);
     }
     return res;
   };
@@ -386,11 +386,13 @@ export function useDashboard() {
     snapshots,
     ...navigation,
     selectProject: (id: string | null) => {
+      sessionTabs.showDashboard();
       setWorkspaceTarget(null);
       if (id !== selectedId) selectProject(id);
     },
-    selectedWorkspaceId: cardTargetId,
+    selectedWorkspaceId: sessionTabs.view?.workspaceId ?? null,
     selectWorkspace,
+    showWorkspaceCard,
     handleToggleAutoRefresh,
     autoRefresh,
     workspaceCreation,
@@ -412,9 +414,11 @@ export function useDashboard() {
     setInspector,
     setPendingCloseTerminal,
     setPendingRemoveWorkspace: workspaceRemoval.setPending,
+    canLaunchSessions,
     setLaunchTarget,
     prByUrl,
-    filteredTerminals,
+    sessionTabs,
+    showTerminals,
     filteredContainers,
     isContainerScoped,
     containerScope,

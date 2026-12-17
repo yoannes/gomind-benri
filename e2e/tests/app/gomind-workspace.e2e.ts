@@ -104,6 +104,23 @@ test('signs into local mock GoMind via OAuth PKCE, syncs tasks, and creates a re
     const expectedWorktree = path.join(ssh.remoteHome, 'repos', 'worktrees', 'E2E-1');
     await expect(screen.getByText('e2e-1')).toBeVisible({ timeout: 20_000 });
     expect(existsSync(expectedWorktree)).toBe(true);
+
+    // APP-012: An empty workspace stays selected until the project is selected again.
+    const workspaces = screen.getByRole('list', 'Workspaces in GoMind Factory');
+    const workspace = workspaces.getByRole('button', 'E2E-1');
+    const dashboard = screen.getByRole('article', 'E2E-1');
+    await expect(dashboard).toBeVisible();
+    await workspace.tap();
+    await expect(workspace).toHaveAttribute('aria-current', 'true');
+    await expect(dashboard).toBeHidden();
+    await expect(screen.getByText('No terminals or chats in this workspace.')).toBeVisible();
+    await screen.getByRole('button', /^New terminal$/).tap();
+    await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
+    await screen.getByRole('button', 'Cancel').tap();
+    await expect(screen.getByRole('tablist', 'Workspace sessions')).toHaveCount(0);
+    await screen.getByRole('button', /^GoMind Factory\b/).tap();
+    await expect(dashboard).toBeVisible();
+    await expect(workspace).toHaveAttribute('aria-current', 'false');
   } finally {
     await gomind.close();
     await ssh.close();

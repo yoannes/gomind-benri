@@ -28,8 +28,12 @@ interface Props {
   projectId: string;
   projectName: string;
   workspaces: OrcaWorkspaceInfo[];
-  onOpenAgent: (agent: OrcaAgentInfo, workspaceName: string) => void;
-  onOpenTerminal: (terminal: OrcaTerminalInfo, workspaceName: string) => void;
+  onOpenSession: (
+    session: OrcaAgentInfo | OrcaTerminalInfo,
+    name: string,
+    workspaceId: string | null
+  ) => void;
+  onSessionDeleted: (kind: HistoryItem['kind'], id: string) => void;
   onClose: () => void;
 }
 
@@ -71,8 +75,8 @@ export function SessionHistory({
   projectId,
   projectName,
   workspaces,
-  onOpenAgent,
-  onOpenTerminal,
+  onOpenSession,
+  onSessionDeleted,
   onClose,
 }: Props) {
   const [loading, setLoading] = useState(true);
@@ -84,7 +88,7 @@ export function SessionHistory({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async ({ kind, id }: HistoryItem) => {
     if (confirmDeleteId !== id) {
       setConfirmDeleteId(id);
       return;
@@ -96,8 +100,9 @@ export function SessionHistory({
       if (!res.ok) {
         setError(res.error ?? 'Could not delete session from the server.');
       } else {
-        setAgents((prev) => prev.filter((a) => a.sessionId !== id));
-        setTerminals((prev) => prev.filter((t) => t.handle !== id));
+        if (kind === 'agent') setAgents((prev) => prev.filter((a) => a.sessionId !== id));
+        else setTerminals((prev) => prev.filter((t) => t.handle !== id));
+        onSessionDeleted(kind, id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -202,7 +207,11 @@ export function SessionHistory({
     const snippet = agent.lastReply || agent.lastPrompt || '';
     return (
       <li key={item.id} className="history-item">
-        <button type="button" className="history-row" onClick={() => onOpenAgent(agent, wsName)}>
+        <button
+          type="button"
+          className="history-row"
+          onClick={() => onOpenSession(agent, wsName, ws?.id ?? null)}
+        >
           <div className="history-row-icon">
             {isProvider(provider) ? <ProviderIcon provider={provider} /> : <Bot size={16} />}
           </div>
@@ -241,8 +250,7 @@ export function SessionHistory({
             <MessagesSquare size={12} /> Chat
           </span>
         </button>
-        {!agent.readOnly &&
-          renderDelete(item.id, agent.title || 'agent session', 'session and logs')}
+        {!agent.readOnly && renderDelete(item, agent.title || 'agent session', 'session and logs')}
       </li>
     );
   }
@@ -257,7 +265,7 @@ export function SessionHistory({
         <button
           type="button"
           className="history-row"
-          onClick={() => onOpenTerminal(terminal, wsName)}
+          onClick={() => onOpenSession(terminal, wsName, ws?.id ?? null)}
         >
           <div className="history-row-icon">
             <TerminalIcon size={16} />
@@ -282,12 +290,13 @@ export function SessionHistory({
             <Monitor size={12} /> Log
           </span>
         </button>
-        {renderDelete(item.id, terminal.title, 'terminal and log')}
+        {renderDelete(item, terminal.title, 'terminal and log')}
       </li>
     );
   }
 
-  function renderDelete(id: string, label: string, what: string) {
+  function renderDelete(item: HistoryItem, label: string, what: string) {
+    const { id } = item;
     return (
       <button
         type="button"
@@ -299,7 +308,7 @@ export function SessionHistory({
             : `Permanently delete ${what} from server`
         }
         aria-label={`Delete ${label}`}
-        onClick={() => void handleDelete(id)}
+        onClick={() => void handleDelete(item)}
         onBlur={() => {
           if (confirmDeleteId === id && deletingId !== id) {
             setConfirmDeleteId(null);

@@ -1,30 +1,14 @@
 /* Chat Panel, Chat Composer and Thinking Trace, adapted from Bruno Delorence (MIT). */
 .chat-panel {
-  --gutter: 26px;
-  position: fixed;
-  inset: 0 0 0 auto;
-  margin: 0;
-  padding: 0;
-  width: min(700px, 84vw);
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  border: 0;
-  border-left: 1px solid var(--border);
-  box-shadow: -15px 0 50px #0005;
-  background: var(--bg-sidebar);
+  --gutter: max(24px, (100% - 880px) / 2);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-canvas);
   color: var(--text-primary);
   color-scheme: dark;
   overflow: hidden;
-}
-
-.chat-panel[open] {
-  display: flex;
-  flex-direction: column;
-}
-
-.chat-panel::backdrop {
-  background: rgb(3 6 12 / 58%);
 }
 
 .chat-panel button {
@@ -48,7 +32,6 @@
   flex: none;
 }
 
-.chat-head,
 .chat-controls,
 .chat-progress,
 .chat-notice,
@@ -59,70 +42,15 @@
   gap: 8px;
 }
 
-.chat-head {
+.chat-log .chat-icon {
   flex: none;
-  padding: 15px 18px 15px var(--gutter);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.chat-avatar {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--bg-card);
-  flex: none;
-  margin-right: 4px;
-}
-
-.chat-identity {
-  min-width: 0;
-  flex: 1;
-}
-
-.chat-identity h2,
-.chat-identity span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat-identity h2 {
-  font-size: 15px;
-  font-weight: 640;
-  margin: 0 0 2px;
-}
-
-.chat-identity div {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  width: 25px;
+  height: 25px;
+  opacity: 0;
   color: var(--text-secondary);
 }
 
-.chat-panel .chat-icon,
-.chat-panel .chat-live {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  color: var(--text-secondary);
-}
-
-.chat-panel .chat-live {
-  width: auto;
-  padding: 0 8px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.chat-live[data-live="true"] {
-  color: var(--green);
-}
-
-.chat-panel :is(.chat-live, .chat-icon):hover,
+.chat-log .chat-icon:hover,
 .chat-delivery:hover {
   background: var(--gray-soft);
   color: var(--text-primary);
@@ -204,12 +132,6 @@
   color: #eff5ff;
   padding: 10px 15px;
   white-space: pre-wrap;
-}
-
-.chat-log .chat-icon {
-  width: 25px;
-  height: 25px;
-  opacity: 0;
 }
 
 .chat-mine .chat-icon {
@@ -352,7 +274,7 @@
 /* The composer stays put as the conversation scrolls. */
 .chat-foot {
   flex: none;
-  padding: 0 20px 20px;
+  padding: 0 var(--gutter) 20px;
 }
 
 .chat-composer {
@@ -489,9 +411,6 @@
       border-color 150ms,
       box-shadow 150ms;
   }
-  .chat-panel[open] {
-    animation: chat-open 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
   .chat-mine,
   .chat-reply,
   .chat-trace[open] li {
@@ -512,12 +431,6 @@
   }
 }
 
-@keyframes chat-open {
-  from {
-    transform: translateX(24px);
-    opacity: 0.3;
-  }
-}
 @keyframes chat-rise {
   from {
     transform: translateY(8px);

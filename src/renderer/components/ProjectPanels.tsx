@@ -101,7 +101,16 @@ export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) 
 }
 
 export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
-  const { activeTab, setActiveTab, kpis, direct, showContainers, search, setSearch } = dashboard;
+  const {
+    activeTab,
+    setActiveTab,
+    kpis,
+    direct,
+    showTerminals,
+    showContainers,
+    search,
+    setSearch,
+  } = dashboard;
 
   return (
     <div className="toolbar">
@@ -121,13 +130,13 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
           Workspaces
           <span className="tab-count">{kpis.totalWorkspaces}</span>
         </button>
-        {(!direct || kpis.totalTerminals > 0) && (
+        {showTerminals && (
           <button
             type="button"
             className={`tab-btn ${activeTab === 'terminals' ? 'active' : ''}`}
             onClick={() => setActiveTab('terminals')}
           >
-            Terminals
+            Terminal list
             <span className="tab-count">{kpis.totalTerminals}</span>
           </button>
         )}
@@ -150,7 +159,9 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={
-            direct ? 'Filter workspaces…' : 'Filter workspaces, terminals, containers...'
+            direct && !showTerminals
+              ? 'Filter workspaces…'
+              : 'Filter workspaces, terminals, containers...'
           }
         />
       </div>
@@ -159,7 +170,8 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
 }
 
 export function ProjectTerminals({ dashboard, selectedProject }: ProjectViewProps) {
-  const { activeTab, filteredTerminals, setInspector, setPendingCloseTerminal } = dashboard;
+  const { activeTab, sessionTabs, setPendingCloseTerminal } = dashboard;
+  const filteredTerminals = sessionTabs.filtered;
 
   return (
     <>
@@ -188,7 +200,7 @@ export function ProjectTerminals({ dashboard, selectedProject }: ProjectViewProp
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredTerminals.map(({ terminal, workspaceName }) => (
+                  {filteredTerminals.map(({ terminal, workspaceName, workspaceId }) => (
                     <tr key={terminal.handle}>
                       <td>
                         <div className="cell-primary">{terminal.title}</div>
@@ -231,12 +243,7 @@ export function ProjectTerminals({ dashboard, selectedProject }: ProjectViewProp
                             type="button"
                             className="btn btn-sm"
                             onClick={() =>
-                              setInspector({
-                                kind: 'terminal',
-                                projectId: selectedProject.id,
-                                terminal,
-                                workspaceName,
-                              })
+                              sessionTabs.openSession(terminal, workspaceName, workspaceId)
                             }
                           >
                             Screen
@@ -250,7 +257,13 @@ export function ProjectTerminals({ dashboard, selectedProject }: ProjectViewProp
                                 ? 'Remove from card (keeps log in History)'
                                 : 'Close terminal in Orca'
                             }
-                            onClick={() => setPendingCloseTerminal({ terminal, workspaceName })}
+                            onClick={() =>
+                              setPendingCloseTerminal({
+                                projectId: selectedProject.id,
+                                terminal,
+                                workspaceName,
+                              })
+                            }
                           >
                             <X size={13} />
                           </button>

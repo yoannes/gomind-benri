@@ -1,7 +1,3 @@
-.drawer.terminal-drawer {
-  width: min(880px, 88vw);
-}
-
 .xterm-host {
   flex: 1;
   min-height: 0;
