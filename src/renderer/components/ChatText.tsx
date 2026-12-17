@@ -1,0 +1,130 @@
+// Adapted from Bruno Delorence's Chat Panel (MIT, see THIRD_PARTY_NOTICES.md).
+
+import { createContext, type MouseEvent, type ReactNode, useContext, useState } from 'react';
+import Markdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { hasControlCharacters } from '../../shared/control-characters';
+
+function isWebUrl(value: string) {
+  return (
+    /^https?:\/\/[^\s/?#\\][^\s\\]*$/i.test(value) &&
+    !hasControlCharacters(value) &&
+    URL.canParse(value)
+  );
+}
+
+function ChatLink({ href, children }: { href: string; children: ReactNode }) {
+  const [failed, setFailed] = useState(false);
+
+  async function open(event: MouseEvent<HTMLAnchorElement>) {
+    event.preventDefault();
+    try {
+      const result = await window.benri.openExternalUrl(href);
+      setFailed(!result.ok);
+    } catch {
+      setFailed(true);
+    }
+  }
+
+  return (
+    <>
+      <a
+        href={href}
+        title={href}
+        onClick={open}
+        onAuxClick={(event) => {
+          if (event.button === 1) void open(event);
+        }}
+      >
+        {children}
+      </a>
+      {failed && (
+        <span className="chat-failed" role="alert">
+          {' '}
+          Could not open link.
+        </span>
+      )}
+    </>
+  );
+}
+
+// GFM skips inline code. Keep code literal inside blocks and existing links,
+// including when a link label contains nested formatting.
+const LiteralCode = createContext(false);
+
+// Transcript content comes from the remote host. Keep rendering inert and avoid remote media.
+const markdownComponents: Components = {
+  img: ({ alt }) => <span>{alt || '[Image]'}</span>,
+  a: ({ href, children }) => (
+    <LiteralCode value>
+      {href && isWebUrl(href) ? (
+        <ChatLink href={href}>{children}</ChatLink>
+      ) : (
+        <span>{children}</span>
+      )}
+    </LiteralCode>
+  ),
+  pre: ({ children }) => (
+    <pre>
+      <LiteralCode value>{children}</LiteralCode>
+    </pre>
+  ),
+  code: function Code({ children, className }) {
+    const literal = useContext(LiteralCode);
+    return (
+      <code className={className}>
+        {!literal && typeof children === 'string' && isWebUrl(children) ? (
+          <ChatLink href={children}>{children}</ChatLink>
+        ) : (
+          children
+        )}
+      </code>
+    );
+  },
+  table: ({ children }) => (
+    <div className="chat-table">
+      <table>{children}</table>
+    </div>
+  ),
+};
+
+const openingBracket: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+// Keep balanced delimiters in URLs such as /wiki/Name_(topic) and IPv6 hosts.
+function proseUrl(token: string) {
+  let end = token.length;
+  while (end && '.,!?;:'.includes(token[end - 1])) end--;
+  const url = token.slice(0, end);
+  const close = url[end - 1];
+  const open = openingBracket[close];
+  if (!open) return url;
+  return url.split(close).length > url.split(open).length ? url.slice(0, -1) : url;
+}
+
+// User messages keep their literal formatting, including Markdown punctuation.
+function plainText(text: string) {
+  const parts: ReactNode[] = [];
+  let offset = 0;
+  for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"'`]+/gi)) {
+    const url = proseUrl(match[0]);
+    if (!isWebUrl(url)) continue;
+    parts.push(
+      text.slice(offset, match.index),
+      <ChatLink key={match.index} href={url}>
+        {url}
+      </ChatLink>
+    );
+    offset = match.index + url.length;
+  }
+  parts.push(text.slice(offset));
+  return parts;
+}
+
+export function ChatText({ text, markdown }: { text: string; markdown?: boolean }) {
+  if (!markdown) return plainText(text);
+  return (
+    <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents} skipHtml>
+      {text}
+    </Markdown>
+  );
+}

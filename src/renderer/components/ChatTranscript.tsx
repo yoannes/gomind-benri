@@ -12,9 +12,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
-import Markdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import type { AgentTranscriptEntry } from '../../shared/types';
+import { ChatText } from './ChatText';
 
 type Tool = { key: string; name: string; state: string };
 type Block = { key: string } & (
@@ -98,31 +97,6 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-// Transcript content comes from the remote host. Keep rendering inert and avoid remote media.
-const markdownComponents: Components = {
-  img: ({ alt }) => <span>{alt || '[Image]'}</span>,
-  a: ({ href, children }) =>
-    href && /^https?:\/\//i.test(href) ? (
-      <a
-        href={href}
-        title={href}
-        onClick={(event) => {
-          event.preventDefault();
-          void window.benri.openExternalUrl(href);
-        }}
-      >
-        {children}
-      </a>
-    ) : (
-      <span>{children}</span>
-    ),
-  table: ({ children }) => (
-    <div className="chat-table">
-      <table>{children}</table>
-    </div>
-  ),
-};
-
 const Message = memo(function Message({ role, text }: { role: string; text: string }) {
   const mine = role === 'user';
   return (
@@ -130,16 +104,16 @@ const Message = memo(function Message({ role, text }: { role: string; text: stri
       {role === 'question' || role === 'approval' ? (
         <div className="chat-past-request">
           <small>{role === 'question' ? 'Question' : 'Approval request'}</small>
-          {text}
+          <ChatText text={text} />
         </div>
       ) : mine ? (
-        <div className="chat-bubble">{text}</div>
+        <div className="chat-bubble">
+          <ChatText text={text} />
+        </div>
       ) : (
         <div className="chat-markdown">
           {role !== 'assistant' && <small>{role}</small>}
-          <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents} skipHtml>
-            {text}
-          </Markdown>
+          <ChatText text={text} markdown />
         </div>
       )}
       <CopyButton text={text} label="Copy message" />

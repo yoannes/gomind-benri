@@ -23,7 +23,7 @@
   border-radius: 7px;
 }
 
-.chat-panel :is(button, summary, select):focus-visible {
+.chat-panel :is(a, button, summary, select):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -166,8 +166,12 @@
 .chat-markdown :where(li) + li {
   margin-top: 3px;
 }
-.chat-markdown a {
+.chat-log a {
   color: #8ab5ff;
+  text-underline-offset: 3px;
+}
+.chat-log a:hover {
+  color: var(--text-primary);
 }
 .chat-markdown :is(blockquote, small) {
   color: var(--text-secondary);
@@ -189,6 +193,9 @@
   padding: 2px 5px;
   border-radius: 5px;
   color: #c7d8f3;
+}
+.chat-markdown a code {
+  color: inherit;
 }
 
 .chat-markdown pre,

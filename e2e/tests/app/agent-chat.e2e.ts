@@ -113,7 +113,42 @@ async function openProject(
   await electron.keyboard.press('Escape');
 }
 
-test('steers a queued Benri message from the live chat', {
+const reviewUrl = 'https://example.test/pull/42?tab=files&view=full#diff';
+const docsUrl = 'https://example.test/Guide_(API)';
+
+async function checkLinks(screen: Screen, electron: Electron) {
+  // Replace only the OS handoff. The click still crosses the preload and IPC.
+  await electron.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    const openExternal = async (url: string) => {
+      opened.push(url);
+      if (opened.length === 1) throw new Error('Browser unavailable');
+    };
+    Object.defineProperty(shell, 'openExternal', {
+      value: Object.assign(openExternal, { opened }),
+    });
+  });
+  const history = screen.getByRole('region', 'Message history');
+  const code = history.getByRole('link', reviewUrl);
+  await expect(history.getByRole('link')).toHaveCount(4);
+  await expect(history.getByRole('link', docsUrl)).toHaveAttribute('href', docsUrl);
+  await expect(history.getByRole('link', 'Notes')).toHaveAttribute(
+    'href',
+    'https://example.test/notes'
+  );
+  await expect(history.getByRole('link', 'http://example.test/demo')).toBeVisible();
+  await expect(history).toContainText('https://example.test/block');
+  await expect(history.getByRole('image')).toHaveCount(0);
+  await code.tap();
+  await expect(history.getByRole('alert')).toContainText('Could not open link');
+  await code.tap();
+  await expect(history.getByRole('alert')).toHaveCount(0);
+  const opened = await electron.evaluate(({ shell }) => Reflect.get(shell.openExternal, 'opened'));
+  expect(opened).toEqual([reviewUrl, reviewUrl]);
+  await expect(electron).toHaveURL(/\/dist\/index\.html$/);
+}
+
+test('steers a queued Benri message from the live chat and opens web links externally', {
   tags: ['app', 'terminals', 'relay'],
   platforms: ['electron'],
 }, async ({ screen, electron }) => {
@@ -121,7 +156,12 @@ test('steers a queued Benri message from the live chat', {
   const ssh = await startLoopbackSshServer(root);
   try {
     const repo = createGitRepoFixture(ssh.remoteHome);
-    const text = 'Reviewing the workspace.';
+    const text = [
+      `Check (\`${reviewUrl}\`). [Notes](https://example.test/notes) or http://example.test/demo.`,
+      '[Local](file:///example) [Unsafe](javascript:alert) ![Diagram](https://example.test/image)',
+      '`curl https://example.test/command`',
+      '```\nhttps://example.test/block\n```',
+    ].join('\n\n');
     writeFileSync(
       path.join(ssh.localBinDir, 'claude'),
       `#!/bin/sh
@@ -141,7 +181,7 @@ while [ -d "$HOME" ]; do sleep 1; done
     );
     await openProject(screen, electron, ssh, repo.repoPath);
     await screen.getByRole('article', 'demo-app-feature').getByRole('button', 'Agent').tap();
-    const initial = 'Review the workspace.';
+    const initial = `Read (${docsUrl}).`;
     await screen.getByLabel('Initial prompt').fill(initial);
     await screen.getByLabel('Title (optional)').fill('Local review');
     await screen.getByRole('button', 'Start in Benri').tap();
@@ -151,6 +191,7 @@ while [ -d "$HOME" ]; do sleep 1; done
       'aria-description',
       /1 session · Claude · Working/
     );
+    await checkLinks(screen, electron);
 
     const composer = screen.getByLabel('Message Claude');
     await composer.fill('Change direction');
