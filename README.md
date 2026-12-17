@@ -6,6 +6,14 @@ Benri is an open-source desktop app for monitoring remote development environmen
 
 *The dashboard above uses simulated data.*
 
+## Why we built Benri
+
+A quiet terminal can mean an AI coding agent is running tests. It can also mean the agent is waiting for an answer. With several agents working in parallel across remote servers, we wanted to tell the difference without checking every SSH session.
+
+We built Benri to show each Git worktree alongside its agents and containers. From one dashboard, we can see which agents need input, spot an unhealthy container and open its logs.
+
+## What you need
+
 Start with SSH access to a Git checkout. You can monitor worktrees without a GoMind account, Orca or a container runtime. Add integrations as you need them.
 
 | To see or do this | What you need |
