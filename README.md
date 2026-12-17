@@ -189,6 +189,12 @@ Set `workspaceCreate.skill.default` to the skill directory name to preselect it 
 
 If startup fails, **Retry skill** targets the existing checkout. If prompt delivery is uncertain, inspect the workspace before sending another request. Benri never automatically repeats a launch.
 
+## Remove a workspace
+
+After a successful removal, Benri remembers **Run archive hooks**, **Delete local branch if merged** and **Force remove** on this device for the project and GoMind user. Canceling or failing to remove a workspace leaves the saved choices unchanged.
+
+Review **Force remove** before confirming. It can discard uncommitted and untracked files. If an archive hook fails, the option to continue applies only to that removal.
+
 ## Package macOS DMG
 
 When the owner merges a [release PR](RELEASING.md#create-the-draft), GitHub Actions tags the checked commit and prepares a draft GitHub Release for manual publication. Use the following commands to test packaging locally on an Apple Silicon Mac. They do not publish a release.

@@ -187,7 +187,11 @@ export function useDashboard() {
     );
     setSkillRun((prev) => (prev?.workspace?.id === workspace.id ? null : prev));
   };
-  const workspaceRemoval = useWorkspaceRemoval(selectedProject?.id, clearRemovedWorkspaceUi);
+  const workspaceRemoval = useWorkspaceRemoval(
+    selectedProject,
+    selectedGomindUser?.id,
+    clearRemovedWorkspaceUi
+  );
 
   const prUrls = useMemo(() => {
     const urls: string[] = [];

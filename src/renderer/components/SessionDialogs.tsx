@@ -93,9 +93,13 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           onConfirm={handleConfirmCloseTerminal}
         />
       )}
-      {pendingRemoveWorkspace && selectedProject?.id === pendingRemoveWorkspace.projectId && (
+      {pendingRemoveWorkspace && (
         <ConfirmRemoveWorkspaceModal
-          key={`${pendingRemoveWorkspace.projectId}:${pendingRemoveWorkspace.workspace.id}`}
+          key={JSON.stringify([
+            pendingRemoveWorkspace.choiceKey,
+            pendingRemoveWorkspace.workspace.id,
+          ])}
+          choiceKey={pendingRemoveWorkspace.choiceKey}
           target={pendingRemoveWorkspace}
           onCancel={() => setPendingRemoveWorkspace(null)}
           onConfirm={handleConfirmRemoveWorkspace}

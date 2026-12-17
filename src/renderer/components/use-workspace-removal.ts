@@ -1,5 +1,10 @@
-import { useCallback, useRef, useState } from 'react';
-import type { WorkspaceRemoveRequest, WorkspaceRemoveResult } from '../../shared/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  ProjectConfig,
+  WorkspaceRemoveRequest,
+  WorkspaceRemoveResult,
+} from '../../shared/types';
+import { removalChoiceKey } from '../workspace-preferences';
 import type { PendingRemoveWorkspace } from './ConfirmRemoveWorkspaceModal';
 
 export interface WorkspaceRemovalNotice {
@@ -16,12 +21,28 @@ type RemoveOptions = Pick<
 >;
 
 export function useWorkspaceRemoval(
-  projectId: string | undefined,
+  project: ProjectConfig | null,
+  userId: string | undefined,
   onRemoved: (target: PendingRemoveWorkspace) => void
 ) {
-  const [pending, setPending] = useState<PendingRemoveWorkspace | null>(null);
+  const [selection, setSelection] = useState<
+    (PendingRemoveWorkspace & { choiceKey: string }) | null
+  >(null);
   const [notices, setNotices] = useState<WorkspaceRemovalNotice[]>([]);
   const seq = useRef(0);
+  const choiceKey = project && removalChoiceKey(project, userId);
+  const pending = selection?.choiceKey === choiceKey ? selection : null;
+
+  // Never switch to a different user's saved options inside an open confirmation.
+  useEffect(() => {
+    if (selection && !pending) setSelection(null);
+  }, [selection, pending]);
+
+  function setPending(target: PendingRemoveWorkspace | null) {
+    setSelection(
+      target && choiceKey && target.projectId === project?.id ? { ...target, choiceKey } : null
+    );
+  }
 
   const dismissNotice = useCallback((id: string) => {
     setNotices((prev) => prev.filter((item) => item.id !== id));
@@ -38,11 +59,7 @@ export function useWorkspaceRemoval(
       ...options,
     });
     if (result.ok) {
-      setPending((prev) =>
-        prev?.projectId === target.projectId && prev.workspace.id === target.workspace.id
-          ? null
-          : prev
-      );
+      setSelection((prev) => (prev === target ? null : prev));
       onRemoved(target);
       seq.current += 1;
       const notice: WorkspaceRemovalNotice = {
@@ -61,7 +78,7 @@ export function useWorkspaceRemoval(
     pending,
     setPending,
     confirm,
-    notices: notices.filter((item) => item.projectId === projectId),
+    notices: notices.filter((item) => item.projectId === project?.id),
     dismissNotice,
   };
 }

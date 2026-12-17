@@ -4,12 +4,14 @@ import {
   type ProjectConfig,
   type SkillSelection,
   type TaskWorkspaceResult,
+  type WorkspaceRemoveRequest,
+  type WorkspaceRemoveResult,
 } from '../shared/types';
 
 type Catalog = Awaited<ReturnType<BenriApi['listProjectSkills']>>;
 type SkillChoice = Omit<SkillSelection, 'arguments'>;
 
-function projectPrefix(kind: 'skillChoice', projectId: string) {
+function projectPrefix(kind: 'skillChoice' | 'workspaceRemoval', projectId: string) {
   return `benri:${kind}:v1:${JSON.stringify(projectId)}:`;
 }
 
@@ -17,6 +19,12 @@ export function skillChoiceKey(project: ProjectConfig, collection: string, userI
   return (
     projectPrefix('skillChoice', project.id) +
     JSON.stringify([project.createdAt, collection, userId])
+  );
+}
+
+export function removalChoiceKey(project: ProjectConfig, userId?: string) {
+  return (
+    projectPrefix('workspaceRemoval', project.id) + JSON.stringify([project.createdAt, userId])
   );
 }
 
@@ -85,13 +93,32 @@ export function readSkillChoice(key: string, project: ProjectConfig, catalog: Ca
   return parseSkillChoice(readChoice(key), project, catalog);
 }
 
+type RemovalChoice = Required<Pick<WorkspaceRemoveRequest, 'runHooks' | 'deleteBranch' | 'force'>>;
+
+export function readRemovalChoice(key: string): RemovalChoice {
+  const saved = readChoice(key);
+  if (
+    saved &&
+    typeof saved === 'object' &&
+    'runHooks' in saved &&
+    typeof saved.runHooks === 'boolean' &&
+    'deleteBranch' in saved &&
+    typeof saved.deleteBranch === 'boolean' &&
+    'force' in saved &&
+    typeof saved.force === 'boolean'
+  ) {
+    return { runHooks: saved.runHooks, deleteBranch: saved.deleteBranch, force: saved.force };
+  }
+  return { runHooks: true, deleteBranch: false, force: false };
+}
+
 // A late success must not replace a newer choice or restore a deleted project's settings.
 let nextSubmission = 0;
 const lastSuccess = new Map<string, number>();
 
 async function rememberChoice<T>(
   key: string,
-  choice: SkillChoice,
+  choice: SkillChoice | RemovalChoice,
   operation: Promise<T>,
   succeeded: (result: T) => boolean
 ) {
@@ -119,9 +146,18 @@ export function rememberSkillChoice(
   );
 }
 
+export function rememberRemovalChoice(
+  key: string,
+  { runHooks, deleteBranch, force }: RemovalChoice,
+  removal: Promise<WorkspaceRemoveResult>
+) {
+  return rememberChoice(key, { runHooks, deleteBranch, force }, removal, (result) => result.ok);
+}
+
 export function forgetWorkspaceChoices(projectId: string) {
   const skill = projectPrefix('skillChoice', projectId);
-  const belongsToProject = (key: string) => key.startsWith(skill);
+  const removal = projectPrefix('workspaceRemoval', projectId);
+  const belongsToProject = (key: string) => key.startsWith(skill) || key.startsWith(removal);
   for (const key of lastSuccess.keys()) {
     if (belongsToProject(key)) lastSuccess.delete(key);
   }

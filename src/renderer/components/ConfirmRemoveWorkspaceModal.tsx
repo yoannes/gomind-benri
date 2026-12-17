@@ -8,6 +8,7 @@ import type {
   WorkspaceRemoveRequest,
   WorkspaceRemoveResult,
 } from '../../shared/types';
+import { readRemovalChoice, rememberRemovalChoice } from '../workspace-preferences';
 import './remove-workspace-modal.css';
 
 export interface PendingRemoveWorkspace {
@@ -26,6 +27,7 @@ type RemoveOptions = Pick<
 
 interface Props {
   target: PendingRemoveWorkspace;
+  choiceKey: string;
   onCancel: () => void;
   onConfirm: (options: RemoveOptions) => Promise<WorkspaceRemoveResult>;
 }
@@ -79,9 +81,15 @@ function containerSummaryLabel(total: number, running: number): string {
   return `${count} ${state} container${count === 1 ? '' : 's'}`;
 }
 
-function submitLabel(busy: boolean, willRunHooks: boolean, isFolder: boolean): string {
+function submitLabel(
+  busy: boolean,
+  willRunHooks: boolean,
+  isFolder: boolean,
+  force: boolean
+): string {
   if (busy) return willRunHooks ? 'Running hooks & removing…' : 'Removing…';
-  return isFolder ? 'Remove folder workspace' : 'Remove workspace';
+  if (isFolder) return 'Remove folder workspace';
+  return force ? 'Force remove workspace' : 'Remove workspace';
 }
 
 function workspaceLabel(workspace: OrcaWorkspaceInfo): string {
@@ -278,7 +286,7 @@ function RemoveOptionsPanel({
         <OptionCheckbox
           checked={force}
           disabled={busy}
-          highlight={failureCode === 'uncommitted_changes' && !force}
+          highlight={force || failureCode === 'uncommitted_changes'}
           title="Force remove"
           hint={
             isOrca
@@ -292,16 +300,15 @@ function RemoveOptionsPanel({
   );
 }
 
-export function ConfirmRemoveWorkspaceModal({ target, onCancel, onConfirm }: Props) {
+export function ConfirmRemoveWorkspaceModal({ target, choiceKey, onCancel, onConfirm }: Props) {
   const { workspace, task, supportsArchiveHooks } = target;
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelBtn = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const descId = useId();
 
-  const [runHooks, setRunHooks] = useState(supportsArchiveHooks);
-  const [deleteBranch, setDeleteBranch] = useState(false);
-  const [force, setForce] = useState(false);
+  const [choice, setChoice] = useState(() => readRemovalChoice(choiceKey));
+  const { runHooks, deleteBranch, force } = choice;
   const [allowFailedArchiveHook, setAllowFailedArchiveHook] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ code: WorkspaceRemoveErrorCode; error: string } | null>(
@@ -326,7 +333,7 @@ export function ConfirmRemoveWorkspaceModal({ target, onCancel, onConfirm }: Pro
   }, []);
 
   const handleToggleRunHooks = (next: boolean) => {
-    setRunHooks(next);
+    setChoice({ ...choice, runHooks: next });
     if (!next) setAllowFailedArchiveHook(false);
   };
 
@@ -335,14 +342,15 @@ export function ConfirmRemoveWorkspaceModal({ target, onCancel, onConfirm }: Pro
     if (busy) return;
     setBusy(true);
     setFailure(null);
+    // Keep hidden preferences for the next worktree, but never send them for this one.
     const options: RemoveOptions = {
-      force,
+      force: !summary.isFolder && force,
       deleteBranch: !summary.isFolder && Boolean(workspace.branch) && deleteBranch,
       runHooks: willRunHooks,
       allowFailedArchiveHook: willRunHooks && allowFailedArchiveHook,
     };
     try {
-      const res = await onConfirm(options);
+      const res = await rememberRemovalChoice(choiceKey, choice, onConfirm(options));
       if (!res.ok) setFailure({ code: res.code, error: res.error });
     } catch (err) {
       setFailure({
@@ -422,8 +430,8 @@ export function ConfirmRemoveWorkspaceModal({ target, onCancel, onConfirm }: Pro
           failureCode={failure?.code ?? null}
           busy={busy}
           onToggleRunHooks={handleToggleRunHooks}
-          onToggleDeleteBranch={setDeleteBranch}
-          onToggleForce={setForce}
+          onToggleDeleteBranch={(next) => setChoice({ ...choice, deleteBranch: next })}
+          onToggleForce={(next) => setChoice({ ...choice, force: next })}
           onToggleAllowFailedHook={setAllowFailedArchiveHook}
         />
 
@@ -440,7 +448,7 @@ export function ConfirmRemoveWorkspaceModal({ target, onCancel, onConfirm }: Pro
           </button>
           <button type="submit" className="btn btn-danger" disabled={busy}>
             {busy ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
-            {submitLabel(busy, willRunHooks, summary.isFolder)}
+            {submitLabel(busy, willRunHooks, summary.isFolder, force)}
           </button>
         </footer>
       </form>
