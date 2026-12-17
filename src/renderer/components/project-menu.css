@@ -1,0 +1,201 @@
+.project-menu-toggle {
+  position: absolute;
+  right: 8px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.project-menu-toggle:hover,
+.project-menu-toggle:has(+ :popover-open) {
+  color: var(--text-primary);
+  background: var(--gray-soft);
+}
+
+.project-menu,
+.project-accounts {
+  position: fixed;
+  inset: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px #0007;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Each native popover uses its own button as the implicit anchor. */
+.project-menu {
+  position-area: bottom span-left;
+  position-try-order: most-height;
+  position-try-fallbacks: flip-block;
+  justify-self: end;
+  margin: 6px 0;
+  width: 240px;
+  max-height: calc(100% - 12px);
+  padding: 5px;
+}
+
+.project-menu-status {
+  display: grid;
+  gap: 6px;
+  padding: 6px 9px 10px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-menu-status > div,
+.project-menu-status > div > span,
+.project-menu > button,
+.account-icons,
+.account-heading,
+.project-accounts dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-menu-status > div {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.project-menu-status strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.project-menu-status svg {
+  flex: none;
+}
+
+.project-health {
+  text-transform: capitalize;
+}
+
+.project-services svg {
+  width: 13px;
+  height: 13px;
+}
+
+.project-menu > button {
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.project-menu > button:hover,
+.project-menu .accounts-toggle:has(+ :popover-open) {
+  background: var(--bg-card-hover);
+}
+
+.project-menu hr {
+  margin: 5px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.project-menu .project-delete {
+  color: var(--red);
+}
+
+.project-menu .project-delete:hover {
+  background: var(--red-soft);
+}
+
+.account-icons {
+  gap: 4px;
+  margin-left: auto;
+}
+
+.account-icons svg,
+.project-accounts dt svg {
+  width: 15px;
+  height: 15px;
+}
+
+.project-menu .gomind-mark {
+  color: var(--purple);
+}
+
+.project-accounts {
+  position-area: right;
+  margin: 0 12px;
+  padding: 0;
+  width: 320px;
+  max-height: calc(100vh - 16px);
+}
+
+.project-accounts section {
+  padding: 14px 16px;
+}
+
+.project-accounts section + section {
+  border-top: 1px solid var(--border);
+}
+
+.account-heading {
+  margin-bottom: 10px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.account-heading button {
+  margin-left: auto;
+  padding: 2px 0;
+  color: var(--accent-hover);
+  background: none;
+  border: none;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.account-heading button:hover {
+  text-decoration: underline;
+}
+
+.gomind-identity strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.project-accounts dl {
+  display: grid;
+  gap: 11px;
+  margin: 0;
+}
+
+.project-accounts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-accounts dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-menu .spin {
+    animation: none;
+  }
+}

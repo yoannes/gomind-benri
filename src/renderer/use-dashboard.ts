@@ -435,8 +435,6 @@ export function useDashboard() {
     };
   }, [snapshot, allTerminalsFlat, projectContainers]);
 
-  const isSelectedPolling = selectedProject ? pollingIds.has(selectedProject.id) : false;
-
   const handleConfirmCloseTerminal = async () => {
     if (!selectedProject || !pendingCloseTerminal) {
       return { ok: false, error: 'No terminal selected.' };
@@ -459,7 +457,7 @@ export function useDashboard() {
     setSettings,
     snapshots,
     selectedId,
-    setSelectedId,
+    selectProject: setSelectedId,
     handleToggleAutoRefresh,
     autoRefresh,
     selectedProject,
@@ -467,8 +465,8 @@ export function useDashboard() {
     snapshot,
     tasksSnap,
     setSkillRun,
-    selectedGomindStatus,
-    isSelectedPolling,
+    gomindStatuses,
+    pollingIds,
     setHistoryOpen,
     handleDeleteProject,
     direct,

@@ -1,7 +1,7 @@
 import { Plus } from 'lucide-react';
 import { lazy, Suspense } from 'react';
 import { BenriMark } from './components/BenriBrand';
-import { ProjectHeader } from './components/ProjectHeader';
+import { HostStrip } from './components/HostStrip';
 import {
   DashboardToolbar,
   ProjectAlerts,
@@ -13,7 +13,6 @@ import { SessionDialogs } from './components/SessionDialogs';
 import { UsageFooter } from './components/UsageFooter';
 import { WorkspaceNotices } from './components/WorkspaceCreation';
 import { WorkspaceSection } from './components/WorkspaceSection';
-import { formatTime } from './format-time';
 import { type ProjectViewProps, useDashboard } from './use-dashboard';
 
 const ProjectSettings = lazy(() =>
@@ -28,12 +27,6 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
     snapshot,
     tasksSnap,
     setSkillRun,
-    selectedGomindStatus,
-    autoRefresh,
-    isSelectedPolling,
-    setHistoryOpen,
-    setSettings,
-    handleDeleteProject,
   } = dashboard;
 
   return (
@@ -49,18 +42,7 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
             setSkillRun({ projectId: selectedProject.id, task, workspace, previous });
         }}
       />
-      <ProjectHeader
-        key={selectedProject.id}
-        project={selectedProject}
-        snapshot={snapshot}
-        gomind={selectedGomindStatus}
-        autoRefresh={autoRefresh}
-        polling={isSelectedPolling}
-        updatedAt={formatTime(snapshot?.fetchedAt)}
-        onHistory={() => setHistoryOpen(true)}
-        onSettings={(section) => setSettings({ project: selectedProject, section })}
-        onDelete={() => void handleDeleteProject(selectedProject)}
-      />
+      {snapshot?.host && <HostStrip host={snapshot.host} />}
 
       <div className="main-scroll">
         {/* Connection / Runtime alerts */}

@@ -1,20 +1,22 @@
 import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
-import type { ProjectOverallHealth, ProjectSnapshot } from '../../shared/types';
+import type { ProjectConfig, ProjectSnapshot } from '../../shared/types';
 import type { Dashboard } from '../use-dashboard';
 import { SidebarBrand } from './BenriBrand';
+import { ProjectMenu } from './ProjectMenu';
 import { ProjectHealthDot } from './StatusBadge';
+import './project-sidebar.css';
 
 function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; direct: boolean }) {
   const { wsCount, containerOk, containerTotal, termCount } = projectMetrics(snap);
 
   return (
-    <div className="project-metrics">
+    <span className="project-metrics">
       <span className="project-metric-pill" title="Workspaces">
         <FolderGit2 size={11} />
         {snap ? wsCount : '—'}
       </span>
-      {!direct && (
-        <span className="project-metric-pill" title="Orca Terminals">
+      {(!direct || termCount > 0) && (
+        <span className="project-metric-pill" title="Terminals">
           <TerminalIcon size={11} />
           {snap ? termCount : '—'}
         </span>
@@ -25,7 +27,7 @@ function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; d
           {snap ? `${containerOk}/${containerTotal}` : '—'}
         </span>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -47,16 +49,69 @@ function projectMetrics(snap: ProjectSnapshot | undefined) {
   return { wsCount, containerOk, containerTotal, termCount };
 }
 
-export function ProjectSidebar({ dashboard }: { dashboard: Dashboard }) {
-  const {
-    projects,
-    setSettings,
-    snapshots,
-    selectedId,
-    setSelectedId,
-    handleToggleAutoRefresh,
-    autoRefresh,
-  } = dashboard;
+type SidebarState = Pick<
+  Dashboard,
+  | 'projects'
+  | 'snapshots'
+  | 'selectedId'
+  | 'selectProject'
+  | 'gomindStatuses'
+  | 'pollingIds'
+  | 'setHistoryOpen'
+  | 'setSettings'
+  | 'handleDeleteProject'
+  | 'handleToggleAutoRefresh'
+  | 'autoRefresh'
+>;
+
+function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard: SidebarState }) {
+  const { selectProject } = dashboard;
+  const snapshot = dashboard.snapshots[project.id];
+  const selected = dashboard.selectedId === project.id;
+  const address = `${project.sshUser ? `${project.sshUser}@` : ''}${project.serverAddress}`;
+
+  return (
+    <li>
+      <div className="project-card">
+        <button
+          type="button"
+          className="project-item"
+          aria-current={selected}
+          title={`Show ${project.name} dashboard · ${address}`}
+          onClick={() => selectProject(project.id)}
+        >
+          <span className="project-item-top">
+            <span className="project-name-row">
+              <ProjectHealthDot health={snapshot?.overallHealth ?? 'loading'} />
+              <span className="project-name">{project.name}</span>
+            </span>
+            <span className="badge badge-gray" style={{ fontSize: 10 }}>
+              {project.connectionType === 'tailscale' ? 'TS' : 'SSH'}
+            </span>
+          </span>
+          <span className="project-addr">{address}</span>
+          <ProjectMetrics snap={snapshot} direct={Boolean(project.repositoryPath)} />
+        </button>
+        <ProjectMenu
+          project={project}
+          snapshot={snapshot}
+          gomind={dashboard.gomindStatuses[project.id]}
+          polling={dashboard.pollingIds.has(project.id)}
+          autoRefresh={dashboard.autoRefresh}
+          onHistory={() => {
+            if (!selected) selectProject(project.id);
+            dashboard.setHistoryOpen(true);
+          }}
+          onSettings={(section) => dashboard.setSettings({ project, section })}
+          onDelete={() => void dashboard.handleDeleteProject(project)}
+        />
+      </div>
+    </li>
+  );
+}
+
+export function ProjectSidebar({ dashboard }: { dashboard: SidebarState }) {
+  const { projects, setSettings, handleToggleAutoRefresh, autoRefresh } = dashboard;
 
   return (
     <aside className="sidebar">
@@ -74,44 +129,17 @@ export function ProjectSidebar({ dashboard }: { dashboard: Dashboard }) {
         </button>
       </div>
 
-      <div className="project-list">
+      <ul className="project-list" aria-label="Projects">
         {projects.length === 0 ? (
-          <div style={{ padding: '16px 8px', color: 'var(--text-muted)', fontSize: 12 }}>
+          <li style={{ padding: '16px 8px', color: 'var(--text-muted)', fontSize: 12 }}>
             No projects yet. Add a remote SSH or Tailscale server to monitor.
-          </div>
+          </li>
         ) : (
-          projects.map((proj) => {
-            const snap = snapshots[proj.id];
-            const health: ProjectOverallHealth = snap?.overallHealth ?? 'loading';
-
-            return (
-              <button
-                key={proj.id}
-                type="button"
-                className={`project-item ${proj.id === selectedId ? 'selected' : ''}`}
-                onClick={() => setSelectedId(proj.id)}
-              >
-                <div className="project-item-top">
-                  <div className="project-name-row">
-                    <ProjectHealthDot health={health} />
-                    <span className="project-name">{proj.name}</span>
-                  </div>
-                  <span className="badge badge-gray" style={{ fontSize: 10 }}>
-                    {proj.connectionType === 'tailscale' ? 'TS' : 'SSH'}
-                  </span>
-                </div>
-
-                <div className="project-addr">
-                  {proj.sshUser ? `${proj.sshUser}@` : ''}
-                  {proj.serverAddress}
-                </div>
-
-                <ProjectMetrics snap={snap} direct={Boolean(proj.repositoryPath)} />
-              </button>
-            );
-          })
+          projects.map((project) => (
+            <ProjectItem key={project.id} project={project} dashboard={dashboard} />
+          ))
         )}
-      </div>
+      </ul>
 
       <div className="sidebar-footer">
         <button

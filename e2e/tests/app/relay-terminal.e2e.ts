@@ -40,7 +40,11 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     // APP-004: Save installs compiled benri-relay, handshakes hello, and discovers Git worktrees
     await screen.getByRole('button', 'Add project').tap();
     await expect(screen.getByText('feat/e2e-demo')).toBeVisible({ timeout: 20_000 });
+    const actions = screen.getByRole('button', 'Project actions for Loopback Factory');
+    await actions.tap();
     await expect(screen.getByText(/Relay v\d+\.\d+\.\d+/)).toBeVisible({ timeout: 20_000 });
+    await electron.keyboard.press('Escape');
+    await expect(screen.getByRole('button', 'Session history')).toBeHidden();
     expect(existsSync(relayBin)).toBe(true);
 
     // APP-005: Open detached Benri PTY terminal, run a command, and observe streamed output

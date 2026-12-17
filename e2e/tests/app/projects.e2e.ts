@@ -29,7 +29,7 @@ test('validates missing repo path, creates a project, and persists across restar
     // APP-001 (happy): supply repo path, save, and verify projects.json on disk
     await screen.getByLabel('Git repository on the server').fill('/tmp/fake-repo');
     await screen.getByRole('button', 'Add project').tap();
-    await expect(screen.getByRole('button', /E2E Project/)).toBeVisible();
+    await expect(screen.getByRole('button', /^E2E Project\b/)).toBeVisible();
 
     const projectsFile = path.join(electron.userDataDir, 'projects.json');
     expect(existsSync(projectsFile)).toBe(true);
@@ -43,8 +43,25 @@ test('validates missing repo path, creates a project, and persists across restar
 
     // APP-002: persistence survives a full app restart
     await app.restart();
-    await expect(screen.getByRole('button', /E2E Project/)).toBeVisible();
+    const project = screen.getByRole('button', /^E2E Project\b/);
+    await expect(project).toBeVisible();
+    await expect(project).toHaveAttribute('aria-current', 'true');
     await expect(screen.getByText('Monitor Your Software Factory')).toHaveCount(0);
+
+    // APP-011: A disconnected project still offers its own settings and accounts.
+    const actions = screen.getByRole('button', 'Project actions for E2E Project');
+    await actions.tap();
+    await expect(screen.getByRole('button', 'Session history')).toBeVisible();
+    await expect(screen.getByRole('button', 'Delete project')).toBeVisible();
+    await screen.getByRole('button', 'Accounts').tap();
+    await expect(screen.getByRole('button', 'Manage AI providers')).toBeVisible();
+    await electron.keyboard.press('Escape');
+    await expect(screen.getByRole('button', 'Manage AI providers')).toBeHidden();
+    await screen.getByRole('button', 'Project settings').tap();
+    await expect(screen.getByLabel('Project name')).toHaveValue('E2E Project');
+    await screen.getByRole('button', 'Back to dashboard').tap();
+    await expect(project).toBeVisible();
+    await expect(screen.getByRole('button', 'Delete project')).toBeHidden();
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
