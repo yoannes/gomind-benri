@@ -13,6 +13,10 @@ if [[ ! -f "$REPO_ROOT/dist/index.html" || ! -f "$REPO_ROOT/dist-electron/electr
   exit 1
 fi
 
+if [[ -z "${BENRI_ELECTRON_BIN:-}" && -f "$REPO_ROOT/node_modules/electron/install.js" ]]; then
+  node "$REPO_ROOT/node_modules/electron/install.js"
+fi
+
 export BENRI_REPO_ROOT="$REPO_ROOT"
 cd "$E2E_DIR"
 
