@@ -1,4 +1,5 @@
 mod accounts;
+mod autopilot;
 mod claude_usage;
 mod docker;
 mod orca;
@@ -50,6 +51,81 @@ impl SubHandle {
 
 extern "C" fn on_signal(_sig: libc::c_int) {
     SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+fn str_field(msg: &Value, key: &str) -> String {
+    msg.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn dispatch_autopilot_command(
+    cmd_type: &str,
+    msg: &Value,
+    accounts: &Arc<AccountManager>,
+    subs: &mut HashMap<String, SubHandle>,
+) {
+    match cmd_type {
+        "autopilot_start" => {
+            let req_id = str_field(msg, "reqId");
+            autopilot::handle_autopilot_start(Arc::clone(accounts), req_id, msg.clone());
+        }
+        "autopilot_list" => {
+            autopilot::handle_autopilot_list(
+                str_field(msg, "reqId"),
+                str_field(msg, "ownerUserId"),
+            );
+        }
+        "autopilot_stop" => {
+            autopilot::handle_autopilot_stop(
+                str_field(msg, "reqId"),
+                str_field(msg, "ownerUserId"),
+                str_field(msg, "runId"),
+            );
+        }
+        "autopilot_resume" => {
+            let step_index = msg
+                .get("stepIndex")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(usize::MAX);
+            autopilot::handle_autopilot_resume(
+                Arc::clone(accounts),
+                str_field(msg, "reqId"),
+                str_field(msg, "ownerUserId"),
+                str_field(msg, "runId"),
+                str_field(msg, "mode"),
+                step_index,
+            );
+        }
+        "autopilot_archive" => {
+            autopilot::handle_autopilot_archive(
+                str_field(msg, "reqId"),
+                str_field(msg, "ownerUserId"),
+                str_field(msg, "runId"),
+            );
+        }
+        "subscribe_autopilot" => {
+            let sub_id = str_field(msg, "subId");
+            let run_id = str_field(msg, "runId");
+            let owner_user_id = str_field(msg, "ownerUserId");
+            if let Some(old) = subs.remove(&sub_id) {
+                old.cancel();
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            subs.insert(
+                sub_id.clone(),
+                SubHandle {
+                    stop: Arc::clone(&stop),
+                    child: Arc::new(Mutex::new(None)),
+                    terminal: None,
+                },
+            );
+            autopilot::start_autopilot_sub(sub_id, run_id, owner_user_id, stop);
+        }
+        _ => {}
+    }
 }
 
 fn parse_command(raw: &str) -> Option<Value> {
@@ -584,7 +660,9 @@ fn main() {
                 SHUTDOWN.store(true, Ordering::SeqCst);
                 break;
             }
-            _ => {}
+            other => {
+                dispatch_autopilot_command(other, &msg, &accounts, &mut subs);
+            }
         }
     }
 

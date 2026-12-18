@@ -1,0 +1,700 @@
+use super::depend::{evaluate_dependencies, probe_orca_agents, DependencyEval, OrcaAgentSample};
+use super::preflight::{prepare_flow_skills, verify_worktree_belongs_to_repo};
+use super::verdict::{
+    build_evaluator_prompt, build_step_prompt, extract_step_output_summary,
+    parse_evaluator_verdict, EvalPromptInput,
+};
+use super::{
+    eval_cwd_path, read_control, read_plan, read_run_meta, run_control_path, run_meta_path,
+    AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep, AutopilotRunMeta, DirLock,
+    EVALUATOR_TIMEOUT_SECS,
+};
+use crate::accounts::AccountManager;
+use crate::protocol::unix_ts_secs;
+use crate::sessions::{
+    ensure_dir_0700, force_stop_agent_session, read_agent_entries, read_reconciled_meta,
+    session_dir_for, spawn_agent_session, write_json_atomic, AgentAutopilotTag, InternalAgentStart,
+    SessionMeta,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+struct WorkerCtx<'a> {
+    dir: &'a Path,
+    accounts: &'a AccountManager,
+    plan: &'a AutopilotPlan,
+    expected_gen: u64,
+}
+
+struct StepFailure {
+    reason: String,
+    verdict_reason: Option<String>,
+    needs_input: bool,
+    exit_code: Option<i32>,
+}
+
+enum WaitOutcome {
+    Finished(Box<SessionMeta>),
+    Cancelled,
+    TimedOut,
+    Missing,
+}
+
+fn is_cancelled_or_stale(dir: &Path, expected_gen: u64) -> bool {
+    match read_control(dir) {
+        Some(ctrl) => ctrl.cancelled || ctrl.generation != expected_gen,
+        None => true,
+    }
+}
+
+fn account_for_harness<'a>(plan: &'a AutopilotPlan, harness: &str) -> &'a str {
+    plan.accounts.get(harness).map(String::as_str).unwrap_or("")
+}
+
+fn fail_run(ctx: &WorkerCtx<'_>, step_idx: Option<usize>, failure: StepFailure) {
+    let Ok(_lock) = DirLock::lock(ctx.dir) else {
+        return;
+    };
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return;
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return;
+    };
+    let now = unix_ts_secs();
+    if let Some(idx) = step_idx {
+        if let Some(step) = meta.steps.get_mut(idx) {
+            step.state = "failed".to_string();
+            step.error = Some(failure.reason.clone());
+            if failure.verdict_reason.is_some() {
+                step.verdict_reason = failure.verdict_reason;
+            }
+            step.needs_input = failure.needs_input;
+            if failure.exit_code.is_some() {
+                step.exit_code = failure.exit_code;
+            }
+            step.finished_at = Some(now);
+        }
+        for step in meta.steps.iter_mut().skip(idx + 1) {
+            if step.state == "pending" {
+                step.state = "skipped".to_string();
+            }
+        }
+    } else {
+        for step in &mut meta.steps {
+            if step.state == "pending" {
+                step.state = "skipped".to_string();
+            }
+        }
+    }
+    meta.status = "failed".to_string();
+    meta.pid = None;
+    meta.error = Some(failure.reason);
+    meta.updated_at = now;
+    let _ = write_json_atomic(&run_meta_path(ctx.dir), &meta);
+}
+
+fn simple_failure(reason: impl Into<String>, exit_code: Option<i32>) -> StepFailure {
+    StepFailure {
+        reason: reason.into(),
+        verdict_reason: None,
+        needs_input: false,
+        exit_code,
+    }
+}
+
+fn preceding_dependencies(plan: &AutopilotPlan, step_idx: usize) -> Vec<AutopilotDependencyTarget> {
+    let mut out = Vec::new();
+    for step in plan.steps.iter().take(step_idx) {
+        if step.step_type == "depend_on" {
+            out.extend(step.depends_on.iter().cloned());
+        }
+    }
+    out
+}
+
+fn mark_step_bypassed(ctx: &WorkerCtx<'_>, step_idx: usize, reason: String) -> bool {
+    let Ok(_lock) = DirLock::lock(ctx.dir) else {
+        return false;
+    };
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return false;
+    }
+    if let Some(mut ctrl) = read_control(ctx.dir) {
+        if ctrl.skip_wait_step == Some(step_idx) {
+            ctrl.skip_wait_step = None;
+            let _ = write_json_atomic(&run_control_path(ctx.dir), &ctrl);
+        }
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return false;
+    };
+    let now = unix_ts_secs();
+    if let Some(step) = meta.steps.get_mut(step_idx) {
+        step.state = "bypassed".to_string();
+        step.verdict_reason = Some(reason);
+        step.wait_summary = None;
+        step.needs_input = false;
+        step.error = None;
+        step.finished_at = Some(now);
+    }
+    meta.updated_at = now;
+    write_json_atomic(&run_meta_path(ctx.dir), &meta).is_ok()
+}
+
+fn update_wait_state(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    started_at: f64,
+    needs_input: bool,
+    summary: &str,
+) -> bool {
+    let Ok(_lock) = DirLock::lock(ctx.dir) else {
+        return false;
+    };
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return false;
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return false;
+    };
+    let now = unix_ts_secs();
+    if let Some(step) = meta.steps.get_mut(step_idx) {
+        step.state = "waiting".to_string();
+        step.wait_summary = Some(summary.to_string());
+        step.needs_input = needs_input;
+        step.error = None;
+        if step.started_at.is_none() {
+            step.started_at = Some(started_at);
+        }
+        step.finished_at = None;
+    }
+    meta.current_step_index = Some(step_idx);
+    meta.updated_at = now;
+    write_json_atomic(&run_meta_path(ctx.dir), &meta).is_ok()
+}
+
+fn should_skip_wait(dir: &Path, step_idx: usize) -> bool {
+    read_control(dir).is_some_and(|c| c.skip_wait_step == Some(step_idx))
+}
+
+fn wait_poll_slice(ctx: &WorkerCtx<'_>, step_idx: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline {
+        if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) || should_skip_wait(ctx.dir, step_idx) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+fn execute_depend_on_step(ctx: &WorkerCtx<'_>, step: &AutopilotPlanStep, step_idx: usize) -> bool {
+    let started_at = unix_ts_secs();
+    if step.depends_on.is_empty() {
+        return mark_step_passed(
+            ctx,
+            step_idx,
+            "No upstream workspace dependency selected.".to_string(),
+        );
+    }
+    if !update_wait_state(
+        ctx,
+        step_idx,
+        started_at,
+        false,
+        "Checking upstream workspace status…",
+    ) {
+        return false;
+    }
+
+    let mut last_state: Option<(bool, String)> = None;
+    let mut cached_orca: Vec<OrcaAgentSample> = Vec::new();
+    let mut last_orca_probe: Option<Instant> = None;
+
+    loop {
+        if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+            return false;
+        }
+        if should_skip_wait(ctx.dir, step_idx) {
+            return mark_step_bypassed(ctx, step_idx, "Wait skipped by user.".to_string());
+        }
+        if last_orca_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(4)) {
+            cached_orca = probe_orca_agents();
+            last_orca_probe = Some(Instant::now());
+        }
+        match evaluate_dependencies(
+            &step.depends_on,
+            &ctx.plan.run_id,
+            started_at,
+            &ctx.plan.owner_user_id,
+            &cached_orca,
+        ) {
+            DependencyEval::AllReady(summary) => return mark_step_passed(ctx, step_idx, summary),
+            DependencyEval::Failed(reason) => {
+                fail_run(ctx, Some(step_idx), simple_failure(reason, None));
+                return false;
+            }
+            DependencyEval::Waiting {
+                needs_input,
+                summary,
+            } => {
+                let next = (needs_input, summary);
+                if last_state.as_ref() != Some(&next) {
+                    if !update_wait_state(ctx, step_idx, started_at, next.0, &next.1) {
+                        return false;
+                    }
+                    last_state = Some(next);
+                }
+            }
+        }
+        wait_poll_slice(ctx, step_idx);
+    }
+}
+
+fn mark_step_passed(ctx: &WorkerCtx<'_>, step_idx: usize, reason: String) -> bool {
+    let Ok(_lock) = DirLock::lock(ctx.dir) else {
+        return false;
+    };
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return false;
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return false;
+    };
+    let now = unix_ts_secs();
+    if let Some(step) = meta.steps.get_mut(step_idx) {
+        step.state = "passed".to_string();
+        step.verdict_reason = Some(reason);
+        step.wait_summary = None;
+        step.needs_input = false;
+        step.error = None;
+        step.finished_at = Some(now);
+    }
+    meta.updated_at = now;
+    write_json_atomic(&run_meta_path(ctx.dir), &meta).is_ok()
+}
+
+fn mark_run_succeeded(ctx: &WorkerCtx<'_>) {
+    let Ok(_lock) = DirLock::lock(ctx.dir) else {
+        return;
+    };
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return;
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return;
+    };
+    meta.status = "succeeded".to_string();
+    meta.current_step_index = None;
+    meta.pid = None;
+    meta.error = None;
+    meta.updated_at = unix_ts_secs();
+    let _ = write_json_atomic(&run_meta_path(ctx.dir), &meta);
+}
+
+fn wait_for_agent(ctx: &WorkerCtx<'_>, session_id: &str, timeout: Option<Duration>) -> WaitOutcome {
+    let Ok(session_dir) = session_dir_for(session_id) else {
+        return WaitOutcome::Missing;
+    };
+    let deadline = timeout.map(|d| Instant::now() + d);
+    loop {
+        if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+            return WaitOutcome::Cancelled;
+        }
+        let Some(meta) = read_reconciled_meta(&session_dir) else {
+            return WaitOutcome::Missing;
+        };
+        if meta.state != "working" {
+            return WaitOutcome::Finished(Box::new(meta));
+        }
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return WaitOutcome::TimedOut;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn start_step_agent(
+    ctx: &WorkerCtx<'_>,
+    step: &AutopilotPlanStep,
+    step_idx: usize,
+) -> Result<Option<String>, String> {
+    let _lock = DirLock::lock(ctx.dir)?;
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return Ok(None);
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return Err("Autopilot run state disappeared.".to_string());
+    };
+    let attempt = meta.steps.get(step_idx).map_or(1, |s| {
+        u32::try_from(s.attempts.len() + 1).unwrap_or(u32::MAX)
+    });
+    let completed_deps = preceding_dependencies(ctx.plan, step_idx);
+    let prompt = build_step_prompt(
+        &step.skill,
+        &step.arguments,
+        ctx.plan.context.as_deref(),
+        step.expected_output.as_deref(),
+        &completed_deps,
+    );
+    let title = format!("[Autopilot] {} · {}", ctx.plan.flow_name, step.skill);
+    let (session_id, _) = spawn_agent_session(
+        ctx.accounts,
+        InternalAgentStart {
+            owner_user_id: ctx.plan.owner_user_id.clone(),
+            account_id: account_for_harness(ctx.plan, &step.harness).to_string(),
+            provider: step.harness.clone(),
+            worktree_path: ctx.plan.worktree_path.clone(),
+            title,
+            prompt,
+            autopilot: Some(AgentAutopilotTag {
+                run_id: ctx.plan.run_id.clone(),
+                flow_id: ctx.plan.flow_id.clone(),
+                step_index: step_idx,
+                attempt,
+                role: "step".to_string(),
+            }),
+            eval_only: false,
+            exec_cwd: None,
+        },
+    )?;
+    let now = unix_ts_secs();
+    if let Some(s) = meta.steps.get_mut(step_idx) {
+        s.state = "running".to_string();
+        s.step_session_id = Some(session_id.clone());
+        s.evaluator_session_id = None;
+        s.exit_code = None;
+        s.verdict_reason = None;
+        s.needs_input = false;
+        s.error = None;
+        s.started_at = Some(now);
+        s.finished_at = None;
+    }
+    meta.current_step_index = Some(step_idx);
+    meta.updated_at = now;
+    write_json_atomic(&run_meta_path(ctx.dir), &meta)?;
+    Ok(Some(session_id))
+}
+
+fn prepare_empty_eval_dir(run_dir: &Path) -> Result<PathBuf, String> {
+    let eval_dir = eval_cwd_path(run_dir);
+    let _ = fs::remove_dir_all(&eval_dir);
+    ensure_dir_0700(&eval_dir)?;
+    Ok(eval_dir)
+}
+
+fn start_evaluator_agent(
+    ctx: &WorkerCtx<'_>,
+    step: &AutopilotPlanStep,
+    step_idx: usize,
+    step_exit_code: Option<i32>,
+    eval_prompt: String,
+) -> Result<Option<String>, String> {
+    let eval_cwd = prepare_empty_eval_dir(ctx.dir)?;
+    let _lock = DirLock::lock(ctx.dir)?;
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return Ok(None);
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return Err("Autopilot run state disappeared.".to_string());
+    };
+    let attempt = meta.steps.get(step_idx).map_or(1, |s| {
+        u32::try_from(s.attempts.len() + 1).unwrap_or(u32::MAX)
+    });
+    let title = format!("[Autopilot Judge] {} · {}", ctx.plan.flow_name, step.skill);
+    let (session_id, _) = spawn_agent_session(
+        ctx.accounts,
+        InternalAgentStart {
+            owner_user_id: ctx.plan.owner_user_id.clone(),
+            account_id: account_for_harness(ctx.plan, &step.evaluator_harness).to_string(),
+            provider: step.evaluator_harness.clone(),
+            worktree_path: ctx.plan.worktree_path.clone(),
+            title,
+            prompt: eval_prompt,
+            autopilot: Some(AgentAutopilotTag {
+                run_id: ctx.plan.run_id.clone(),
+                flow_id: ctx.plan.flow_id.clone(),
+                step_index: step_idx,
+                attempt,
+                role: "evaluator".to_string(),
+            }),
+            eval_only: true,
+            exec_cwd: Some(eval_cwd.to_string_lossy().into_owned()),
+        },
+    )?;
+    if let Some(s) = meta.steps.get_mut(step_idx) {
+        s.state = "evaluating".to_string();
+        s.exit_code = step_exit_code;
+        s.evaluator_session_id = Some(session_id.clone());
+    }
+    meta.updated_at = unix_ts_secs();
+    write_json_atomic(&run_meta_path(ctx.dir), &meta)?;
+    Ok(Some(session_id))
+}
+
+fn read_assistant_text(session_id: &str, fallback: Option<&str>) -> String {
+    let Ok(dir) = session_dir_for(session_id) else {
+        return fallback.unwrap_or("").to_string();
+    };
+    let texts: Vec<String> = read_agent_entries(&dir)
+        .into_iter()
+        .filter(|e| e.get("kind").and_then(Value::as_str) == Some("message"))
+        .filter(|e| e.get("role").and_then(Value::as_str) == Some("assistant"))
+        .filter_map(|e| e.get("text").and_then(Value::as_str).map(String::from))
+        .collect();
+    if texts.is_empty() {
+        fallback.unwrap_or("").to_string()
+    } else {
+        texts.join("\n\n")
+    }
+}
+
+fn evaluate_step_result(
+    ctx: &WorkerCtx<'_>,
+    step: &AutopilotPlanStep,
+    step_idx: usize,
+    step_session_id: &str,
+    step_meta: &SessionMeta,
+    skill_summary: &str,
+) -> bool {
+    let Ok(step_dir) = session_dir_for(step_session_id) else {
+        fail_run(
+            ctx,
+            Some(step_idx),
+            simple_failure("Step session log missing.", step_meta.exit_code),
+        );
+        return false;
+    };
+    let (tool_summary, step_output) =
+        extract_step_output_summary(&step_dir, step_meta.last_reply.as_deref());
+    let eval_prompt = build_evaluator_prompt(&EvalPromptInput {
+        flow_name: &ctx.plan.flow_name,
+        step_number: step_idx + 1,
+        total_steps: ctx.plan.steps.len(),
+        harness: &step.harness,
+        skill: &step.skill,
+        skill_summary,
+        arguments: &step.arguments,
+        run_context: ctx.plan.context.as_deref(),
+        expected_output: step.expected_output.as_deref(),
+        tool_summary: &tool_summary,
+        step_output: &step_output,
+    });
+
+    let eval_sid =
+        match start_evaluator_agent(ctx, step, step_idx, step_meta.exit_code, eval_prompt) {
+            Ok(Some(id)) => id,
+            Ok(None) => return false,
+            Err(err) => {
+                fail_run(
+                    ctx,
+                    Some(step_idx),
+                    simple_failure(
+                        format!("Could not start evaluator: {err}"),
+                        step_meta.exit_code,
+                    ),
+                );
+                return false;
+            }
+        };
+
+    let eval_meta = match wait_for_agent(
+        ctx,
+        &eval_sid,
+        Some(Duration::from_secs(EVALUATOR_TIMEOUT_SECS)),
+    ) {
+        WaitOutcome::Finished(m) => m,
+        WaitOutcome::Cancelled => {
+            let _ =
+                force_stop_agent_session(&eval_sid, Some("Stopped by user (Autopilot cancelled)."));
+            return false;
+        }
+        WaitOutcome::TimedOut => {
+            let _ = force_stop_agent_session(
+                &eval_sid,
+                Some("Evaluator agent timed out after 3 minutes."),
+            );
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure(
+                    "Evaluator agent timed out after 3 minutes.",
+                    step_meta.exit_code,
+                ),
+            );
+            return false;
+        }
+        WaitOutcome::Missing => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure("Evaluator session disappeared.", step_meta.exit_code),
+            );
+            return false;
+        }
+    };
+
+    if eval_meta.state != "done" || eval_meta.exit_code != Some(0) {
+        let detail = eval_meta
+            .last_reply
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Evaluator agent exited with an error.");
+        fail_run(
+            ctx,
+            Some(step_idx),
+            simple_failure(format!("Evaluator failed: {detail}"), step_meta.exit_code),
+        );
+        return false;
+    }
+
+    let eval_text = read_assistant_text(&eval_sid, eval_meta.last_reply.as_deref());
+    match parse_evaluator_verdict(&eval_text) {
+        Ok(v) if v.success && !v.needs_input => mark_step_passed(ctx, step_idx, v.reason),
+        Ok(v) => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                StepFailure {
+                    reason: v.reason.clone(),
+                    verdict_reason: Some(v.reason),
+                    needs_input: v.needs_input,
+                    exit_code: step_meta.exit_code,
+                },
+            );
+            false
+        }
+        Err(err) => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure(err, step_meta.exit_code),
+            );
+            false
+        }
+    }
+}
+
+fn execute_single_step(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    summaries: &HashMap<String, String>,
+) -> bool {
+    let Some(step) = ctx.plan.steps.get(step_idx) else {
+        return false;
+    };
+    if step.step_type == "depend_on" {
+        return execute_depend_on_step(ctx, step, step_idx);
+    }
+    if let Err(err) = verify_worktree_belongs_to_repo(
+        Path::new(&ctx.plan.repo_root),
+        Path::new(&ctx.plan.worktree_path),
+    ) {
+        fail_run(ctx, Some(step_idx), simple_failure(err, None));
+        return false;
+    }
+    let step_sid = match start_step_agent(ctx, step, step_idx) {
+        Ok(Some(id)) => id,
+        Ok(None) => return false,
+        Err(err) => {
+            fail_run(ctx, Some(step_idx), simple_failure(err, None));
+            return false;
+        }
+    };
+    let step_meta = match wait_for_agent(ctx, &step_sid, None) {
+        WaitOutcome::Finished(m) => m,
+        WaitOutcome::Cancelled => {
+            let _ =
+                force_stop_agent_session(&step_sid, Some("Stopped by user (Autopilot cancelled)."));
+            return false;
+        }
+        WaitOutcome::TimedOut | WaitOutcome::Missing => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure("Step agent session disappeared.", None),
+            );
+            return false;
+        }
+    };
+    if step_meta.state != "done" || step_meta.exit_code != Some(0) {
+        let code = step_meta.exit_code.unwrap_or(1);
+        let detail = step_meta
+            .last_reply
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("{} exited with code {}.", step.harness, code));
+        fail_run(
+            ctx,
+            Some(step_idx),
+            simple_failure(detail, step_meta.exit_code),
+        );
+        return false;
+    }
+    let summary = summaries.get(&step.skill).map(String::as_str).unwrap_or("");
+    evaluate_step_result(ctx, step, step_idx, &step_sid, &step_meta, summary)
+}
+
+fn load_startup_state(dir: &Path) -> Option<(AutopilotPlan, AutopilotRunMeta, usize, u64)> {
+    let _startup = DirLock::lock(dir).ok()?;
+    let meta = read_run_meta(dir)?;
+    let plan = read_plan(dir)?;
+    let control = read_control(dir)?;
+    let my_pid = i32::try_from(std::process::id()).ok();
+    if meta.pid != my_pid || meta.status != "running" || control.cancelled {
+        return None;
+    }
+    Some((plan, meta, control.start_step, control.generation))
+}
+
+pub fn run_autopilot_worker(dir: &Path) {
+    let Some((plan, _meta, start_step, expected_gen)) = load_startup_state(dir) else {
+        return;
+    };
+    let accounts = AccountManager::new();
+    let ctx = WorkerCtx {
+        dir,
+        accounts: &accounts,
+        plan: &plan,
+        expected_gen,
+    };
+    let skills: Vec<String> = plan
+        .steps
+        .iter()
+        .filter(|s| s.step_type != "depend_on")
+        .map(|s| s.skill.clone())
+        .collect();
+    if let Err(err) =
+        verify_worktree_belongs_to_repo(Path::new(&plan.repo_root), Path::new(&plan.worktree_path))
+    {
+        fail_run(&ctx, None, simple_failure(err, None));
+        return;
+    }
+    let summaries = match prepare_flow_skills(
+        Path::new(&plan.repo_root),
+        Path::new(&plan.worktree_path),
+        &skills,
+    ) {
+        Ok(map) => map,
+        Err(err) => {
+            fail_run(&ctx, None, simple_failure(err, None));
+            return;
+        }
+    };
+
+    for step_idx in start_step..plan.steps.len() {
+        if is_cancelled_or_stale(dir, expected_gen) {
+            return;
+        }
+        if !execute_single_step(&ctx, step_idx, &summaries) {
+            return;
+        }
+    }
+    mark_run_succeeded(&ctx);
+}

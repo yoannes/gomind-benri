@@ -52,20 +52,20 @@ fn sessions_root() -> PathBuf {
     home_dir().join(".local/share/benri/sessions")
 }
 
-fn session_dir_for(id: &str) -> Result<PathBuf, String> {
+pub(crate) fn session_dir_for(id: &str) -> Result<PathBuf, String> {
     if !is_benri_agent_id(id) && !is_benri_terminal_handle(id) {
         return Err("Invalid Benri session ID.".to_string());
     }
     Ok(sessions_root().join(id))
 }
 
-fn ensure_dir_0700(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_dir_0700(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
     Ok(())
 }
 
-fn validate_worktree_path(raw: &str) -> Result<PathBuf, String> {
+pub(crate) fn validate_worktree_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.starts_with('/') || trimmed.contains('\0') {
         return Err("Workspace path must be an absolute path.".to_string());
@@ -75,6 +75,16 @@ fn validate_worktree_path(raw: &str) -> Result<PathBuf, String> {
         return Err(format!("Workspace directory does not exist: {}", trimmed));
     }
     Ok(path)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAutopilotTag {
+    pub run_id: String,
+    pub flow_id: String,
+    pub step_index: usize,
+    pub attempt: u32,
+    pub role: String, // "step" | "evaluator"
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,6 +107,8 @@ pub struct SessionMeta {
     pub exit_code: Option<i32>,
     pub last_prompt: Option<String>,
     pub last_reply: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot: Option<AgentAutopilotTag>,
     #[serde(default)]
     pub archived: bool,
     pub created_at: f64,
@@ -111,6 +123,10 @@ struct AgentTurnSpec {
     worktree_path: String,
     env_overrides: HashMap<String, Option<String>>,
     resume_session_id: Option<String>,
+    #[serde(default)]
+    eval_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exec_cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -193,7 +209,7 @@ fn ensure_socket_dir() -> Result<(), String> {
     Ok(())
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let data = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     write_atomic(path, data.as_bytes()).map_err(|e| e.to_string())
 }
@@ -218,7 +234,7 @@ fn read_meta(dir: &Path) -> Option<SessionMeta> {
     serde_json::from_str::<SessionMeta>(&raw).ok()
 }
 
-fn is_pid_alive(pid: i32) -> bool {
+pub(crate) fn is_pid_alive(pid: i32) -> bool {
     if pid <= 0 {
         return false;
     }
@@ -245,7 +261,7 @@ fn write_worker_meta(dir: &Path, meta: &mut SessionMeta) {
     let _ = write_json_atomic(&meta_path(dir), meta);
 }
 
-fn read_reconciled_meta(dir: &Path) -> Option<SessionMeta> {
+pub(crate) fn read_reconciled_meta(dir: &Path) -> Option<SessionMeta> {
     let mut meta = read_meta(dir)?;
     let active = (meta.kind == "agent" && meta.state == "working")
         || (meta.kind == "terminal" && meta.state == "running");
@@ -291,7 +307,7 @@ fn append_raw_line(dir: &Path, stream: &str, line: &str) {
     );
 }
 
-fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Result<i32, String> {
+pub(crate) fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Result<i32, String> {
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate relay binary: {}", e))?;
     let mut cmd = Command::new(exe);
@@ -318,7 +334,7 @@ fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Result<i32, S
     Ok(pid)
 }
 
-fn provider_cli_name(provider: &str) -> Result<&'static str, String> {
+pub(crate) fn provider_cli_name(provider: &str) -> Result<&'static str, String> {
     match provider {
         "claude" => Ok("claude"),
         "codex" => Ok("codex"),
@@ -468,18 +484,53 @@ pub fn run_worker(kind: &str, dir_arg: &str) {
     match kind {
         "agent" => run_agent_worker(&dir),
         "terminal" => run_terminal_worker(&dir),
+        "autopilot" => crate::autopilot::run_autopilot_worker(&dir),
         _ => {}
     }
 }
 
-fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool), String> {
-    let mut cmd = Command::new(bin_path);
-    cmd.current_dir(&spec.worktree_path)
-        .env("PATH", augmented_path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<bool, String> {
+    match spec.provider.as_str() {
+        "claude" => {
+            cmd.args([
+                "--print",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--tools",
+                "",
+            ]);
+            cmd.stdin(Stdio::piped());
+            Ok(true)
+        }
+        "codex" => {
+            cmd.args([
+                "exec",
+                "--json",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "-",
+            ]);
+            cmd.stdin(Stdio::piped());
+            Ok(true)
+        }
+        "antigravity" => {
+            cmd.args([
+                "--sandbox",
+                "--disable-slash-commands",
+                "--output-format",
+                "stream-json",
+            ]);
+            cmd.arg(format!("--print={}", spec.prompt));
+            cmd.stdin(Stdio::null());
+            Ok(false)
+        }
+        other => Err(format!("Unsupported provider: {other}")),
+    }
+}
 
-    let mut send_prompt_stdin = true;
+fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<bool, String> {
     match spec.provider.as_str() {
         "claude" => {
             cmd.args([
@@ -493,6 +544,7 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
                 cmd.args(["--resume", sid]);
             }
             cmd.stdin(Stdio::piped());
+            Ok(true)
         }
         "codex" => {
             if let Some(ref sid) = spec.resume_session_id {
@@ -515,6 +567,7 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
                 ]);
             }
             cmd.stdin(Stdio::piped());
+            Ok(true)
         }
         "antigravity" => {
             cmd.args([
@@ -527,10 +580,25 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
             }
             cmd.arg(format!("--print={}", spec.prompt));
             cmd.stdin(Stdio::null());
-            send_prompt_stdin = false;
+            Ok(false)
         }
-        other => return Err(format!("Unsupported provider: {other}")),
+        other => Err(format!("Unsupported provider: {other}")),
     }
+}
+
+fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool), String> {
+    let mut cmd = Command::new(bin_path);
+    let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
+    cmd.current_dir(cwd)
+        .env("PATH", augmented_path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let send_prompt_stdin = if spec.eval_only {
+        configure_eval_command(&mut cmd, spec)?
+    } else {
+        configure_work_command(&mut cmd, spec)?
+    };
     for (k, v) in &spec.env_overrides {
         match v {
             Some(val) => {
@@ -1291,7 +1359,7 @@ fn handle_terminal_socket_cmd(master_fd: libc::c_int, child_pid: libc::pid_t, ra
     }
 }
 
-fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
+pub(crate) fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
     let has_private_account = meta
         .account_id
         .as_deref()
@@ -1337,6 +1405,7 @@ pub fn handle_list_sessions(req_id: String, caller_owner_user_id: String) {
                         "worktreePath": meta.worktree_path,
                         "lastPrompt": meta.last_prompt,
                         "lastReply": meta.last_reply,
+                        "autopilot": meta.autopilot,
                         "createdAt": meta.created_at,
                         "updatedAt": meta.updated_at,
                     }));
@@ -1383,6 +1452,35 @@ pub fn handle_list_sessions(req_id: String, caller_owner_user_id: String) {
     });
 }
 
+pub(crate) fn list_agent_metas_for_worktree(worktree_path: &str) -> Vec<SessionMeta> {
+    let target = worktree_path.trim().trim_end_matches('/');
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(sessions_root()) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(meta) = read_reconciled_meta(&path) else {
+            continue;
+        };
+        if meta.kind != "agent" || meta.archived {
+            continue;
+        }
+        if meta.worktree_path.trim().trim_end_matches('/') == target {
+            out.push(meta);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.updated_at
+            .partial_cmp(&a.updated_at)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
 pub struct AgentStart {
     pub owner_user_id: String,
     pub account_id: String,
@@ -1392,96 +1490,136 @@ pub struct AgentStart {
     pub prompt: String,
 }
 
-pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request: AgentStart) {
-    let AgentStart {
+pub(crate) struct InternalAgentStart {
+    pub owner_user_id: String,
+    pub account_id: String,
+    pub provider: String,
+    pub worktree_path: String,
+    pub title: String,
+    pub prompt: String,
+    pub autopilot: Option<AgentAutopilotTag>,
+    pub eval_only: bool,
+    pub exec_cwd: Option<String>,
+}
+
+pub(crate) fn spawn_agent_session(
+    accounts: &AccountManager,
+    params: InternalAgentStart,
+) -> Result<(String, SessionMeta), String> {
+    let InternalAgentStart {
         owner_user_id,
         account_id,
         provider,
         worktree_path,
         title,
         prompt,
-    } = request;
+        autopilot,
+        eval_only,
+        exec_cwd,
+    } = params;
+    let bin_name = provider_cli_name(&provider)?;
+    if which(bin_name).is_none() {
+        return Err(format!("Install `{}` on the project server.", bin_name));
+    }
+    let wt = validate_worktree_path(&worktree_path)?;
+    if let Some(ref custom_cwd) = exec_cwd {
+        validate_worktree_path(custom_cwd)?;
+    }
+    if prompt.trim().is_empty() || prompt.contains('\0') {
+        return Err("Enter a prompt to start an agent.".to_string());
+    }
+    let env_overrides = accounts.resolve_account_env(&owner_user_id, &provider, &account_id)?;
+
+    let session_id = format!("{}{}", AGENT_PREFIX, random_hex(8));
+    let dir = session_dir_for(&session_id)?;
+    ensure_dir_0700(&sessions_root())?;
+    ensure_dir_0700(&dir)?;
+
+    let now = unix_ts_secs();
+    let clean_title = if title.trim().is_empty() {
+        prompt
+            .lines()
+            .next()
+            .unwrap_or(&provider)
+            .trim()
+            .chars()
+            .take(80)
+            .collect()
+    } else {
+        title.trim().to_string()
+    };
+
+    let mut meta = SessionMeta {
+        id: session_id.clone(),
+        kind: "agent".to_string(),
+        provider: Some(provider.clone()),
+        owner_user_id: (!owner_user_id.trim().is_empty()).then(|| owner_user_id.trim().to_string()),
+        account_id: (!account_id.trim().is_empty()).then(|| account_id.trim().to_string()),
+        title: clean_title,
+        worktree_path: wt.to_string_lossy().into_owned(),
+        command: None,
+        provider_session_id: None,
+        turn_id: Some(random_hex(16)),
+        state: "working".to_string(),
+        pid: None,
+        exit_code: None,
+        last_prompt: Some(prompt.clone()),
+        last_reply: None,
+        autopilot,
+        archived: false,
+        created_at: now,
+        updated_at: now,
+    };
+    write_json_atomic(&meta_path(&dir), &meta)?;
+    append_jsonl(
+        &events_path(&dir),
+        &TranscriptLogEvent {
+            ts: now,
+            kind: "message".to_string(),
+            id: None,
+            role: Some("user".to_string()),
+            text: Some(prompt.clone()),
+            name: None,
+            state: None,
+        },
+    )?;
+    write_json_atomic(
+        &turn_spec_path(&dir),
+        &AgentTurnSpec {
+            prompt,
+            provider,
+            worktree_path: meta.worktree_path.clone(),
+            env_overrides,
+            resume_session_id: None,
+            eval_only,
+            exec_cwd,
+        },
+    )?;
+
+    let _startup = Queue::lock(&dir)?;
+    let pid = spawn_detached_worker("agent", &dir)?;
+    meta.pid = Some(pid);
+    write_json_atomic(&meta_path(&dir), &meta)?;
+    Ok((session_id, meta))
+}
+
+pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request: AgentStart) {
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
-            let bin_name = provider_cli_name(&provider)?;
-            if which(bin_name).is_none() {
-                return Err(format!("Install `{}` on the project server.", bin_name));
-            }
-            let wt = validate_worktree_path(&worktree_path)?;
-            if prompt.trim().is_empty() || prompt.contains('\0') {
-                return Err("Enter a prompt to start an agent.".to_string());
-            }
-            let env_overrides =
-                accounts.resolve_account_env(&owner_user_id, &provider, &account_id)?;
-
-            let session_id = format!("{}{}", AGENT_PREFIX, random_hex(8));
-            let dir = session_dir_for(&session_id)?;
-            ensure_dir_0700(&sessions_root())?;
-            ensure_dir_0700(&dir)?;
-
-            let now = unix_ts_secs();
-            let clean_title = if title.trim().is_empty() {
-                prompt
-                    .lines()
-                    .next()
-                    .unwrap_or(&provider)
-                    .trim()
-                    .chars()
-                    .take(80)
-                    .collect()
-            } else {
-                title.trim().to_string()
-            };
-
-            let mut meta = SessionMeta {
-                id: session_id.clone(),
-                kind: "agent".to_string(),
-                provider: Some(provider.clone()),
-                owner_user_id: (!owner_user_id.trim().is_empty())
-                    .then(|| owner_user_id.trim().to_string()),
-                account_id: (!account_id.trim().is_empty()).then(|| account_id.trim().to_string()),
-                title: clean_title,
-                worktree_path: wt.to_string_lossy().into_owned(),
-                command: None,
-                provider_session_id: None,
-                turn_id: Some(random_hex(16)),
-                state: "working".to_string(),
-                pid: None,
-                exit_code: None,
-                last_prompt: Some(prompt.clone()),
-                last_reply: None,
-                archived: false,
-                created_at: now,
-                updated_at: now,
-            };
-            write_json_atomic(&meta_path(&dir), &meta)?;
-            append_jsonl(
-                &events_path(&dir),
-                &TranscriptLogEvent {
-                    ts: now,
-                    kind: "message".to_string(),
-                    id: None,
-                    role: Some("user".to_string()),
-                    text: Some(prompt.clone()),
-                    name: None,
-                    state: None,
+            let (session_id, meta) = spawn_agent_session(
+                &accounts,
+                InternalAgentStart {
+                    owner_user_id: request.owner_user_id,
+                    account_id: request.account_id,
+                    provider: request.provider,
+                    worktree_path: request.worktree_path,
+                    title: request.title,
+                    prompt: request.prompt,
+                    autopilot: None,
+                    eval_only: false,
+                    exec_cwd: None,
                 },
             )?;
-            write_json_atomic(
-                &turn_spec_path(&dir),
-                &AgentTurnSpec {
-                    prompt,
-                    provider,
-                    worktree_path: meta.worktree_path.clone(),
-                    env_overrides,
-                    resume_session_id: None,
-                },
-            )?;
-
-            let _startup = Queue::lock(&dir)?;
-            let pid = spawn_detached_worker("agent", &dir)?;
-            meta.pid = Some(pid);
-            write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "sessionId": session_id, "meta": meta }))
         };
 
@@ -1573,6 +1711,8 @@ pub fn handle_agent_send(
                     worktree_path: meta.worktree_path.clone(),
                     env_overrides,
                     resume_session_id: Some(resume_sid),
+                    eval_only: false,
+                    exec_cwd: None,
                 },
             )?;
 
@@ -1632,6 +1772,42 @@ pub fn handle_agent_steer(
     });
 }
 
+pub(crate) fn force_stop_agent_session(
+    session_id: &str,
+    system_note: Option<&str>,
+) -> Result<(), String> {
+    let dir = session_dir_for(session_id)?;
+    let _queue = Queue::lock(&dir)?;
+    let Some(mut meta) = read_reconciled_meta(&dir) else {
+        return Ok(());
+    };
+    let was_active = meta.state == "working" || meta.pid.is_some_and(is_pid_alive);
+    stop_session_process(&dir, &meta);
+    if was_active {
+        if let Some(note) = system_note {
+            let _ = append_jsonl(
+                &events_path(&dir),
+                &TranscriptLogEvent {
+                    ts: unix_ts_secs(),
+                    kind: "message".to_string(),
+                    id: None,
+                    role: Some("system".to_string()),
+                    text: Some(note.to_string()),
+                    name: None,
+                    state: None,
+                },
+            );
+            meta.last_reply = Some(note.to_string());
+        }
+        meta.state = "exited".to_string();
+    }
+    meta.pid = None;
+    meta.turn_id = None;
+    meta.updated_at = unix_ts_secs();
+    write_json_atomic(&meta_path(&dir), &meta)?;
+    Ok(())
+}
+
 pub fn handle_agent_stop(req_id: String, owner_user_id: String, session_id: String) {
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
@@ -1646,17 +1822,10 @@ pub fn handle_agent_stop(req_id: String, owner_user_id: String, session_id: Stri
                         .to_string(),
                 );
             }
-            if let Some(pid) = meta.pid {
-                if is_pid_alive(pid) {
-                    // SAFETY: is_pid_alive verified a positive worker PID. Negative targets its detached group.
-                    unsafe {
-                        libc::kill(-pid, libc::SIGTERM);
-                        libc::kill(pid, libc::SIGTERM);
-                    }
-                }
-            }
+            stop_session_process(&dir, &meta);
             meta.state = "exited".to_string();
             meta.pid = None;
+            meta.turn_id = None;
             meta.updated_at = unix_ts_secs();
             write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "ok": true }))
@@ -1719,6 +1888,7 @@ pub fn handle_terminal_create(
                 exit_code: None,
                 last_prompt: None,
                 last_reply: None,
+                autopilot: None,
                 archived: false,
                 created_at: now,
                 updated_at: now,
@@ -1918,7 +2088,7 @@ pub fn send_benri_terminal_input(handle: &str, input: &Value) -> Result<String, 
 
 // ---------- Live Subscriptions ----------
 
-fn wait_stop(stop: &AtomicBool, dur: Duration) {
+pub(crate) fn wait_stop(stop: &AtomicBool, dur: Duration) {
     let deadline = Instant::now() + dur;
     while !stop.load(Ordering::SeqCst)
         && !SHUTDOWN.load(Ordering::SeqCst)
@@ -2386,6 +2556,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            autopilot: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -2503,6 +2674,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            autopilot: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -2583,6 +2755,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            autopilot: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -2673,6 +2846,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            autopilot: None,
             archived: false,
             created_at: now,
             updated_at: now,

@@ -1,0 +1,921 @@
+mod depend;
+mod preflight;
+mod verdict;
+mod worker;
+
+use crate::accounts::AccountManager;
+use crate::protocol::{home_dir, random_hex, send, sha256_hex, unix_ts_secs, which, SHUTDOWN};
+use crate::sessions::{
+    ensure_dir_0700, force_stop_agent_session, is_pid_alive, provider_cli_name,
+    spawn_detached_worker, validate_worktree_path, wait_stop, write_json_atomic,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub use worker::run_autopilot_worker;
+
+pub const AUTOPILOT_PREFIX: &str = "benri-auto-";
+pub(super) const EVALUATOR_TIMEOUT_SECS: u64 = 180;
+
+pub fn is_autopilot_run_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(AUTOPILOT_PREFIX) else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.len() <= 64
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub(super) fn autopilot_root() -> PathBuf {
+    home_dir().join(".local/share/benri/autopilot")
+}
+
+pub(super) fn run_dir_for(run_id: &str) -> Result<PathBuf, String> {
+    if !is_autopilot_run_id(run_id) {
+        return Err("Invalid Autopilot run ID.".to_string());
+    }
+    Ok(autopilot_root().join(run_id))
+}
+
+pub(super) fn run_meta_path(dir: &Path) -> PathBuf {
+    dir.join("meta.json")
+}
+
+pub(super) fn run_plan_path(dir: &Path) -> PathBuf {
+    dir.join("plan.json")
+}
+
+pub(super) fn run_control_path(dir: &Path) -> PathBuf {
+    dir.join("control.json")
+}
+
+pub(super) fn eval_cwd_path(dir: &Path) -> PathBuf {
+    dir.join("eval-cwd")
+}
+
+pub(super) fn norm_path(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
+}
+
+pub(super) struct DirLock {
+    _file: File,
+}
+
+impl DirLock {
+    pub fn lock(dir: &Path) -> Result<Self, String> {
+        let file =
+            File::open(dir).map_err(|_| "Could not lock Autopilot directory.".to_string())?;
+        file.lock()
+            .map_err(|_| "Could not acquire Autopilot lock.".to_string())?;
+        Ok(Self { _file: file })
+    }
+}
+
+fn default_step_type() -> String {
+    "skill".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotDependencyTarget {
+    pub worktree_path: String,
+    pub workspace_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotPlanStep {
+    #[serde(default = "default_step_type")]
+    pub step_type: String,
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub arguments: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_output: Option<String>,
+    #[serde(default)]
+    pub evaluator_harness: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<AutopilotDependencyTarget>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotPlan {
+    pub run_id: String,
+    pub flow_id: String,
+    pub flow_name: String,
+    pub repo_root: String,
+    pub worktree_path: String,
+    pub owner_user_id: String,
+    #[serde(default)]
+    pub accounts: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    pub steps: Vec<AutopilotPlanStep>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotControl {
+    pub cancelled: bool,
+    pub start_step: usize,
+    pub generation: u64,
+    #[serde(default)]
+    pub skip_wait_step: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotStepAttempt {
+    pub attempt: u32,
+    pub step_session_id: Option<String>,
+    pub evaluator_session_id: Option<String>,
+    pub outcome: String, // "passed" | "failed" | "cancelled"
+    pub reason: Option<String>,
+    pub exit_code: Option<i32>,
+    pub started_at: Option<f64>,
+    pub finished_at: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotStepMeta {
+    pub index: usize,
+    #[serde(default = "default_step_type")]
+    pub step_type: String,
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub arguments: String,
+    pub expected_output: Option<String>,
+    #[serde(default)]
+    pub evaluator_harness: String,
+    #[serde(default)]
+    pub depends_on: Vec<AutopilotDependencyTarget>,
+    #[serde(default)]
+    pub wait_summary: Option<String>,
+    pub state: String, // "pending"|"waiting"|"running"|"evaluating"|"passed"|"failed"|"bypassed"|"cancelled"|"skipped"
+    pub step_session_id: Option<String>,
+    pub evaluator_session_id: Option<String>,
+    pub exit_code: Option<i32>,
+    pub verdict_reason: Option<String>,
+    #[serde(default)]
+    pub needs_input: bool,
+    pub error: Option<String>,
+    pub started_at: Option<f64>,
+    pub finished_at: Option<f64>,
+    #[serde(default)]
+    pub attempts: Vec<AutopilotStepAttempt>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotRunMeta {
+    pub run_id: String,
+    pub flow_id: String,
+    pub flow_name: String,
+    pub worktree_path: String,
+    pub owner_user_id: Option<String>,
+    #[serde(default)]
+    pub uses_private_account: bool,
+    #[serde(default)]
+    pub archived: bool,
+    pub status: String, // "running"|"succeeded"|"failed"|"cancelled"
+    pub current_step_index: Option<usize>,
+    pub pid: Option<i32>,
+    pub context: Option<String>,
+    pub error: Option<String>,
+    pub steps: Vec<AutopilotStepMeta>,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+pub(super) fn read_run_meta(dir: &Path) -> Option<AutopilotRunMeta> {
+    let raw = fs::read_to_string(run_meta_path(dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub(super) fn read_plan(dir: &Path) -> Option<AutopilotPlan> {
+    let raw = fs::read_to_string(run_plan_path(dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub(super) fn read_control(dir: &Path) -> Option<AutopilotControl> {
+    let raw = fs::read_to_string(run_control_path(dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub(super) fn is_run_read_only_for(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> bool {
+    if !meta.uses_private_account {
+        return false;
+    }
+    let caller = caller_owner_user_id.trim();
+    let owner = meta.owner_user_id.as_deref().map(str::trim).unwrap_or("");
+    caller.is_empty() || owner.is_empty() || caller != owner
+}
+
+pub(super) fn read_reconciled_run_meta(dir: &Path) -> Option<AutopilotRunMeta> {
+    let mut meta = read_run_meta(dir)?;
+    if meta.status == "running" {
+        let alive = meta.pid.is_some_and(is_pid_alive);
+        if !alive && unix_ts_secs() - meta.updated_at > 2.5 {
+            meta.status = "failed".to_string();
+            meta.pid = None;
+            meta.error = Some("Autopilot worker exited unexpectedly.".to_string());
+            if let Some(idx) = meta.current_step_index {
+                if let Some(step) = meta.steps.get_mut(idx) {
+                    if matches!(step.state.as_str(), "waiting" | "running" | "evaluating") {
+                        step.state = "failed".to_string();
+                        step.wait_summary = None;
+                        step.error = Some("Autopilot worker exited unexpectedly.".to_string());
+                        step.finished_at = Some(unix_ts_secs());
+                    }
+                }
+            }
+            for step in &mut meta.steps {
+                if step.state == "pending" {
+                    step.state = "skipped".to_string();
+                }
+            }
+            meta.updated_at = unix_ts_secs();
+            let _ = write_json_atomic(&run_meta_path(dir), &meta);
+        }
+    }
+    Some(meta)
+}
+
+pub(super) fn run_to_wire(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> Value {
+    json!({
+        "runId": meta.run_id,
+        "flowId": meta.flow_id,
+        "flowName": meta.flow_name,
+        "worktreePath": meta.worktree_path,
+        "ownerUserId": meta.owner_user_id,
+        "readOnly": is_run_read_only_for(meta, caller_owner_user_id),
+        "archived": meta.archived,
+        "status": meta.status,
+        "currentStepIndex": meta.current_step_index,
+        "context": meta.context,
+        "error": meta.error,
+        "steps": meta.steps,
+        "createdAt": meta.created_at,
+        "updatedAt": meta.updated_at,
+    })
+}
+
+fn has_active_run_on_worktree(worktree_path: &str, ignore_run_id: Option<&str>) -> bool {
+    let target = norm_path(worktree_path);
+    let Ok(entries) = fs::read_dir(autopilot_root()) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(meta) = read_reconciled_run_meta(&path) else {
+            continue;
+        };
+        if ignore_run_id == Some(meta.run_id.as_str()) {
+            continue;
+        }
+        if !meta.archived && meta.status == "running" && norm_path(&meta.worktree_path) == target {
+            return true;
+        }
+    }
+    false
+}
+
+fn kill_process_group(pid: i32) {
+    if !is_pid_alive(pid) {
+        return;
+    }
+    // SAFETY: is_pid_alive verified a positive PID; negative targets its detached setsid group.
+    unsafe {
+        libc::kill(-pid, libc::SIGTERM);
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    while is_pid_alive(pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(30));
+    }
+    if is_pid_alive(pid) {
+        // SAFETY: The worker remained alive after the grace period; positive PID can be negated safely.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
+fn collect_run_agent_ids(meta: &AutopilotRunMeta) -> Vec<String> {
+    let mut ids = Vec::new();
+    for step in &meta.steps {
+        if let Some(ref sid) = step.step_session_id {
+            ids.push(sid.clone());
+        }
+        if let Some(ref sid) = step.evaluator_session_id {
+            ids.push(sid.clone());
+        }
+    }
+    ids
+}
+
+fn validate_skill_step(
+    accounts: &AccountManager,
+    plan: &AutopilotPlan,
+    step: &AutopilotPlanStep,
+) -> Result<bool, String> {
+    if !preflight::is_valid_skill_name(&step.skill) {
+        return Err(format!("Invalid skill name: {}", step.skill));
+    }
+    let mut uses_private = false;
+    for harness in [&step.harness, &step.evaluator_harness] {
+        let bin = provider_cli_name(harness)?;
+        if which(bin).is_none() {
+            return Err(format!("Install `{bin}` on the project server."));
+        }
+        let account_id = plan.accounts.get(harness).map(String::as_str).unwrap_or("");
+        if !account_id.trim().is_empty() {
+            uses_private = true;
+            accounts.resolve_account_env(&plan.owner_user_id, harness, account_id)?;
+        }
+    }
+    Ok(uses_private)
+}
+
+fn validate_start_plan(
+    accounts: &AccountManager,
+    plan: &mut AutopilotPlan,
+) -> Result<bool, String> {
+    if plan.flow_id.trim().is_empty() || plan.flow_name.trim().is_empty() {
+        return Err("Flow ID and name are required.".to_string());
+    }
+    if plan.steps.is_empty() || plan.steps.len() > 50 {
+        return Err("Autopilot flows require between 1 and 50 steps.".to_string());
+    }
+    let repo_root = validate_worktree_path(&plan.repo_root)?;
+    let worktree = validate_worktree_path(&plan.worktree_path)?;
+    preflight::verify_worktree_belongs_to_repo(&repo_root, &worktree)?;
+
+    let mut uses_private = false;
+    let plan_snapshot = plan.clone();
+    for step in &mut plan.steps {
+        match step.step_type.as_str() {
+            "depend_on" => {
+                step.depends_on =
+                    depend::validate_dependency_targets(&repo_root, &worktree, &step.depends_on)?;
+            }
+            "skill" | "" => {
+                step.step_type = "skill".to_string();
+                if validate_skill_step(accounts, &plan_snapshot, step)? {
+                    uses_private = true;
+                }
+            }
+            other => return Err(format!("Unsupported Autopilot step type: {other}")),
+        }
+    }
+    Ok(uses_private)
+}
+
+fn initial_steps(steps: &[AutopilotPlanStep]) -> Vec<AutopilotStepMeta> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| AutopilotStepMeta {
+            index,
+            step_type: step.step_type.clone(),
+            harness: step.harness.clone(),
+            skill: step.skill.clone(),
+            arguments: step.arguments.clone(),
+            expected_output: step.expected_output.clone(),
+            evaluator_harness: step.evaluator_harness.clone(),
+            depends_on: step.depends_on.clone(),
+            wait_summary: None,
+            state: "pending".to_string(),
+            step_session_id: None,
+            evaluator_session_id: None,
+            exit_code: None,
+            verdict_reason: None,
+            needs_input: false,
+            error: None,
+            started_at: None,
+            finished_at: None,
+            attempts: Vec::new(),
+        })
+        .collect()
+}
+
+pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg: Value) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let run_id = format!("{}{}", AUTOPILOT_PREFIX, random_hex(8));
+            let mut plan: AutopilotPlan = serde_json::from_value(json!({
+                "runId": run_id,
+                "flowId": msg.get("flowId").and_then(Value::as_str).unwrap_or(""),
+                "flowName": msg.get("flowName").and_then(Value::as_str).unwrap_or(""),
+                "repoRoot": msg.get("repoRoot").and_then(Value::as_str).unwrap_or(""),
+                "worktreePath": msg.get("worktreePath").and_then(Value::as_str).unwrap_or(""),
+                "ownerUserId": msg.get("ownerUserId").and_then(Value::as_str).unwrap_or(""),
+                "accounts": msg.get("accounts").cloned().unwrap_or_else(|| json!({})),
+                "context": msg.get("context").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+                "steps": msg.get("steps").cloned().unwrap_or_else(|| json!([])),
+            }))
+            .map_err(|e| format!("Invalid autopilot start request: {e}"))?;
+
+            let uses_private = validate_start_plan(&accounts, &mut plan)?;
+            let wt = validate_worktree_path(&plan.worktree_path)?;
+            plan.worktree_path = wt.to_string_lossy().into_owned();
+
+            let root = autopilot_root();
+            ensure_dir_0700(&root)?;
+            let _root_lock = DirLock::lock(&root)?;
+            if has_active_run_on_worktree(&plan.worktree_path, None) {
+                return Err(
+                    "An Autopilot run is already active in this workspace. Stop it before starting another."
+                        .to_string(),
+                );
+            }
+            depend::check_dependency_cycles(&plan.worktree_path, &plan.steps, None)?;
+
+            let dir = run_dir_for(&plan.run_id)?;
+            ensure_dir_0700(&dir)?;
+            let now = unix_ts_secs();
+            let mut meta = AutopilotRunMeta {
+                run_id: plan.run_id.clone(),
+                flow_id: plan.flow_id.clone(),
+                flow_name: plan.flow_name.clone(),
+                worktree_path: plan.worktree_path.clone(),
+                owner_user_id: (!plan.owner_user_id.trim().is_empty())
+                    .then(|| plan.owner_user_id.trim().to_string()),
+                uses_private_account: uses_private,
+                archived: false,
+                status: "running".to_string(),
+                current_step_index: Some(0),
+                pid: None,
+                context: plan.context.clone(),
+                error: None,
+                steps: initial_steps(&plan.steps),
+                created_at: now,
+                updated_at: now,
+            };
+            let control = AutopilotControl {
+                cancelled: false,
+                start_step: 0,
+                generation: 1,
+                skip_wait_step: None,
+            };
+            write_json_atomic(&run_plan_path(&dir), &plan)?;
+            write_json_atomic(&run_control_path(&dir), &control)?;
+            write_json_atomic(&run_meta_path(&dir), &meta)?;
+
+            let _run_lock = DirLock::lock(&dir)?;
+            let pid = spawn_detached_worker("autopilot", &dir)?;
+            meta.pid = Some(pid);
+            write_json_atomic(&run_meta_path(&dir), &meta)?;
+            Ok(json!({
+                "runId": meta.run_id,
+                "run": run_to_wire(&meta, &plan.owner_user_id),
+            }))
+        };
+        send_rpc(&req_id, run());
+    });
+}
+
+pub fn handle_autopilot_list(req_id: String, caller_owner_user_id: String) {
+    thread::spawn(move || {
+        let mut runs = Vec::new();
+        if let Ok(entries) = fs::read_dir(autopilot_root()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                if let Some(meta) = read_reconciled_run_meta(&path) {
+                    runs.push((meta.updated_at, run_to_wire(&meta, &caller_owner_user_id)));
+                }
+            }
+        }
+        runs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let wire: Vec<Value> = runs.into_iter().map(|(_, v)| v).collect();
+        send(&json!({
+            "type": "rpc_result",
+            "reqId": req_id,
+            "ok": true,
+            "result": { "runs": wire },
+        }));
+    });
+}
+
+pub fn handle_autopilot_stop(req_id: String, owner_user_id: String, run_id: String) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let dir = run_dir_for(&run_id)?;
+            let _run_lock = DirLock::lock(&dir)?;
+            let Some(mut meta) = read_reconciled_run_meta(&dir) else {
+                return Err("Autopilot run not found.".to_string());
+            };
+            if is_run_read_only_for(&meta, &owner_user_id) {
+                return Err(
+                    "This Autopilot run uses another user's private account and is read-only for you."
+                        .to_string(),
+                );
+            }
+            if let Some(mut control) = read_control(&dir) {
+                control.cancelled = true;
+                write_json_atomic(&run_control_path(&dir), &control)?;
+            }
+            if let Some(pid) = meta.pid {
+                kill_process_group(pid);
+            }
+            for sid in collect_run_agent_ids(&meta) {
+                let _ =
+                    force_stop_agent_session(&sid, Some("Stopped by user (Autopilot cancelled)."));
+            }
+            let now = unix_ts_secs();
+            for step in &mut meta.steps {
+                if matches!(step.state.as_str(), "waiting" | "running" | "evaluating") {
+                    step.state = "cancelled".to_string();
+                    step.wait_summary = None;
+                    step.error = Some("Stopped by user.".to_string());
+                    step.finished_at = Some(now);
+                } else if step.state == "pending" {
+                    step.state = "skipped".to_string();
+                }
+            }
+            meta.status = "cancelled".to_string();
+            meta.pid = None;
+            meta.current_step_index = None;
+            meta.error = Some("Stopped by user.".to_string());
+            meta.updated_at = now;
+            write_json_atomic(&run_meta_path(&dir), &meta)?;
+            Ok(json!({ "ok": true, "run": run_to_wire(&meta, &owner_user_id) }))
+        };
+        send_rpc(&req_id, run());
+    });
+}
+
+fn archive_current_attempt(step: &mut AutopilotStepMeta, outcome: &str) {
+    if step.step_session_id.is_none() && step.evaluator_session_id.is_none() {
+        return;
+    }
+    let attempt_num = u32::try_from(step.attempts.len() + 1).unwrap_or(u32::MAX);
+    step.attempts.push(AutopilotStepAttempt {
+        attempt: attempt_num,
+        step_session_id: step.step_session_id.take(),
+        evaluator_session_id: step.evaluator_session_id.take(),
+        outcome: outcome.to_string(),
+        reason: step.verdict_reason.take().or_else(|| step.error.take()),
+        exit_code: step.exit_code.take(),
+        started_at: step.started_at.take(),
+        finished_at: step.finished_at.take(),
+    });
+    step.needs_input = false;
+    step.error = None;
+}
+
+fn prepare_resume_steps(
+    meta: &mut AutopilotRunMeta,
+    mode: &str,
+    step_index: usize,
+) -> Result<usize, String> {
+    if step_index >= meta.steps.len() {
+        return Err("Invalid step index.".to_string());
+    }
+    let start_step = match mode {
+        "retry" => {
+            let outcome = if meta.steps[step_index].state == "cancelled" {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            archive_current_attempt(&mut meta.steps[step_index], outcome);
+            meta.steps[step_index].state = "pending".to_string();
+            step_index
+        }
+        "continue" => {
+            if step_index + 1 >= meta.steps.len() {
+                return Err("There is no next step to continue to.".to_string());
+            }
+            meta.steps[step_index].state = "bypassed".to_string();
+            meta.steps[step_index].error = None;
+            meta.steps[step_index].needs_input = false;
+            step_index + 1
+        }
+        _ => return Err("Resume mode must be retry or continue.".to_string()),
+    };
+    for step in meta.steps.iter_mut().skip(start_step) {
+        step.state = "pending".to_string();
+        step.error = None;
+        step.wait_summary = None;
+        step.needs_input = false;
+        step.verdict_reason = None;
+        step.step_session_id = None;
+        step.evaluator_session_id = None;
+        step.exit_code = None;
+        step.started_at = None;
+        step.finished_at = None;
+    }
+    Ok(start_step)
+}
+
+fn apply_skip_wait(
+    dir: &Path,
+    meta: &mut AutopilotRunMeta,
+    step_index: usize,
+    owner_user_id: &str,
+) -> Result<Value, String> {
+    if meta.status != "running" {
+        return Err("Only an active waiting step can be skipped.".to_string());
+    }
+    let Some(step) = meta.steps.get_mut(step_index) else {
+        return Err("Invalid step index.".to_string());
+    };
+    if step.step_type != "depend_on" || step.state != "waiting" {
+        return Err("Step is not currently waiting on a workspace dependency.".to_string());
+    }
+    let Some(mut control) = read_control(dir) else {
+        return Err("Autopilot control state is missing.".to_string());
+    };
+    control.skip_wait_step = Some(step_index);
+    write_json_atomic(&run_control_path(dir), &control)?;
+    step.wait_summary = Some("Skipping wait…".to_string());
+    meta.updated_at = unix_ts_secs();
+    write_json_atomic(&run_meta_path(dir), meta)?;
+    Ok(json!({ "ok": true, "run": run_to_wire(meta, owner_user_id) }))
+}
+
+fn resume_stopped_run(
+    accounts: &AccountManager,
+    dir: &Path,
+    meta: &mut AutopilotRunMeta,
+    plan: &mut AutopilotPlan,
+    mode: &str,
+    step_index: usize,
+) -> Result<(), String> {
+    if meta.status == "running" || meta.status == "succeeded" {
+        return Err("Only a failed or stopped Autopilot run can be resumed.".to_string());
+    }
+    if has_active_run_on_worktree(&meta.worktree_path, Some(&meta.run_id)) {
+        return Err("Another Autopilot run is already active in this workspace.".to_string());
+    }
+    validate_start_plan(accounts, plan)?;
+    depend::check_dependency_cycles(&plan.worktree_path, &plan.steps, Some(&meta.run_id))?;
+    let start_step = prepare_resume_steps(meta, mode, step_index)?;
+
+    let next_gen = read_control(dir).map_or(1, |c| c.generation.saturating_add(1));
+    write_json_atomic(
+        &run_control_path(dir),
+        &AutopilotControl {
+            cancelled: false,
+            start_step,
+            generation: next_gen,
+            skip_wait_step: None,
+        },
+    )?;
+    meta.status = "running".to_string();
+    meta.archived = false;
+    meta.current_step_index = Some(start_step);
+    meta.error = None;
+    meta.updated_at = unix_ts_secs();
+    write_json_atomic(&run_meta_path(dir), meta)?;
+
+    let pid = spawn_detached_worker("autopilot", dir)?;
+    meta.pid = Some(pid);
+    write_json_atomic(&run_meta_path(dir), meta)
+}
+
+pub fn handle_autopilot_resume(
+    accounts: Arc<AccountManager>,
+    req_id: String,
+    owner_user_id: String,
+    run_id: String,
+    mode: String,
+    step_index: usize,
+) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let root = autopilot_root();
+            ensure_dir_0700(&root)?;
+            let _root_lock = DirLock::lock(&root)?;
+            let dir = run_dir_for(&run_id)?;
+            let _run_lock = DirLock::lock(&dir)?;
+            let Some(mut meta) = read_reconciled_run_meta(&dir) else {
+                return Err("Autopilot run not found.".to_string());
+            };
+            let Some(mut plan) = read_plan(&dir) else {
+                return Err("Autopilot plan is missing.".to_string());
+            };
+            if is_run_read_only_for(&meta, &owner_user_id) {
+                return Err(
+                    "This Autopilot run uses another user's private account and is read-only for you."
+                        .to_string(),
+                );
+            }
+            if mode == "skip_wait" {
+                return apply_skip_wait(&dir, &mut meta, step_index, &owner_user_id);
+            }
+            resume_stopped_run(&accounts, &dir, &mut meta, &mut plan, &mode, step_index)?;
+            Ok(json!({ "ok": true, "run": run_to_wire(&meta, &owner_user_id) }))
+        };
+        send_rpc(&req_id, run());
+    });
+}
+
+pub fn handle_autopilot_archive(req_id: String, owner_user_id: String, run_id: String) {
+    thread::spawn(move || {
+        let run = || -> Result<Value, String> {
+            let dir = run_dir_for(&run_id)?;
+            let _run_lock = DirLock::lock(&dir)?;
+            let Some(mut meta) = read_reconciled_run_meta(&dir) else {
+                return Err("Autopilot run not found.".to_string());
+            };
+            if is_run_read_only_for(&meta, &owner_user_id) {
+                return Err(
+                    "This Autopilot run uses another user's private account and is read-only for you."
+                        .to_string(),
+                );
+            }
+            if meta.status == "running" {
+                return Err("Stop the running Autopilot flow before archiving it.".to_string());
+            }
+            meta.archived = true;
+            meta.updated_at = unix_ts_secs();
+            write_json_atomic(&run_meta_path(&dir), &meta)?;
+            Ok(json!({ "ok": true, "run": run_to_wire(&meta, &owner_user_id) }))
+        };
+        send_rpc(&req_id, run());
+    });
+}
+
+pub fn start_autopilot_sub(
+    sub_id: String,
+    run_id: String,
+    caller_owner_user_id: String,
+    stop: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        let dir = match run_dir_for(&run_id) {
+            Ok(d) => d,
+            Err(e) => {
+                send(&json!({ "type": "autopilot_error", "subId": sub_id, "error": e }));
+                return;
+            }
+        };
+        let mut last_hash: Option<String> = None;
+        while !stop.load(Ordering::SeqCst) && !SHUTDOWN.load(Ordering::SeqCst) {
+            let Some(meta) = read_reconciled_run_meta(&dir) else {
+                send(&json!({
+                    "type": "autopilot_error",
+                    "subId": sub_id,
+                    "error": "Autopilot run not found on server.",
+                }));
+                return;
+            };
+            let wire = run_to_wire(&meta, &caller_owner_user_id);
+            let digest = sha256_hex(wire.to_string().as_bytes());
+            if last_hash.as_deref() != Some(digest.as_str()) {
+                last_hash = Some(digest);
+                send(&json!({
+                    "type": "autopilot_state",
+                    "subId": sub_id,
+                    "run": wire,
+                }));
+            }
+            let delay = if meta.status == "running" {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_millis(1200)
+            };
+            wait_stop(&stop, delay);
+        }
+    });
+}
+
+fn send_rpc(req_id: &str, outcome: Result<Value, String>) {
+    match outcome {
+        Ok(result) => send(&json!({
+            "type": "rpc_result",
+            "reqId": req_id,
+            "ok": true,
+            "result": result,
+        })),
+        Err(error) => send(&json!({
+            "type": "rpc_result",
+            "reqId": req_id,
+            "ok": false,
+            "error": error,
+        })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_meta() -> AutopilotRunMeta {
+        let now = unix_ts_secs();
+        AutopilotRunMeta {
+            run_id: "benri-auto-abcd1234".to_string(),
+            flow_id: "ship".to_string(),
+            flow_name: "Ship".to_string(),
+            worktree_path: "/tmp/wt".to_string(),
+            owner_user_id: Some("alice".to_string()),
+            uses_private_account: true,
+            archived: false,
+            status: "failed".to_string(),
+            current_step_index: Some(0),
+            pid: None,
+            context: None,
+            error: Some("Step failed".to_string()),
+            steps: vec![
+                AutopilotStepMeta {
+                    index: 0,
+                    step_type: "skill".to_string(),
+                    harness: "claude".to_string(),
+                    skill: "s1".to_string(),
+                    arguments: String::new(),
+                    expected_output: None,
+                    evaluator_harness: "claude".to_string(),
+                    depends_on: Vec::new(),
+                    wait_summary: None,
+                    state: "failed".to_string(),
+                    step_session_id: Some("benri-agent-11111111".to_string()),
+                    evaluator_session_id: Some("benri-agent-22222222".to_string()),
+                    exit_code: Some(0),
+                    verdict_reason: Some("Tests failed".to_string()),
+                    needs_input: false,
+                    error: Some("Tests failed".to_string()),
+                    started_at: Some(now),
+                    finished_at: Some(now),
+                    attempts: Vec::new(),
+                },
+                AutopilotStepMeta {
+                    index: 1,
+                    step_type: "skill".to_string(),
+                    harness: "codex".to_string(),
+                    skill: "s2".to_string(),
+                    arguments: String::new(),
+                    expected_output: None,
+                    evaluator_harness: "claude".to_string(),
+                    depends_on: Vec::new(),
+                    wait_summary: None,
+                    state: "skipped".to_string(),
+                    step_session_id: None,
+                    evaluator_session_id: None,
+                    exit_code: None,
+                    verdict_reason: None,
+                    needs_input: false,
+                    error: None,
+                    started_at: None,
+                    finished_at: None,
+                    attempts: Vec::new(),
+                },
+            ],
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn enforces_cross_owner_read_only_and_resume_transitions() {
+        let mut meta = sample_meta();
+        assert!(!is_run_read_only_for(&meta, "alice"));
+        assert!(is_run_read_only_for(&meta, "bob"));
+        assert!(is_run_read_only_for(&meta, ""));
+
+        let retry_idx = prepare_resume_steps(&mut meta, "retry", 0).unwrap();
+        assert_eq!(retry_idx, 0);
+        assert_eq!(meta.steps[0].state, "pending");
+        assert_eq!(meta.steps[0].attempts.len(), 1);
+        assert_eq!(
+            meta.steps[0].attempts[0].step_session_id.as_deref(),
+            Some("benri-agent-11111111")
+        );
+        assert_eq!(meta.steps[1].state, "pending");
+
+        let cont_idx = prepare_resume_steps(&mut meta, "continue", 0).unwrap();
+        assert_eq!(cont_idx, 1);
+        assert_eq!(meta.steps[0].state, "bypassed");
+        assert_eq!(meta.steps[1].state, "pending");
+        assert!(prepare_resume_steps(&mut meta, "continue", 1).is_err());
+    }
+}
