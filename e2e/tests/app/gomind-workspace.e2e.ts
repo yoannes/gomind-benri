@@ -142,7 +142,9 @@ test('signs into local mock GoMind via OAuth PKCE, syncs tasks, and creates a re
     await workspace.tap();
     await expect(workspace).toHaveAttribute('aria-current', 'true');
     await expect(dashboard).toBeHidden();
-    await expect(screen.getByText('No terminals or chats in this workspace.')).toBeVisible();
+    await expect(
+      screen.getByText('No terminals, chats, or Autopilot runs in this workspace.')
+    ).toBeVisible();
     await screen.getByRole('button', /^New terminal$/).tap();
     await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
     await screen.getByRole('button', 'Cancel').tap();
