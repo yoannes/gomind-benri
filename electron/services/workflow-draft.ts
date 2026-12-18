@@ -199,6 +199,7 @@ Use the exact predicate names from the collection schema and sample facts. Set t
 - gomind.fields.labels.predicate identifies tags stored as a list or comma-separated text.
 - gomind.fields.prUrl.predicate identifies the pull request URL.
 - gomind.fields.updatedAt.predicate identifies the date Benri updates on status changes and comments. Only enable this for a writable YYYY-MM-DD date.
+- gomind.fields.dependsOn.predicates lists predicates linking a task to prerequisite or blocking tasks. Use [] or false if unsupported.
 
 Comments are optional. Use comments: false unless the collection links to separate comment entities. Within a supported mapping, set missing backlink, author or creation predicates to false.
 - gomind.fields.comments.linkPredicate links a task to a comment subject.

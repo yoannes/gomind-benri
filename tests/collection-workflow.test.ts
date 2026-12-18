@@ -45,6 +45,7 @@ gomind:
     labels: false
     prUrl: false
     updatedAt: false
+    dependsOn: false
     comments: ${comments}
   statuses:
     queued: [À faire]

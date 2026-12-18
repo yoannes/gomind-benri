@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { AutopilotDependencyTarget, AutopilotRunInfo } from '../../src/shared/autopilot';
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
@@ -37,6 +38,7 @@ import {
 import {
   isRelayMessageId,
   relayAgent,
+  relayAutopilotRun,
   relayLoginEvent,
   relayStreamEvent,
   relayTerminal,
@@ -1342,6 +1344,166 @@ export class RelayManager {
     }
   }
 
+  async listAutopilotRuns(projectId: string): Promise<{
+    ok: boolean;
+    runs: AutopilotRunInfo[];
+    error: string | null;
+  }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, runs: [], error: 'Server relay is not connected.' };
+    }
+    try {
+      const ownerUserId =
+        this.callbacks.getOwnerUserIdSync?.(projectId) ??
+        (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+        '';
+      const res = await relay.callRpc<{ runs?: Array<Record<string, unknown>> }>(
+        { type: 'autopilot_list', ownerUserId },
+        10000
+      );
+      const runs = (Array.isArray(res?.runs) ? res.runs : [])
+        .map(relayAutopilotRun)
+        .filter((run) => Boolean(run.runId));
+      return { ok: true, runs, error: null };
+    } catch (err) {
+      return { ok: false, runs: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async startAutopilot(params: {
+    projectId: string;
+    flowId: string;
+    flowName: string;
+    repoRoot: string;
+    worktreePath: string;
+    accounts: Partial<Record<ProviderKind, string>>;
+    context?: string;
+    steps: Array<{
+      stepType: 'skill' | 'depend_on';
+      harness?: ProviderKind;
+      skill?: string;
+      arguments?: string;
+      expectedOutput?: string;
+      evaluatorHarness?: ProviderKind;
+      dependsOn?: AutopilotDependencyTarget[];
+    }>;
+  }): Promise<{ ok: true; run: AutopilotRunInfo } | { ok: false; error: string }> {
+    const relay = this.relays.get(params.projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const hasPrivate = Object.values(params.accounts).some((id) => Boolean(id?.trim()));
+    const ownerUserId = hasPrivate
+      ? ((await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? '')
+      : (this.callbacks.getOwnerUserIdSync?.(params.projectId) ?? '');
+    if (hasPrivate && !ownerUserId) {
+      return {
+        ok: false,
+        error: 'Sign in with Gomind on this project to use a private relay account.',
+      };
+    }
+    try {
+      const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
+        {
+          type: 'autopilot_start',
+          ownerUserId,
+          flowId: params.flowId,
+          flowName: params.flowName,
+          repoRoot: params.repoRoot,
+          worktreePath: params.worktreePath,
+          accounts: params.accounts,
+          context: params.context ?? '',
+          steps: params.steps,
+        },
+        20000
+      );
+      if (!res?.run) {
+        return { ok: false, error: 'Relay did not confirm the Autopilot run.' };
+      }
+      return { ok: true, run: relayAutopilotRun(res.run) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async stopAutopilot(
+    projectId: string,
+    runId: string
+  ): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId =
+      (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+      this.callbacks.getOwnerUserIdSync?.(projectId) ??
+      '';
+    try {
+      const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
+        { type: 'autopilot_stop', ownerUserId, runId },
+        15000
+      );
+      return { ok: true, run: res?.run ? relayAutopilotRun(res.run) : undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async resumeAutopilot(params: {
+    projectId: string;
+    runId: string;
+    mode: 'retry' | 'continue' | 'skip_wait';
+    stepIndex: number;
+  }): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
+    const relay = this.relays.get(params.projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId =
+      (await this.callbacks.resolveOwnerUserId?.(params.projectId)) ??
+      this.callbacks.getOwnerUserIdSync?.(params.projectId) ??
+      '';
+    try {
+      const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
+        {
+          type: 'autopilot_resume',
+          ownerUserId,
+          runId: params.runId,
+          mode: params.mode,
+          stepIndex: params.stepIndex,
+        },
+        20000
+      );
+      return { ok: true, run: res?.run ? relayAutopilotRun(res.run) : undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async archiveAutopilotRun(
+    projectId: string,
+    runId: string
+  ): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, error: 'Server relay is not connected.' };
+    }
+    const ownerUserId =
+      (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+      this.callbacks.getOwnerUserIdSync?.(projectId) ??
+      '';
+    try {
+      const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
+        { type: 'autopilot_archive', ownerUserId, runId },
+        12000
+      );
+      return { ok: true, run: res?.run ? relayAutopilotRun(res.run) : undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   async deleteBenriSession(
     projectId: string,
     id: string
@@ -1486,6 +1648,14 @@ export class RelayManager {
         orcaBinaryPath: project.orcaBinaryPath ?? '',
         intervalMs: 800,
       });
+    } else if (req.kind === 'autopilot') {
+      const ownerUserId = this.callbacks.getOwnerUserIdSync?.(project.id) ?? '';
+      relay.subscribeRemote(subId, {
+        type: 'subscribe_autopilot',
+        subId,
+        runId: req.runId,
+        ownerUserId,
+      });
     } else {
       const ownerUserId = isBenriAgentId(req.sessionId)
         ? (this.callbacks.getOwnerUserIdSync?.(project.id) ?? '')
@@ -1519,6 +1689,7 @@ export class RelayManager {
 
     if (
       req.kind === 'container' ||
+      req.kind === 'autopilot' ||
       benriTerminal ||
       benriAgent ||
       (project.orcaMode === 'remote-ssh' && relay)

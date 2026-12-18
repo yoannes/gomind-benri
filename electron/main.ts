@@ -1,6 +1,11 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron';
+import type {
+  AutopilotResumeRequest,
+  AutopilotSaveRequest,
+  AutopilotStartRequest,
+} from '../src/shared/autopilot';
 import { isSkillName } from '../src/shared/skills';
 import type {
   AccountLoginEvent,
@@ -29,6 +34,7 @@ import type {
 import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
 import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
+import { AutopilotService } from './services/autopilot';
 import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
@@ -270,6 +276,136 @@ async function pendingChat(projectId: string, sessionId: string) {
   return current?.paneKey === chat.paneKey && current.worktreeId === chat.worktreeId
     ? details
     : null;
+}
+
+function isAuthorizedFrame(event: Electron.IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return Boolean(
+    frame && frame === mainWindow?.webContents.mainFrame && frame.url === rendererUrl()
+  );
+}
+
+function registerAutopilotIpcHandlers(): void {
+  const autopilot = new AutopilotService({
+    getProject: (id) => store.get(id),
+    updateProject: (id, input) => store.update(id, input),
+    onProjectUpdated: (updated) => {
+      relayManager.syncProjects(store.list());
+      monitor.syncSchedules();
+      gomindTasks.syncSchedules();
+      void gomindTasks.syncProject(updated);
+    },
+    monitor,
+    relay: relayManager,
+    tasks: gomindTasks,
+  });
+
+  ipcMain.handle('autopilot:get-config', (event, projectId: string) => {
+    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
+      return {
+        ok: false,
+        source: 'none',
+        config: null,
+        repoRoot: null,
+        repoPath: null,
+        benriHash: null,
+        repoHash: null,
+        drift: false,
+        benriConfig: null,
+        repoConfig: null,
+        error: 'Unauthorized request.',
+      };
+    }
+    return autopilot.getConfig(projectId);
+  });
+
+  ipcMain.handle('autopilot:save-config', (event, request: AutopilotSaveRequest) => {
+    if (!isAuthorizedFrame(event) || !request || typeof request.projectId !== 'string') {
+      return { ok: false, code: 'invalid', error: 'Invalid Autopilot save request.' };
+    }
+    return autopilot.saveConfig(request);
+  });
+
+  ipcMain.handle('autopilot:list-catalog', (event, projectId: string) => {
+    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
+      return { ok: false, root: null, skills: [], harnesses: [], error: 'Unauthorized request.' };
+    }
+    return autopilot.listCatalog(projectId);
+  });
+
+  ipcMain.handle('autopilot:list-runs', (event, projectId: string) => {
+    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
+      return { ok: false, runs: [], error: 'Unauthorized request.' };
+    }
+    return autopilot.listRuns(projectId);
+  });
+
+  ipcMain.handle(
+    'autopilot:resolve-dependencies',
+    (event, projectId: string, workspaceId: string) => {
+      if (
+        !isAuthorizedFrame(event) ||
+        typeof projectId !== 'string' ||
+        typeof workspaceId !== 'string'
+      ) {
+        return {
+          ok: false,
+          checkedGomind: false,
+          taskId: null,
+          predicates: [],
+          dependsOnTaskIds: [],
+          matchedWorkspaceIds: [],
+          notes: [],
+          error: 'Unauthorized request.',
+        };
+      }
+      return autopilot.resolveDependencies(projectId, workspaceId);
+    }
+  );
+
+  ipcMain.handle('autopilot:start', (event, request: AutopilotStartRequest) => {
+    if (!isAuthorizedFrame(event) || !request || typeof request.projectId !== 'string') {
+      return { ok: false, error: 'Invalid Autopilot start request.' };
+    }
+    return autopilot.startRun(request);
+  });
+
+  ipcMain.handle('autopilot:stop', (event, projectId: string, runId: string) => {
+    if (
+      !isAuthorizedFrame(event) ||
+      typeof projectId !== 'string' ||
+      typeof runId !== 'string' ||
+      !/^benri-auto-[a-zA-Z0-9_-]{1,64}$/.test(runId)
+    ) {
+      return { ok: false, error: 'Invalid Autopilot stop request.' };
+    }
+    return autopilot.stopRun(projectId, runId);
+  });
+
+  ipcMain.handle('autopilot:resume', (event, request: AutopilotResumeRequest) => {
+    if (
+      !isAuthorizedFrame(event) ||
+      !request ||
+      typeof request.projectId !== 'string' ||
+      typeof request.runId !== 'string' ||
+      !/^benri-auto-[a-zA-Z0-9_-]{1,64}$/.test(request.runId)
+    ) {
+      return { ok: false, error: 'Invalid Autopilot resume request.' };
+    }
+    return autopilot.resumeRun(request);
+  });
+
+  ipcMain.handle('autopilot:archive', (event, projectId: string, runId: string) => {
+    if (
+      !isAuthorizedFrame(event) ||
+      typeof projectId !== 'string' ||
+      typeof runId !== 'string' ||
+      !/^benri-auto-[a-zA-Z0-9_-]{1,64}$/.test(runId)
+    ) {
+      return { ok: false, error: 'Invalid Autopilot archive request.' };
+    }
+    return autopilot.archiveRun(projectId, runId);
+  });
 }
 
 function registerIpcHandlers(): void {
@@ -742,6 +878,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('skills:run', (_event, request: WorkspaceSkillRequest) =>
     taskWorkspaces.runSkill(request)
   );
+  registerAutopilotIpcHandlers();
 
   ipcMain.handle('shell:open-external', async (_event, url: string) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
@@ -844,6 +981,7 @@ function startApplication(): void {
       getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
     });
     monitor.setBenriSessionsProvider((projectId) => relayManager.listBenriSessions(projectId));
+    monitor.setAutopilotRunsProvider((projectId) => relayManager.listAutopilotRuns(projectId));
 
     registerIpcHandlers();
     openMainWindow();

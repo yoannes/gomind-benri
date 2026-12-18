@@ -1,3 +1,4 @@
+import type { AutopilotRunInfo } from '../../src/shared/autopilot';
 import type {
   ConnectionTestResult,
   ContainerInfo,
@@ -304,9 +305,40 @@ interface BenriSessions {
   terminals: OrcaTerminalInfo[];
 }
 
+interface AutopilotRunsList {
+  ok: boolean;
+  runs: AutopilotRunInfo[];
+}
+
+function normPath(p: string | null | undefined): string {
+  return (p ?? '').trim().replace(/\/+$/, '');
+}
+
+function mergeAutopilotRuns(
+  workspaces: ProjectSnapshot['workspaces'],
+  listed: AutopilotRunsList
+): AutopilotRunInfo[] {
+  if (!listed.ok) return [];
+  const byPath = new Map(workspaces.map((ws) => [normPath(ws.path), ws]));
+  const projectRuns: AutopilotRunInfo[] = [];
+  for (const run of listed.runs) {
+    if (run.archived) continue;
+    const ws = byPath.get(normPath(run.worktreePath));
+    if (!ws) continue;
+    const linked: AutopilotRunInfo = { ...run, worktreeId: ws.id };
+    projectRuns.push(linked);
+    const current = ws.autopilot;
+    const preferNext =
+      !current ||
+      (linked.status === 'running' && current.status !== 'running') ||
+      (linked.status === current.status && (linked.updatedAt ?? 0) > (current.updatedAt ?? 0));
+    if (preferNext) ws.autopilot = linked;
+  }
+  return projectRuns;
+}
+
 function mergeSessions(workspaceRes: WorkspaceSnapshot, benriSessions: BenriSessions) {
   if (!benriSessions.ok) return;
-  const normPath = (p: string | null | undefined) => (p ?? '').trim().replace(/\/+$/, '');
   const byPath = new Map(workspaceRes.workspaces.map((ws) => [normPath(ws.path), ws]));
   for (const agent of benriSessions.agents.filter((item) => !item.archived)) {
     const ws = byPath.get(normPath(agent.worktreePath));
@@ -347,6 +379,7 @@ export class FactoryMonitor {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly inFlight = new Map<string, Promise<ProjectSnapshot>>();
   private benriSessionsProvider?: (projectId: string) => Promise<BenriSessions>;
+  private autopilotRunsProvider?: (projectId: string) => Promise<AutopilotRunsList>;
   private autoRefresh = true;
 
   private readonly getProjects: () => ProjectConfig[];
@@ -365,6 +398,10 @@ export class FactoryMonitor {
 
   setBenriSessionsProvider(provider: (projectId: string) => Promise<BenriSessions>): void {
     this.benriSessionsProvider = provider;
+  }
+
+  setAutopilotRunsProvider(provider: (projectId: string) => Promise<AutopilotRunsList>): void {
+    this.autopilotRunsProvider = provider;
   }
 
   private sessionsFor(project: ProjectConfig) {
@@ -456,6 +493,33 @@ export class FactoryMonitor {
       return { ...ws, agents, lastActivityAt: new Date().toISOString() };
     });
     const next = { ...current, workspaces };
+    this.snapshots.set(project.id, next);
+    this.onUpdate(next);
+  }
+
+  applyWorkspaceAutopilot(project: ProjectConfig, run: AutopilotRunInfo): void {
+    if (!this.getProjects().some((p) => p.id === project.id && p.updatedAt === project.updatedAt)) {
+      return;
+    }
+    const current = this.snapshots.get(project.id);
+    if (!current) return;
+    const targetPath = normPath(run.worktreePath);
+    const matched = current.workspaces.find(
+      (ws) => (run.worktreeId && ws.id === run.worktreeId) || normPath(ws.path) === targetPath
+    );
+    const linked: AutopilotRunInfo = { ...run, worktreeId: matched?.id ?? run.worktreeId ?? null };
+    const existingRuns = (current.autopilotRuns ?? []).filter(
+      (item) => item.runId !== linked.runId
+    );
+    const autopilotRuns = linked.archived ? existingRuns : [linked, ...existingRuns];
+    const workspaces = current.workspaces.map((ws) => {
+      if (ws.id !== linked.worktreeId) return ws;
+      if (linked.archived) {
+        return ws.autopilot?.runId === linked.runId ? { ...ws, autopilot: null } : ws;
+      }
+      return { ...ws, autopilot: linked, lastActivityAt: new Date().toISOString() };
+    });
+    const next: ProjectSnapshot = { ...current, workspaces, autopilotRuns };
     this.snapshots.set(project.id, next);
     this.onUpdate(next);
   }
@@ -611,6 +675,7 @@ export class FactoryMonitor {
       gitWorktrees,
       orcaRuntime,
       workspaces,
+      autopilotRuns: existing?.autopilotRuns ?? [],
       orphanTerminals: existing?.orphanTerminals ?? [],
       allPorts: existing?.allPorts ?? [],
       warnings: existing?.warnings ?? [],
@@ -749,7 +814,7 @@ export class FactoryMonitor {
 
     try {
       const sessions = this.sessionsFor(project);
-      const [dockerRes, workspaceRes, benriSessions] = await Promise.all([
+      const [dockerRes, workspaceRes, benriSessions, autopilotRes] = await Promise.all([
         this.hostSnapshot(project),
         fetchWorkspaceSnapshot(project, sessions.orcaRepoId),
         this.benriSessionsProvider
@@ -759,6 +824,9 @@ export class FactoryMonitor {
               terminals: [],
             }))
           : Promise.resolve({ ok: false, agents: [], terminals: [] }),
+        this.autopilotRunsProvider
+          ? this.autopilotRunsProvider(project.id).catch(() => ({ ok: false, runs: [] }))
+          : Promise.resolve({ ok: false, runs: [] }),
       ]);
 
       for (const ws of workspaceRes.workspaces) {
@@ -767,6 +835,7 @@ export class FactoryMonitor {
       }
 
       mergeSessions(workspaceRes, benriSessions);
+      const autopilotRuns = mergeAutopilotRuns(workspaceRes.workspaces, autopilotRes);
       correlateContainersToWorkspaces(workspaceRes.workspaces, dockerRes.containers);
       this.stampWorkspaceActivity(project.id, workspaceRes.workspaces);
       const projectContainerIds = resolveProjectContainerIds(
@@ -805,6 +874,7 @@ export class FactoryMonitor {
         containerRuntime: dockerRes.containerRuntime,
         containers: dockerRes.containers,
         projectContainerIds,
+        autopilotRuns,
         ...workspaceRes,
       };
 

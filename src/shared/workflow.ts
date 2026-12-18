@@ -56,6 +56,8 @@ gomind:
       predicate: pr_url
     updatedAt:
       predicate: updated_on
+    dependsOn:
+      predicates: [depends_on, blocked_by]
     comments:
       linkPredicate: comment
       backlinkPredicate: task
@@ -294,34 +296,41 @@ export interface WorkspaceAttentionInfo {
   reason: string | null;
 }
 
-export function classifyWorkspaceAttention(
-  workspace: Pick<OrcaWorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
-    Partial<Pick<OrcaWorkspaceInfo, 'kind'>>,
-  task: GomindTaskInfo | null,
-  linkedContainers: Pick<ContainerInfo, 'health' | 'state'>[],
-  config: WorkflowConfig | null,
-  nowMs = Date.now()
-): WorkspaceAttentionInfo {
-  const agentStates = [
-    ...workspace.agents.map((a) => a.state),
-    ...workspace.terminals.map((t) => t.agentState).filter(Boolean),
-  ];
-
-  const hasBlocked = agentStates.includes('blocked');
-  const hasWaiting = agentStates.includes('waiting');
-  if (hasBlocked || hasWaiting) {
+function autopilotFailureAttention(
+  autopilot: OrcaWorkspaceInfo['autopilot']
+): WorkspaceAttentionInfo | null {
+  if (!autopilot || autopilot.archived) return null;
+  if (autopilot.status === 'failed') {
+    const failedStep = autopilot.steps.find((step) => step.state === 'failed');
+    const stepName =
+      failedStep?.stepType === 'depend_on'
+        ? failedStep.skill || 'dependency wait'
+        : (failedStep?.skill ?? '');
     return {
       kind: 'needs_input',
       idleMinutes: null,
-      reason: hasBlocked ? 'Agent is blocked' : 'Agent waiting for input',
+      reason: failedStep
+        ? `Autopilot failed at step ${failedStep.index + 1} (${stepName})`
+        : 'Autopilot failed',
     };
   }
+  if (autopilot.status === 'running') {
+    const blockedWait = autopilot.steps.find((step) => step.state === 'waiting' && step.needsInput);
+    if (blockedWait) {
+      return {
+        kind: 'needs_input',
+        idleMinutes: null,
+        reason: blockedWait.waitSummary ?? 'Upstream dependency needs input',
+      };
+    }
+  }
+  return null;
+}
 
-  const hasWorking = agentStates.includes('working');
-  const staleStatuses = new Set(
-    (config?.attention.staleStackStatuses ?? []).map((s) => s.toLowerCase())
-  );
-  const runningContainers = linkedContainers.filter(
+function countRunningContainers(
+  linkedContainers: Pick<ContainerInfo, 'health' | 'state'>[]
+): number {
+  return linkedContainers.filter(
     (c) =>
       c.state === 'running' ||
       c.health === 'healthy' ||
@@ -329,29 +338,66 @@ export function classifyWorkspaceAttention(
       c.health === 'starting' ||
       c.health === 'unhealthy'
   ).length;
+}
 
-  if (
-    task?.status &&
-    staleStatuses.has(task.status.toLowerCase()) &&
-    runningContainers > 0 &&
-    !hasWorking
-  ) {
+function taskStatusAttention(
+  task: GomindTaskInfo | null,
+  linkedContainers: Pick<ContainerInfo, 'health' | 'state'>[],
+  config: WorkflowConfig | null,
+  hasWorking: boolean
+): WorkspaceAttentionInfo | null {
+  if (!task) return null;
+  const staleStatuses = new Set(
+    (config?.attention.staleStackStatuses ?? []).map((s) => s.toLowerCase())
+  );
+  const statusLow = task.status?.trim().toLowerCase() ?? '';
+  const isStaleStatus = statusLow !== '' && staleStatuses.has(statusLow);
+  const runningContainers = countRunningContainers(linkedContainers);
+
+  if (isStaleStatus && runningContainers > 0 && !hasWorking) {
     return {
       kind: 'stale_stack',
       idleMinutes: null,
       reason: `Task is ${task.status} with ${runningContainers} container${runningContainers === 1 ? '' : 's'} still running`,
     };
   }
-
-  const statusLow = task?.status?.trim().toLowerCase() ?? '';
-  const isStaleStatus = statusLow !== '' && staleStatuses.has(statusLow);
-  if (task?.lifecycle === 'review' && !isStaleStatus) {
+  if (task.lifecycle === 'review' && !isStaleStatus) {
     return {
       kind: 'in_review',
       idleMinutes: null,
       reason: `Task is ${task.status ?? 'in review'}`,
     };
   }
+  return null;
+}
+
+export function classifyWorkspaceAttention(
+  workspace: Pick<OrcaWorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
+    Partial<Pick<OrcaWorkspaceInfo, 'kind' | 'autopilot'>>,
+  task: GomindTaskInfo | null,
+  linkedContainers: Pick<ContainerInfo, 'health' | 'state'>[],
+  config: WorkflowConfig | null,
+  nowMs = Date.now()
+): WorkspaceAttentionInfo {
+  const autopilotFailed = autopilotFailureAttention(workspace.autopilot);
+  if (autopilotFailed) return autopilotFailed;
+  const agentStates = [
+    ...workspace.agents.map((a) => a.state),
+    ...workspace.terminals.map((t) => t.agentState).filter(Boolean),
+  ];
+
+  const hasBlocked = agentStates.includes('blocked');
+  if (hasBlocked || agentStates.includes('waiting')) {
+    return {
+      kind: 'needs_input',
+      idleMinutes: null,
+      reason: hasBlocked ? 'Agent is blocked' : 'Agent waiting for input',
+    };
+  }
+
+  const hasWorking = agentStates.includes('working') || workspace.autopilot?.status === 'running';
+  const taskAttention = taskStatusAttention(task, linkedContainers, config, hasWorking);
+  if (taskAttention) return taskAttention;
 
   if (hasWorking) {
     return {

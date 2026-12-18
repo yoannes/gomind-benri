@@ -1,0 +1,519 @@
+import YAML from 'yaml';
+import { hasControlCharacters } from './control-characters';
+import { isSkillName, type RepoSkill, validSkillArguments } from './skills';
+import { PROVIDER_KINDS, type ProviderKind } from './types';
+
+export interface AutopilotDependencyTarget {
+  worktreePath: string;
+  workspaceName: string;
+  branch?: string | null;
+  taskId?: string | null;
+}
+
+interface AutopilotSkillStep {
+  type: 'skill';
+  harness: ProviderKind;
+  skill: string;
+  arguments?: string;
+  expectedOutput?: string;
+}
+
+interface AutopilotDependOnStep {
+  type: 'depend_on';
+  workspace?: string;
+  label?: string;
+}
+
+export type AutopilotStep = AutopilotSkillStep | AutopilotDependOnStep;
+
+interface AutopilotEvaluatorConfig {
+  harness: ProviderKind;
+}
+
+export interface AutopilotFlow {
+  id: string;
+  name: string;
+  evaluator?: AutopilotEvaluatorConfig;
+  steps: AutopilotStep[];
+}
+
+export interface AutopilotConfig {
+  evaluator: AutopilotEvaluatorConfig;
+  flows: AutopilotFlow[];
+}
+
+export interface AgentAutopilotTag {
+  runId: string;
+  flowId: string;
+  stepIndex: number;
+  attempt: number;
+  role: 'step' | 'evaluator';
+}
+
+export type AutopilotStepState =
+  | 'pending'
+  | 'waiting'
+  | 'running'
+  | 'evaluating'
+  | 'passed'
+  | 'failed'
+  | 'bypassed'
+  | 'cancelled'
+  | 'skipped';
+
+export type AutopilotRunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface AutopilotStepAttempt {
+  attempt: number;
+  stepSessionId: string | null;
+  evaluatorSessionId: string | null;
+  outcome: 'passed' | 'failed' | 'cancelled';
+  reason: string | null;
+  exitCode: number | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface AutopilotStepRun {
+  index: number;
+  stepType: 'skill' | 'depend_on';
+  harness: ProviderKind;
+  skill: string;
+  arguments: string;
+  expectedOutput: string | null;
+  evaluatorHarness: ProviderKind;
+  dependsOn: AutopilotDependencyTarget[];
+  waitSummary: string | null;
+  state: AutopilotStepState;
+  stepSessionId: string | null;
+  evaluatorSessionId: string | null;
+  exitCode: number | null;
+  verdictReason: string | null;
+  needsInput: boolean;
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  attempts: AutopilotStepAttempt[];
+}
+
+export interface AutopilotRunInfo {
+  runId: string;
+  flowId: string;
+  flowName: string;
+  worktreePath: string;
+  worktreeId?: string | null;
+  ownerUserId: string | null;
+  readOnly: boolean;
+  archived: boolean;
+  status: AutopilotRunStatus;
+  currentStepIndex: number | null;
+  context: string | null;
+  error: string | null;
+  steps: AutopilotStepRun[];
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+export type AutopilotConfigSource = 'benri' | 'repo' | 'both' | 'none';
+
+export interface AutopilotConfigSnapshot {
+  ok: boolean;
+  source: AutopilotConfigSource;
+  config: AutopilotConfig | null;
+  repoRoot: string | null;
+  repoPath: string | null;
+  benriHash: string | null;
+  repoHash: string | null;
+  drift: boolean;
+  benriConfig: AutopilotConfig | null;
+  repoConfig: AutopilotConfig | null;
+  error: string | null;
+}
+
+export type AutopilotSaveTarget = 'auto' | 'repo' | 'benri';
+
+export interface AutopilotSaveRequest {
+  projectId: string;
+  config: AutopilotConfig;
+  target?: AutopilotSaveTarget;
+  expectedBenriHash: string | null;
+  expectedRepoHash: string | null;
+  allowDriftOverwrite?: boolean;
+}
+
+export type AutopilotSaveResult =
+  | {
+      ok: true;
+      updated: Array<'benri' | 'repo'>;
+      snapshot: AutopilotConfigSnapshot;
+      warning?: string;
+    }
+  | {
+      ok: false;
+      code: 'invalid' | 'conflict' | 'drift' | 'failed';
+      error: string;
+      snapshot?: AutopilotConfigSnapshot;
+    };
+
+export interface AutopilotCatalogResult {
+  ok: boolean;
+  root: string | null;
+  skills: RepoSkill[];
+  harnesses: ProviderKind[];
+  error: string | null;
+}
+
+export interface AutopilotStartRequest {
+  projectId: string;
+  workspaceId: string;
+  flowId: string;
+  context?: string;
+  argumentOverrides?: Record<number, string>;
+  stepDependencies?: Record<number, string[]>;
+  waitForWorkspaceIds?: string[];
+}
+
+export type AutopilotStartResult =
+  | { ok: true; run: AutopilotRunInfo }
+  | { ok: false; error: string };
+
+export interface AutopilotResumeRequest {
+  projectId: string;
+  runId: string;
+  mode: 'retry' | 'continue' | 'skip_wait';
+  stepIndex: number;
+}
+
+export type AutopilotActionResult =
+  | { ok: true; run?: AutopilotRunInfo }
+  | { ok: false; error: string };
+
+export interface AutopilotDependencyLookupResult {
+  ok: boolean;
+  checkedGomind: boolean;
+  taskId: string | null;
+  predicates: string[];
+  dependsOnTaskIds: string[];
+  matchedWorkspaceIds: string[];
+  notes: string[];
+  error: string | null;
+}
+
+export class AutopilotConfigError extends Error {}
+
+const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_EXPECTED_OUTPUT = 1000;
+const MAX_FLOW_NAME = 120;
+const MAX_STEPS_PER_FLOW = 50;
+const MAX_FLOWS = 100;
+const TASK_PLACEHOLDER_RE = /\{id(_lower|_upper)?\}/;
+
+export function isAutopilotHarness(value: unknown): value is ProviderKind {
+  return typeof value === 'string' && PROVIDER_KINDS.some((kind) => kind === value);
+}
+
+function isFlowId(value: string): boolean {
+  return typeof value === 'string' && FLOW_ID_RE.test(value);
+}
+
+export function validExpectedOutput(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.length <= MAX_EXPECTED_OUTPUT && !hasControlCharacters(value)
+  );
+}
+
+export function validFlowName(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_FLOW_NAME && !hasControlCharacters(trimmed);
+}
+
+export function slugifyFlowId(name: string, existingIds: Iterable<string> = []): string {
+  const taken = new Set(Array.from(existingIds, (id) => id.toLowerCase()));
+  const base =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64) || 'flow';
+  if (!taken.has(base)) return base;
+  for (let i = 2; i <= 9999; i += 1) {
+    const candidate = `${base}-${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+export function hasTaskPlaceholders(value: string): boolean {
+  return TASK_PLACEHOLDER_RE.test(value);
+}
+
+export function expandAutopilotArguments(
+  template: string,
+  taskId: string | null,
+  depBranch?: string | null
+): string {
+  let out = template;
+  if (taskId) {
+    out = out.replace(/\{id(_lower|_upper)?\}/g, (_, modifier) => {
+      if (modifier === '_lower') return taskId.toLowerCase();
+      if (modifier === '_upper') return taskId.toUpperCase();
+      return taskId;
+    });
+  }
+  if (depBranch) {
+    out = out.replace(/\{dep_branch\}/g, depBranch);
+  }
+  return out;
+}
+
+export function effectiveEvaluatorHarness(
+  config: Pick<AutopilotConfig, 'evaluator'>,
+  flow: Pick<AutopilotFlow, 'evaluator'>
+): ProviderKind {
+  return flow.evaluator?.harness ?? config.evaluator.harness;
+}
+
+function asObject(value: unknown, path: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new AutopilotConfigError(`${path} must be a YAML object.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function parseEvaluator(raw: unknown, path: string): AutopilotEvaluatorConfig {
+  const obj = asObject(raw, path);
+  if (!isAutopilotHarness(obj.harness)) {
+    throw new AutopilotConfigError(`${path}.harness must be claude, codex or antigravity.`);
+  }
+  return { harness: obj.harness };
+}
+
+function applyOptionalStepFields(
+  obj: Record<string, unknown>,
+  path: string,
+  step: AutopilotSkillStep
+): void {
+  if (obj.arguments !== undefined && obj.arguments !== null) {
+    if (!validSkillArguments(obj.arguments)) {
+      throw new AutopilotConfigError(
+        `${path}.arguments must be a single line of up to 4096 characters.`
+      );
+    }
+    const trimmed = obj.arguments.trim();
+    if (trimmed) step.arguments = trimmed;
+  }
+  if (obj.expectedOutput !== undefined && obj.expectedOutput !== null) {
+    if (!validExpectedOutput(obj.expectedOutput)) {
+      throw new AutopilotConfigError(
+        `${path}.expectedOutput must be a single line of up to 1000 characters.`
+      );
+    }
+    const trimmed = obj.expectedOutput.trim();
+    if (trimmed) step.expectedOutput = trimmed;
+  }
+}
+
+function parseOptionalSingleLine(value: unknown, fieldPath: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || value.length > MAX_FLOW_NAME || hasControlCharacters(value)) {
+    throw new AutopilotConfigError(`${fieldPath} must be a single line of up to 120 characters.`);
+  }
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function parseDependOnStep(obj: Record<string, unknown>, path: string): AutopilotDependOnStep {
+  const step: AutopilotDependOnStep = { type: 'depend_on' };
+  const workspace = parseOptionalSingleLine(obj.workspace, `${path}.workspace`);
+  const label = parseOptionalSingleLine(obj.label, `${path}.label`);
+  if (workspace) step.workspace = workspace;
+  if (label) step.label = label;
+  return step;
+}
+
+function parseStep(raw: unknown, path: string): AutopilotStep {
+  const obj = asObject(raw, path);
+  const type = obj.type === undefined ? 'skill' : obj.type;
+  if (type === 'depend_on') return parseDependOnStep(obj, path);
+  if (type !== 'skill') {
+    throw new AutopilotConfigError(`${path}.type must be "skill" or "depend_on".`);
+  }
+  if (!isAutopilotHarness(obj.harness)) {
+    throw new AutopilotConfigError(`${path}.harness must be claude, codex or antigravity.`);
+  }
+  const skill = typeof obj.skill === 'string' ? obj.skill.trim() : '';
+  if (!isSkillName(skill)) {
+    throw new AutopilotConfigError(`${path}.skill must be a valid skill directory name.`);
+  }
+  const step: AutopilotSkillStep = { type: 'skill', harness: obj.harness, skill };
+  applyOptionalStepFields(obj, path, step);
+  return step;
+}
+
+function parseFlow(raw: unknown, index: number, seenIds: Set<string>): AutopilotFlow {
+  const path = `autopilot.flows[${index}]`;
+  const obj = asObject(raw, path);
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  if (!isFlowId(id)) {
+    throw new AutopilotConfigError(`${path}.id must be a valid slug identifier.`);
+  }
+  const lowerId = id.toLowerCase();
+  if (seenIds.has(lowerId)) {
+    throw new AutopilotConfigError(`Duplicate autopilot flow ID: "${id}".`);
+  }
+  seenIds.add(lowerId);
+
+  if (!validFlowName(obj.name)) {
+    throw new AutopilotConfigError(`${path}.name must be a non-empty single-line name.`);
+  }
+  if (!Array.isArray(obj.steps) || obj.steps.length === 0) {
+    throw new AutopilotConfigError(`${path}.steps must contain at least one step.`);
+  }
+  if (obj.steps.length > MAX_STEPS_PER_FLOW) {
+    throw new AutopilotConfigError(`${path}.steps supports at most ${MAX_STEPS_PER_FLOW} steps.`);
+  }
+  const flow: AutopilotFlow = {
+    id,
+    name: obj.name.trim(),
+    steps: obj.steps.map((step, stepIndex) => parseStep(step, `${path}.steps[${stepIndex}]`)),
+  };
+  if (obj.evaluator !== undefined && obj.evaluator !== null) {
+    flow.evaluator = parseEvaluator(obj.evaluator, `${path}.evaluator`);
+  }
+  return flow;
+}
+
+export function parseAutopilotSection(raw: unknown): AutopilotConfig | null {
+  if (raw === undefined || raw === null) return null;
+  const obj = asObject(raw, 'autopilot');
+  const evaluator =
+    obj.evaluator !== undefined && obj.evaluator !== null
+      ? parseEvaluator(obj.evaluator, 'autopilot.evaluator')
+      : { harness: 'claude' as const };
+  const rawFlows = obj.flows === undefined ? [] : obj.flows;
+  if (!Array.isArray(rawFlows)) {
+    throw new AutopilotConfigError('autopilot.flows must be a YAML list.');
+  }
+  if (rawFlows.length > MAX_FLOWS) {
+    throw new AutopilotConfigError(`autopilot.flows supports at most ${MAX_FLOWS} flows.`);
+  }
+  const seenIds = new Set<string>();
+  const flows = rawFlows.map((flow, index) => parseFlow(flow, index, seenIds));
+  return { evaluator, flows };
+}
+
+export function validateAutopilotConfig(raw: unknown): AutopilotConfig {
+  const parsed = parseAutopilotSection(raw);
+  if (!parsed) {
+    throw new AutopilotConfigError('Autopilot configuration is required.');
+  }
+  return parsed;
+}
+
+type AutopilotYamlResult =
+  | { ok: true; config: AutopilotConfig | null }
+  | { ok: false; error: string };
+
+export function parseAutopilotYaml(rawYaml: string): AutopilotYamlResult {
+  const trimmed = rawYaml.trim();
+  if (!trimmed) return { ok: true, config: null };
+
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(trimmed);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Invalid YAML syntax: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'benri.yaml must be a YAML object.' };
+  }
+  const root = parsed as Record<string, unknown>;
+  const version = root.version === undefined ? 1 : Number(root.version);
+  if (version !== 1) {
+    return {
+      ok: false,
+      error: `Unsupported benri.yaml version: ${String(root.version)} (expected 1).`,
+    };
+  }
+  try {
+    return { ok: true, config: parseAutopilotSection(root.autopilot) };
+  } catch (err) {
+    if (err instanceof AutopilotConfigError) {
+      return { ok: false, error: err.message };
+    }
+    throw err;
+  }
+}
+
+function serializeStep(step: AutopilotStep): Record<string, unknown> {
+  if (step.type === 'depend_on') {
+    const out: Record<string, unknown> = { type: 'depend_on' };
+    if (step.workspace?.trim()) out.workspace = step.workspace.trim();
+    if (step.label?.trim()) out.label = step.label.trim();
+    return out;
+  }
+  const out: Record<string, unknown> = {
+    type: 'skill',
+    harness: step.harness,
+    skill: step.skill,
+  };
+  if (step.arguments?.trim()) out.arguments = step.arguments.trim();
+  if (step.expectedOutput?.trim()) out.expectedOutput = step.expectedOutput.trim();
+  return out;
+}
+
+function serializeFlow(flow: AutopilotFlow): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: flow.id.trim(),
+    name: flow.name.trim(),
+  };
+  if (flow.evaluator) out.evaluator = { harness: flow.evaluator.harness };
+  out.steps = flow.steps.map(serializeStep);
+  return out;
+}
+
+function serializeAutopilot(config: AutopilotConfig): Record<string, unknown> {
+  return {
+    evaluator: { harness: config.evaluator.harness },
+    flows: config.flows.map(serializeFlow),
+  };
+}
+
+/**
+ * Update only the top-level `autopilot` node of a `benri.yaml` document,
+ * preserving existing comments, key order, and unrelated sections.
+ */
+export function updateAutopilotInYaml(
+  existingYaml: string | null | undefined,
+  config: AutopilotConfig
+): string {
+  const validated = validateAutopilotConfig(config);
+  const trimmed = existingYaml?.trim() ?? '';
+  const doc = trimmed ? YAML.parseDocument(existingYaml ?? '') : YAML.parseDocument('version: 1\n');
+  if (doc.errors.length > 0) {
+    throw new AutopilotConfigError(`Invalid YAML syntax: ${doc.errors[0].message}`);
+  }
+  if (!YAML.isMap(doc.contents)) {
+    throw new AutopilotConfigError('benri.yaml must be a YAML object.');
+  }
+  if (!doc.has('version')) {
+    doc.set('version', 1);
+  }
+  doc.set('autopilot', doc.createNode(serializeAutopilot(validated)));
+  const output = doc.toString();
+  return output.endsWith('\n') ? output : `${output}\n`;
+}
+
+export function autopilotConfigsEqual(
+  left: AutopilotConfig | null,
+  right: AutopilotConfig | null
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return JSON.stringify(serializeAutopilot(left)) === JSON.stringify(serializeAutopilot(right));
+}

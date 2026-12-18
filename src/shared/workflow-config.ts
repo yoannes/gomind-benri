@@ -1,7 +1,15 @@
 import YAML from 'yaml';
+import { AutopilotConfigError, parseAutopilotSection } from './autopilot';
 import { hasControlCharacters } from './control-characters';
 import { isSkillName, validSkillArguments } from './skills';
-import type { WorkflowConfig, WorkflowFieldMapping, WorkspaceGroupBy } from './types';
+import type {
+  WorkflowConfig,
+  WorkflowDependsOnMapping,
+  WorkflowFieldMapping,
+  WorkspaceGroupBy,
+} from './types';
+
+const DEFAULT_DEPENDS_ON_PREDICATES = ['depends_on', 'blocked_by'];
 
 interface ParsedWorkflowResult {
   ok: true;
@@ -105,6 +113,58 @@ function parseCommentFields(
   };
 }
 
+function uniqueStrings(list: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function parseDependsOnList(raw: unknown[], errorMsg: string): WorkflowDependsOnMapping | null {
+  if (raw.some((item) => typeof item !== 'string')) {
+    throw new WorkflowError(errorMsg);
+  }
+  const predicates = uniqueStrings(raw as string[]);
+  return predicates.length > 0 ? { predicates } : null;
+}
+
+function parseDependsOnObject(obj: Record<string, unknown>): WorkflowDependsOnMapping | null {
+  if (obj.predicates !== undefined) {
+    if (obj.predicates === null || obj.predicates === false) return null;
+    if (!Array.isArray(obj.predicates)) {
+      throw new WorkflowError('gomind.fields.dependsOn.predicates must be a list of strings.');
+    }
+    return parseDependsOnList(
+      obj.predicates,
+      'gomind.fields.dependsOn.predicates must be a list of strings.'
+    );
+  }
+  if (obj.predicate === null || obj.predicate === false) return null;
+  const single = asString(obj.predicate);
+  return single ? { predicates: [single] } : null;
+}
+
+function parseDependsOnField(raw: unknown): WorkflowDependsOnMapping | null {
+  if (raw === undefined) return { predicates: [...DEFAULT_DEPENDS_ON_PREDICATES] };
+  if (raw === false || raw === null) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? { predicates: [trimmed] } : null;
+  }
+  if (Array.isArray(raw)) {
+    return parseDependsOnList(raw, 'gomind.fields.dependsOn must be a list of predicate names.');
+  }
+  if (typeof raw !== 'object') {
+    throw new WorkflowError('gomind.fields.dependsOn must be a predicate, list, mapping or false.');
+  }
+  return parseDependsOnObject(asRecord(raw));
+}
+
 function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind']['fields'] {
   const fields = asRecord(gomind.fields);
   const legacyFields = gomind.fields === undefined;
@@ -122,6 +182,7 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
     labels: optionalField('labels'),
     prUrl: optionalField('prUrl', 'pr_url'),
     updatedAt: optionalField('updatedAt', 'updated_on'),
+    dependsOn: parseDependsOnField(fields.dependsOn),
     comments: parseCommentFields(fields, legacyFields),
   };
 }
@@ -323,6 +384,7 @@ function parseDocument(root: Record<string, unknown>, fallbackCollection?: strin
     workspaceLink: { branchPattern, namePattern },
     workspaceCreate: parseWorkspaceCreation(root.workspaceCreate, mapping.statuses, legacyStatuses),
     attention: parseAttention(root, mapping.statuses.done, legacyStatuses),
+    autopilot: parseAutopilotSection(root.autopilot),
   };
 }
 
@@ -352,7 +414,9 @@ export function parseWorkflowYaml(
   try {
     return { ok: true, config: parseDocument(asRecord(doc), fallbackCollection) };
   } catch (err) {
-    if (err instanceof WorkflowError) return { ok: false, error: err.message };
+    if (err instanceof WorkflowError || err instanceof AutopilotConfigError) {
+      return { ok: false, error: err.message };
+    }
     throw err;
   }
 }

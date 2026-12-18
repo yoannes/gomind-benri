@@ -14,12 +14,14 @@ import {
   extractLocalizedText,
   formatLocalizedText,
   getTaskLifecycleBucket,
+  matchTaskToWorkspace,
   parseWorkflowYaml,
 } from '../../src/shared/workflow';
 import type { GomindAuthService } from './gomind-auth';
 import {
   buildTasksFromFactRows,
   commentSequence,
+  extractDependencyIds,
   normalizeRecalledFacts,
   type RecalledFactRow,
 } from './task-facts';
@@ -222,6 +224,116 @@ export class GomindTasksService {
       );
     }
     return { task, config };
+  }
+
+  private async recallTaskDependsOnIds(
+    project: ProjectConfig,
+    task: GomindTaskInfo,
+    config: WorkflowConfig,
+    predicates: string[]
+  ): Promise<string[]> {
+    const { parsed } = await this.gomindAuth.callTool(
+      project.id,
+      'recall',
+      {
+        query: task.subject,
+        predicates,
+        depth: 0,
+        limit: 50,
+        collection: config.gomind.collection,
+      },
+      project.gomind?.mcpUrl
+    );
+    const predSet = new Set(predicates);
+    const depSet = new Set<string>();
+    const subjectLow = task.subject.toLowerCase();
+    for (const fact of normalizeRecalledFacts(parsed)) {
+      if (fact.subject.toLowerCase() !== subjectLow || !predSet.has(fact.predicate)) continue;
+      const raw = fact.object.trim();
+      if (!raw) continue;
+      for (const depId of extractDependencyIds(raw, task.id, config)) {
+        depSet.add(depId);
+      }
+    }
+    return [...depSet];
+  }
+
+  /** Live single-task dependency lookup on GoMind for a workspace's linked task. */
+  async lookupTaskDependencies(
+    project: ProjectConfig,
+    workspace: { name: string; branch: string | null; path: string; issueRef: string | null }
+  ): Promise<{
+    checkedGomind: boolean;
+    taskId: string | null;
+    predicates: string[];
+    dependsOn: string[];
+    config: WorkflowConfig | null;
+    tasks: GomindTaskInfo[];
+    error: string | null;
+  }> {
+    if (!project.workflowYaml?.trim() && !this.repoWorkflow.has(project.id)) {
+      await this.refreshRepoWorkflow(project);
+    }
+    let snap = this.snapshots.get(project.id) ?? this.getSnapshot(project);
+    const activeConfig = this.resolveConfig(project).config ?? snap.config;
+    const predicates = activeConfig?.gomind.fields.dependsOn?.predicates ?? [];
+    if (!activeConfig || predicates.length === 0) {
+      return {
+        checkedGomind: false,
+        taskId: null,
+        predicates,
+        dependsOn: [],
+        config: activeConfig,
+        tasks: snap.tasks,
+        error: null,
+      };
+    }
+
+    const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
+    if (!auth.connected) {
+      const cached = snap.tasks.find((t) => matchTaskToWorkspace(t, workspace, activeConfig));
+      return {
+        checkedGomind: false,
+        taskId: cached?.id ?? null,
+        predicates,
+        dependsOn: cached?.dependsOn ?? [],
+        config: activeConfig,
+        tasks: snap.tasks,
+        error: null,
+      };
+    }
+
+    if (!snap.fetchedAt) snap = await this.syncProject(project);
+    const task = snap.tasks.find((t) => matchTaskToWorkspace(t, workspace, activeConfig));
+    if (!task) {
+      return {
+        checkedGomind: true,
+        taskId: null,
+        predicates,
+        dependsOn: [],
+        config: activeConfig,
+        tasks: snap.tasks,
+        error: null,
+      };
+    }
+
+    const dependsOn = await this.recallTaskDependsOnIds(project, task, activeConfig, predicates);
+    let tasks = snap.tasks;
+    if (!isDeepStrictEqual(task.dependsOn, dependsOn)) {
+      tasks = snap.tasks.map((item) =>
+        item.subject === task.subject ? { ...item, dependsOn } : item
+      );
+      this.publishSnapshot({ ...snap, tasks });
+    }
+    return {
+      checkedGomind: true,
+      taskId: task.id,
+      predicates,
+      dependsOn,
+      config: activeConfig,
+      tasks,
+      error: null,
+    };
   }
 
   setAutoRefresh(enabled: boolean): void {
@@ -445,6 +557,7 @@ export class GomindTasksService {
           fields.labels?.predicate,
           fields.prUrl?.predicate,
           fields.updatedAt?.predicate,
+          ...(fields.dependsOn?.predicates ?? []),
           fields.comments?.linkPredicate,
         ].filter((name): name is string => Boolean(name))
       )
@@ -453,6 +566,7 @@ export class GomindTasksService {
     const allRows: RecalledFactRow[] = [];
     const pageSize = 100;
     const maxPages = 12;
+    let hitCap = false;
     // Request the newest facts first since recall is capped at maxPages.
     for (let page = 0; page < maxPages; page++) {
       const { parsed } = await this.gomindAuth.callTool(
@@ -473,6 +587,27 @@ export class GomindTasksService {
       const rows = normalizeRecalledFacts(parsed);
       allRows.push(...rows);
       if (rows.length < pageSize) break;
+      if (page === maxPages - 1) hitCap = true;
+    }
+
+    // Large collections can hit maxPages due to comments/updates; ensure dependency links are loaded.
+    const depPredicates = fields.dependsOn?.predicates ?? [];
+    if (hitCap && depPredicates.length > 0) {
+      const { parsed } = await this.gomindAuth.callTool(
+        project.id,
+        'recall',
+        {
+          entity_type: config.gomind.entityType,
+          predicates: depPredicates,
+          depth: 0,
+          limit: pageSize,
+          sort_by: 'created_at',
+          sort_order: 'desc',
+          collection: config.gomind.collection,
+        },
+        project.gomind?.mcpUrl
+      );
+      allRows.push(...normalizeRecalledFacts(parsed));
     }
 
     const commentMap = this.getProjectCommentMap(project.id, config.gomind.collection);

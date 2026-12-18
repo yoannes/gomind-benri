@@ -164,6 +164,17 @@ const api: BenriApi = {
   getPullRequestStatuses: (urls: string[]) => ipcRenderer.invoke('github:pr-statuses', urls),
   listProjectSkills: (projectId, repoId) => ipcRenderer.invoke('skills:list', projectId, repoId),
   runWorkspaceSkill: (request) => ipcRenderer.invoke('skills:run', request),
+  getAutopilotConfig: (projectId) => ipcRenderer.invoke('autopilot:get-config', projectId),
+  saveAutopilotConfig: (request) => ipcRenderer.invoke('autopilot:save-config', request),
+  listAutopilotCatalog: (projectId) => ipcRenderer.invoke('autopilot:list-catalog', projectId),
+  listAutopilotRuns: (projectId) => ipcRenderer.invoke('autopilot:list-runs', projectId),
+  resolveAutopilotDependencies: (projectId, workspaceId) =>
+    ipcRenderer.invoke('autopilot:resolve-dependencies', projectId, workspaceId),
+  startAutopilot: (request) => ipcRenderer.invoke('autopilot:start', request),
+  stopAutopilot: (projectId, runId) => ipcRenderer.invoke('autopilot:stop', projectId, runId),
+  resumeAutopilot: (request) => ipcRenderer.invoke('autopilot:resume', request),
+  archiveAutopilotRun: (projectId, runId) =>
+    ipcRenderer.invoke('autopilot:archive', projectId, runId),
 };
 
 contextBridge.exposeInMainWorld('benri', api);

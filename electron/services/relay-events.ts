@@ -1,3 +1,13 @@
+import {
+  type AgentAutopilotTag,
+  type AutopilotDependencyTarget,
+  type AutopilotRunInfo,
+  type AutopilotRunStatus,
+  type AutopilotStepAttempt,
+  type AutopilotStepRun,
+  type AutopilotStepState,
+  isAutopilotHarness,
+} from '../../src/shared/autopilot';
 import type {
   AccountLoginEvent,
   AgentState,
@@ -43,6 +53,18 @@ function normalizeBenriTerminalStatus(raw: unknown): TerminalStatus {
   return 'unknown';
 }
 
+function parseAgentAutopilotTag(raw: unknown): AgentAutopilotTag | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Message;
+  const runId = stringField(obj.runId);
+  const flowId = stringField(obj.flowId);
+  const role = obj.role === 'step' || obj.role === 'evaluator' ? obj.role : null;
+  const stepIndex = typeof obj.stepIndex === 'number' ? obj.stepIndex : null;
+  const attempt = typeof obj.attempt === 'number' ? obj.attempt : 1;
+  if (!runId || !flowId || !role || stepIndex === null) return null;
+  return { runId, flowId, stepIndex, attempt, role };
+}
+
 export function relayAgent(raw: Message): OrcaAgentInfo {
   return {
     sessionId: stringField(raw.sessionId),
@@ -60,6 +82,126 @@ export function relayAgent(raw: Message): OrcaAgentInfo {
     paneKey: null,
     lastPrompt: stringField(raw.lastPrompt),
     lastReply: stringField(raw.lastReply),
+    autopilot: parseAgentAutopilotTag(raw.autopilot),
+    createdAt: timestamp(raw.createdAt),
+    updatedAt: timestamp(raw.updatedAt),
+  };
+}
+
+function normalizeAutopilotStatus(raw: unknown): AutopilotRunStatus {
+  return raw === 'running' || raw === 'succeeded' || raw === 'failed' || raw === 'cancelled'
+    ? raw
+    : 'failed';
+}
+
+function normalizeAutopilotStepState(raw: unknown): AutopilotStepState {
+  switch (raw) {
+    case 'pending':
+    case 'waiting':
+    case 'running':
+    case 'evaluating':
+    case 'passed':
+    case 'failed':
+    case 'bypassed':
+    case 'cancelled':
+    case 'skipped':
+      return raw;
+    default:
+      return 'pending';
+  }
+}
+
+function parseDependencyTarget(raw: unknown): AutopilotDependencyTarget | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Message;
+  const worktreePath = stringField(obj.worktreePath)?.trim();
+  if (!worktreePath) return null;
+  return {
+    worktreePath,
+    workspaceName: stringField(obj.workspaceName)?.trim() || worktreePath,
+    branch: stringField(obj.branch),
+    taskId: stringField(obj.taskId),
+  };
+}
+
+function parseStepAttempt(raw: unknown): AutopilotStepAttempt | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Message;
+  const outcome =
+    obj.outcome === 'passed' || obj.outcome === 'failed' || obj.outcome === 'cancelled'
+      ? obj.outcome
+      : 'failed';
+  return {
+    attempt: typeof obj.attempt === 'number' ? obj.attempt : 1,
+    stepSessionId: stringField(obj.stepSessionId),
+    evaluatorSessionId: stringField(obj.evaluatorSessionId),
+    outcome,
+    reason: stringField(obj.reason),
+    exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : null,
+    startedAt: timestamp(obj.startedAt),
+    finishedAt: timestamp(obj.finishedAt),
+  };
+}
+
+function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepRun | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Message;
+  const harness = isAutopilotHarness(obj.harness) ? obj.harness : 'claude';
+  const evaluatorHarness = isAutopilotHarness(obj.evaluatorHarness)
+    ? obj.evaluatorHarness
+    : 'claude';
+  const attempts = Array.isArray(obj.attempts)
+    ? obj.attempts
+        .map(parseStepAttempt)
+        .filter((item): item is AutopilotStepAttempt => item !== null)
+    : [];
+  const dependsOn = Array.isArray(obj.dependsOn)
+    ? obj.dependsOn
+        .map(parseDependencyTarget)
+        .filter((item): item is AutopilotDependencyTarget => item !== null)
+    : [];
+  return {
+    index: typeof obj.index === 'number' ? obj.index : fallbackIndex,
+    stepType: obj.stepType === 'depend_on' ? 'depend_on' : 'skill',
+    harness,
+    skill: typeof obj.skill === 'string' ? obj.skill : '',
+    arguments: typeof obj.arguments === 'string' ? obj.arguments : '',
+    expectedOutput: stringField(obj.expectedOutput),
+    evaluatorHarness,
+    dependsOn,
+    waitSummary: stringField(obj.waitSummary),
+    state: normalizeAutopilotStepState(obj.state),
+    stepSessionId: stringField(obj.stepSessionId),
+    evaluatorSessionId: stringField(obj.evaluatorSessionId),
+    exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : null,
+    verdictReason: stringField(obj.verdictReason),
+    needsInput: Boolean(obj.needsInput),
+    error: stringField(obj.error),
+    startedAt: timestamp(obj.startedAt),
+    finishedAt: timestamp(obj.finishedAt),
+    attempts,
+  };
+}
+
+export function relayAutopilotRun(raw: Message): AutopilotRunInfo {
+  const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
+  const steps = rawSteps
+    .map((item, index) => parseAutopilotStep(item, index))
+    .filter((item): item is AutopilotStepRun => item !== null);
+  return {
+    runId: String(raw.runId ?? ''),
+    flowId: String(raw.flowId ?? ''),
+    flowName: typeof raw.flowName === 'string' ? raw.flowName : 'Autopilot',
+    worktreePath: typeof raw.worktreePath === 'string' ? raw.worktreePath : '',
+    worktreeId: null,
+    ownerUserId: stringField(raw.ownerUserId),
+    readOnly: Boolean(raw.readOnly),
+    archived: Boolean(raw.archived),
+    status: normalizeAutopilotStatus(raw.status),
+    currentStepIndex: typeof raw.currentStepIndex === 'number' ? raw.currentStepIndex : null,
+    context: stringField(raw.context),
+    error: stringField(raw.error),
+    steps,
     createdAt: timestamp(raw.createdAt),
     updatedAt: timestamp(raw.updatedAt),
   };
@@ -230,6 +372,22 @@ export function relayStreamEvent(msg: Message): InspectorStreamEvent | null {
         subId: String(msg.subId ?? ''),
         kind: 'agent',
         error: String(msg.error ?? 'Agent stream failed'),
+      };
+    case 'autopilot_state':
+      return {
+        subId: String(msg.subId ?? ''),
+        kind: 'autopilot',
+        autopilotRun:
+          msg.run && typeof msg.run === 'object'
+            ? relayAutopilotRun(msg.run as Message)
+            : undefined,
+        error: null,
+      };
+    case 'autopilot_error':
+      return {
+        subId: String(msg.subId ?? ''),
+        kind: 'autopilot',
+        error: String(msg.error ?? 'Autopilot stream failed'),
       };
     default:
       return null;

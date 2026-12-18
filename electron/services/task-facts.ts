@@ -70,6 +70,41 @@ function parseLabels(raw: string): string[] {
   }
 }
 
+export function extractDependencyIds(
+  raw: string,
+  taskId: string,
+  config: WorkflowConfig
+): string[] {
+  const tokens = parseLabels(raw)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  for (const token of tokens) {
+    const id = extractTaskIdFromSubject(token, config) ?? token;
+    if (id.toLowerCase() !== taskId.toLowerCase()) out.push(id);
+  }
+  return out;
+}
+
+function collectDependsOn(
+  facts: RecalledFactRow[],
+  taskId: string,
+  config: WorkflowConfig
+): string[] {
+  const predicates = new Set(config.gomind.fields.dependsOn?.predicates ?? []);
+  if (predicates.size === 0) return [];
+  const deps = new Set<string>();
+  for (const fact of facts) {
+    if (!predicates.has(fact.predicate)) continue;
+    const raw = fact.object.trim();
+    if (!raw) continue;
+    for (const id of extractDependencyIds(raw, taskId, config)) {
+      deps.add(id);
+    }
+  }
+  return [...deps];
+}
+
 function taskFromFacts(
   taskId: string,
   subject: string,
@@ -120,6 +155,7 @@ function taskFromFacts(
     }
   }
   const labels = [...labelSet];
+  const dependsOn = collectDependsOn(facts, taskId, config);
   const commentSubjects = [...links];
   // Sync returns newest links first. The card shows the latest comment last.
   const sequence = commentSequence(fields.comments?.subjectPattern ?? null, taskId);
@@ -138,6 +174,7 @@ function taskFromFacts(
     labels,
     prUrl,
     updatedAt,
+    dependsOn,
     commentSubjects,
     latestComment,
   };

@@ -1,3 +1,17 @@
+import type {
+  AgentAutopilotTag,
+  AutopilotActionResult,
+  AutopilotCatalogResult,
+  AutopilotConfig,
+  AutopilotConfigSnapshot,
+  AutopilotDependencyLookupResult,
+  AutopilotResumeRequest,
+  AutopilotRunInfo,
+  AutopilotSaveRequest,
+  AutopilotSaveResult,
+  AutopilotStartRequest,
+  AutopilotStartResult,
+} from './autopilot';
 import type { PullRequestStatus } from './pull-request';
 import type { RepoSkill } from './skills';
 import type { UsageSnapshot } from './usage';
@@ -167,6 +181,10 @@ export interface WorkflowFieldMapping {
   locale?: string;
 }
 
+export interface WorkflowDependsOnMapping {
+  predicates: string[];
+}
+
 interface WorkflowCommentsConfig {
   linkPredicate: string;
   backlinkPredicate: string | null;
@@ -199,6 +217,7 @@ export interface WorkflowConfig {
       labels: WorkflowFieldMapping | null;
       prUrl: WorkflowFieldMapping | null;
       updatedAt: WorkflowFieldMapping | null;
+      dependsOn: WorkflowDependsOnMapping | null;
       comments: WorkflowCommentsConfig | null;
     };
     statuses: {
@@ -236,6 +255,7 @@ export interface WorkflowConfig {
     hideUnlinkedStatuses: string[];
     defaultGroupBy: WorkspaceGroupBy;
   };
+  autopilot?: AutopilotConfig | null;
 }
 
 export interface GomindCollectionInfo {
@@ -265,6 +285,7 @@ export interface GomindTaskInfo {
   labels: string[];
   prUrl: string | null;
   updatedAt: string | null;
+  dependsOn: string[];
   commentSubjects: string[];
   latestComment: GomindTaskComment | null;
 }
@@ -586,6 +607,7 @@ export interface OrcaAgentInfo {
   paneKey: string | null;
   lastPrompt: string | null;
   lastReply: string | null;
+  autopilot?: AgentAutopilotTag | null;
   createdAt?: number | null;
   updatedAt?: number | null;
 }
@@ -629,6 +651,7 @@ export interface OrcaWorkspaceInfo {
   lastActivityAt?: string | null;
   terminals: OrcaTerminalInfo[];
   agents: OrcaAgentInfo[];
+  autopilot?: AutopilotRunInfo | null;
   ports: OrcaPortInfo[];
   linkedContainerIds: string[];
 }
@@ -686,6 +709,7 @@ export interface ProjectSnapshot {
   gitWorktrees?: { error: string | null; hasOrcaConfig: boolean };
   orcaRuntime: OrcaRuntimeStatus;
   workspaces: OrcaWorkspaceInfo[];
+  autopilotRuns?: AutopilotRunInfo[];
   orphanTerminals: OrcaTerminalInfo[];
   allPorts: OrcaPortInfo[];
   warnings: string[];
@@ -788,11 +812,17 @@ export type InspectorSubscribeRequest =
       kind: 'agent';
       projectId: string;
       sessionId: string;
+    }
+  | {
+      subId?: string;
+      kind: 'autopilot';
+      projectId: string;
+      runId: string;
     };
 
 export interface InspectorStreamEvent {
   subId: string;
-  kind: 'container' | 'terminal' | 'agent';
+  kind: 'container' | 'terminal' | 'agent' | 'autopilot';
   mode?: 'pty' | 'screen' | 'stream';
   reset?: boolean;
   lines?: string[];
@@ -804,6 +834,7 @@ export interface InspectorStreamEvent {
   /** Present only for a running, writable Benri turn that can be resumed. */
   turnId?: string;
   providerSessionId?: string | null;
+  autopilotRun?: AutopilotRunInfo;
   readOnly?: boolean;
   limited?: boolean;
   source?: string | null;
@@ -939,6 +970,22 @@ export interface BenriApi {
   onPollState: (callback: (state: { projectId: string; polling: boolean }) => void) => () => void;
   getPullRequestStatuses: (urls: string[]) => Promise<Record<string, PullRequestStatus>>;
   runWorkspaceSkill: (request: WorkspaceSkillRequest) => Promise<SkillRunResult>;
+  getAutopilotConfig: (projectId: string) => Promise<AutopilotConfigSnapshot>;
+  saveAutopilotConfig: (request: AutopilotSaveRequest) => Promise<AutopilotSaveResult>;
+  listAutopilotCatalog: (projectId: string) => Promise<AutopilotCatalogResult>;
+  listAutopilotRuns: (projectId: string) => Promise<{
+    ok: boolean;
+    runs: AutopilotRunInfo[];
+    error: string | null;
+  }>;
+  resolveAutopilotDependencies: (
+    projectId: string,
+    workspaceId: string
+  ) => Promise<AutopilotDependencyLookupResult>;
+  startAutopilot: (request: AutopilotStartRequest) => Promise<AutopilotStartResult>;
+  stopAutopilot: (projectId: string, runId: string) => Promise<AutopilotActionResult>;
+  resumeAutopilot: (request: AutopilotResumeRequest) => Promise<AutopilotActionResult>;
+  archiveAutopilotRun: (projectId: string, runId: string) => Promise<AutopilotActionResult>;
   listProjectSkills: (
     projectId: string,
     repoId?: string

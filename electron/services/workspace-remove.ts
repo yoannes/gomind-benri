@@ -73,7 +73,14 @@ function joinWarnings(...parts: Array<string | null | undefined>): string | unde
 
 type MonitorDeps = Pick<FactoryMonitor, 'pollProject' | 'removeWorkspace'>;
 type RelayDeps = Partial<
-  Pick<RelayManager, 'isConnected' | 'listBenriSessions' | 'archiveBenriSession'>
+  Pick<
+    RelayManager,
+    | 'isConnected'
+    | 'listBenriSessions'
+    | 'archiveBenriSession'
+    | 'listAutopilotRuns'
+    | 'archiveAutopilotRun'
+  >
 >;
 
 export class WorkspaceRemoveService {
@@ -151,6 +158,18 @@ export class WorkspaceRemoveService {
         error: 'The main repository checkout cannot be removed.',
       };
     }
+    const autopilotRunning =
+      ws.autopilot?.status === 'running' ||
+      (Boolean(this.relay?.listAutopilotRuns) &&
+        this.relay?.isConnected?.(project.id) !== false &&
+        (await this.hasRunningAutopilot(project, ws)));
+    if (autopilotRunning) {
+      return {
+        ok: false,
+        code: 'busy',
+        error: 'Stop the running Autopilot flow before removing this workspace.',
+      };
+    }
 
     const outcome =
       ws.kind === 'git-worktree'
@@ -161,6 +180,7 @@ export class WorkspaceRemoveService {
     if (!finalized.ok) return finalized;
 
     const sessionWarning = await this.archiveWorkspaceBenriSessions(project, ws);
+    await this.archiveWorkspaceAutopilotRuns(project, ws);
     this.monitor.removeWorkspace(project, ws.id);
     void this.monitor.pollProject(project, true).catch(() => {});
 
@@ -376,6 +396,39 @@ export class WorkspaceRemoveService {
       if (!res.ok) failedCount += 1;
     }
     return formatSessionArchiveWarning(failedCount, skippedReadOnly);
+  }
+
+  private async hasRunningAutopilot(
+    project: ProjectConfig,
+    ws: OrcaWorkspaceInfo
+  ): Promise<boolean> {
+    if (ws.autopilot?.status === 'running') return true;
+    const listRuns = this.relay?.listAutopilotRuns;
+    if (!listRuns || this.relay?.isConnected?.(project.id) === false) return false;
+    const targetPath = normPath(ws.path);
+    const listed = await listRuns.call(this.relay, project.id).catch(() => null);
+    if (!listed?.ok) return false;
+    return listed.runs.some(
+      (run) =>
+        !run.archived && run.status === 'running' && normPath(run.worktreePath) === targetPath
+    );
+  }
+
+  private async archiveWorkspaceAutopilotRuns(
+    project: ProjectConfig,
+    ws: OrcaWorkspaceInfo
+  ): Promise<void> {
+    const listRuns = this.relay?.listAutopilotRuns;
+    const archiveRun = this.relay?.archiveAutopilotRun;
+    if (!listRuns || !archiveRun || this.relay?.isConnected?.(project.id) === false) return;
+    const targetPath = normPath(ws.path);
+    const listed = await listRuns.call(this.relay, project.id).catch(() => null);
+    if (!listed?.ok) return;
+    for (const run of listed.runs) {
+      if (run.archived || run.readOnly || run.status === 'running') continue;
+      if (normPath(run.worktreePath) !== targetPath) continue;
+      await archiveRun.call(this.relay, project.id, run.runId).catch(() => {});
+    }
   }
 }
 

@@ -158,6 +158,7 @@ describe('benri.yaml workflow parser & task matcher', () => {
       labels: ['Bug'],
       prUrl: null,
       updatedAt: '2026-12-13',
+      dependsOn: [],
       commentSubjects: [],
       latestComment: null,
     };
@@ -328,6 +329,54 @@ describe('benri.yaml workflow parser & task matcher', () => {
     expect(tasks[0].lifecycle).toBe('active');
     expect(tasks[0].assignee).toBe('Sam');
     expect(tasks[0].commentSubjects).toEqual(['comment:EX-91-2']);
+  });
+
+  it('defaults gomind.fields.dependsOn to depends_on and blocked_by and extracts dependency task IDs', () => {
+    const defaultParsed = parseWorkflowYaml('version: 1\ngomind:\n  collection: tasks\n');
+    expect(defaultParsed.ok).toBe(true);
+    if (!defaultParsed.ok) return;
+    expect(defaultParsed.config.gomind.fields.dependsOn).toEqual({
+      predicates: ['depends_on', 'blocked_by'],
+    });
+
+    const customParsed = parseWorkflowYaml(`version: 1
+gomind:
+  collection: tasks
+  fields:
+    title: title
+    status: status
+    dependsOn: [requires, blocked_by]
+`);
+    expect(customParsed.ok).toBe(true);
+    if (!customParsed.ok) return;
+    expect(customParsed.config.gomind.fields.dependsOn).toEqual({
+      predicates: ['requires', 'blocked_by'],
+    });
+
+    const disabledParsed = parseWorkflowYaml(`version: 1
+gomind:
+  collection: tasks
+  fields:
+    title: title
+    status: status
+    dependsOn: false
+`);
+    expect(disabledParsed.ok).toBe(true);
+    if (!disabledParsed.ok) return;
+    expect(disabledParsed.config.gomind.fields.dependsOn).toBeNull();
+
+    const tasks = buildTasksFromFactRows(
+      [
+        { ref: 'r1', subject: 'task:GO-89', predicate: 'title', object: 'Child PR' },
+        { ref: 'r2', subject: 'task:GO-89', predicate: 'status', object: 'in_progress' },
+        { ref: 'r3', subject: 'task:GO-89', predicate: 'depends_on', object: 'task:GO-86' },
+        { ref: 'r4', subject: 'task:GO-89', predicate: 'blocked_by', object: 'task:GO-85' },
+        { ref: 'r5', subject: 'task:GO-89', predicate: 'depends_on', object: 'task:GO-89' },
+      ],
+      defaultParsed.config
+    );
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].dependsOn).toEqual(['GO-86', 'GO-85']);
   });
 
   it('extracts fenced YAML and summary from agent draft output', () => {

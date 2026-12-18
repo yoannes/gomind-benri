@@ -1,0 +1,642 @@
+import { describe, expect, it } from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { AutopilotService } from '../electron/services/autopilot';
+import { ProjectStore } from '../electron/services/store';
+import {
+  type AutopilotConfig,
+  autopilotConfigsEqual,
+  effectiveEvaluatorHarness,
+  expandAutopilotArguments,
+  hasTaskPlaceholders,
+  parseAutopilotYaml,
+  slugifyFlowId,
+  updateAutopilotInYaml,
+} from '../src/shared/autopilot';
+import { parseWorkflowYaml } from '../src/shared/workflow';
+
+const sampleConfig = (skill: string): AutopilotConfig => ({
+  evaluator: { harness: 'claude' },
+  flows: [
+    {
+      id: 'ship',
+      name: 'Ship',
+      steps: [{ type: 'skill', harness: 'claude', skill, expectedOutput: 'Checks pass.' }],
+    },
+  ],
+});
+
+function createTestService(store: ProjectStore) {
+  return new AutopilotService({
+    getProject: (id) => store.get(id),
+    updateProject: (id, input) => store.update(id, input),
+    onProjectUpdated: () => {},
+    monitor: {
+      getAllSnapshots: () => ({}),
+      pollProject: async () => {
+        throw new Error('unused');
+      },
+      applyWorkspaceAutopilot: () => {},
+    },
+    relay: {
+      isConnected: () => false,
+      listAccounts: async () => {
+        throw new Error('unused');
+      },
+      listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
+      startAutopilot: async () => ({ ok: false, error: 'unused' }),
+      stopAutopilot: async () => ({ ok: false, error: 'unused' }),
+      resumeAutopilot: async () => ({ ok: false, error: 'unused' }),
+      archiveAutopilotRun: async () => ({ ok: false, error: 'unused' }),
+    },
+    tasks: {
+      getSnapshot: (project) => ({
+        projectId: project.id,
+        collection: null,
+        configured: false,
+        config: null,
+        tasks: [],
+        fetchedAt: null,
+        syncing: false,
+        error: null,
+      }),
+    },
+  });
+}
+
+describe('Autopilot benri.yaml parsing and AST updates', () => {
+  it('parses an Autopilot-only benri.yaml without requiring gomind', () => {
+    const raw = `version: 1
+autopilot:
+  evaluator:
+    harness: claude
+  flows:
+    - id: ship-flow
+      name: Ship Flow
+      steps:
+        - harness: claude
+          skill: implement-task
+          arguments: "{id_lower}"
+          expectedOutput: Implementation complete and unit tests pass.
+        - type: skill
+          harness: codex
+          skill: code-review
+`;
+    const parsed = parseAutopilotYaml(raw);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.config?.evaluator.harness).toBe('claude');
+    expect(parsed.config?.flows).toHaveLength(1);
+    expect(parsed.config?.flows[0].steps).toEqual([
+      {
+        type: 'skill',
+        harness: 'claude',
+        skill: 'implement-task',
+        arguments: '{id_lower}',
+        expectedOutput: 'Implementation complete and unit tests pass.',
+      },
+      {
+        type: 'skill',
+        harness: 'codex',
+        skill: 'code-review',
+      },
+    ]);
+  });
+
+  it('rejects unsupported harnesses, invalid skill names, duplicate IDs, and empty steps', () => {
+    expect(
+      parseAutopilotYaml(
+        'version: 1\nautopilot:\n  flows:\n    - id: a\n      name: A\n      steps: []'
+      ).ok
+    ).toBe(false);
+    expect(
+      parseAutopilotYaml(
+        'version: 1\nautopilot:\n  flows:\n    - id: a\n      name: A\n      steps:\n        - harness: unknown\n          skill: review'
+      ).ok
+    ).toBe(false);
+    expect(
+      parseAutopilotYaml(
+        'version: 1\nautopilot:\n  flows:\n    - id: a\n      name: A\n      steps:\n        - harness: claude\n          skill: ../escape'
+      ).ok
+    ).toBe(false);
+    expect(
+      parseAutopilotYaml(
+        'version: 1\nautopilot:\n  flows:\n    - id: dup\n      name: One\n      steps:\n        - harness: claude\n          skill: s1\n    - id: DUP\n      name: Two\n      steps:\n        - harness: codex\n          skill: s2'
+      ).ok
+    ).toBe(false);
+    expect(
+      parseWorkflowYaml(
+        'version: 1\ngomind:\n  collection: tasks\nautopilot:\n  evaluator:\n    harness: invalid\n'
+      ).ok
+    ).toBe(false);
+  });
+
+  it('updates only the autopilot section via YAML AST while preserving comments and other keys', () => {
+    const existing = `# Project benri configuration
+version: 1
+
+# Keep Gomind mapping intact
+gomind:
+  collection: tasks
+`;
+    const config: AutopilotConfig = {
+      evaluator: { harness: 'codex' },
+      flows: [
+        {
+          id: 'verify',
+          name: 'Verify',
+          steps: [
+            {
+              type: 'skill',
+              harness: 'claude',
+              skill: 'no-mistakes',
+              expectedOutput: 'All checks pass.',
+            },
+          ],
+        },
+      ],
+    };
+    const updated = updateAutopilotInYaml(existing, config);
+    expect(updated).toContain('# Project benri configuration');
+    expect(updated).toContain('# Keep Gomind mapping intact');
+    expect(updated).toContain('collection: tasks');
+
+    const workflowParsed = parseWorkflowYaml(updated);
+    expect(workflowParsed.ok).toBe(true);
+    if (!workflowParsed.ok) return;
+    expect(workflowParsed.config.gomind.collection).toBe('tasks');
+    expect(workflowParsed.config.autopilot).toEqual(config);
+  });
+
+  it('detects config equality, generates unique slugs, and expands task placeholders', () => {
+    const a: AutopilotConfig = {
+      evaluator: { harness: 'claude' },
+      flows: [
+        {
+          id: 'flow-1',
+          name: 'Flow 1',
+          steps: [{ type: 'skill', harness: 'claude', skill: 'review' }],
+        },
+      ],
+    };
+    const b: AutopilotConfig = {
+      evaluator: { harness: 'claude' },
+      flows: [
+        {
+          id: 'flow-1',
+          name: 'Flow 1',
+          steps: [{ type: 'skill', harness: 'claude', skill: 'review', arguments: '' }],
+        },
+      ],
+    };
+    expect(autopilotConfigsEqual(a, b)).toBe(true);
+    expect(effectiveEvaluatorHarness(a, a.flows[0])).toBe('claude');
+    expect(effectiveEvaluatorHarness(a, { ...a.flows[0], evaluator: { harness: 'codex' } })).toBe(
+      'codex'
+    );
+    expect(slugifyFlowId('Implement & Verify', ['implement-verify'])).toBe('implement-verify-2');
+    expect(hasTaskPlaceholders('--task {id_lower}')).toBe(true);
+    expect(hasTaskPlaceholders('plain args')).toBe(false);
+    expect(expandAutopilotArguments('{id} / {id_lower} / {id_upper}', 'Ab-12')).toBe(
+      'Ab-12 / ab-12 / AB-12'
+    );
+    expect(expandAutopilotArguments('{id_lower}', null)).toBe('{id_lower}');
+  });
+
+  it('checks both Benri-side and repo benri.yaml, syncs both when both exist, and detects drift/conflicts', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-autopilot-sync-'));
+    try {
+      const storeDir = path.join(base, 'store');
+      const repoDir = path.join(base, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      const store = new ProjectStore(storeDir);
+      const project = store.add({
+        name: 'Demo',
+        connectionType: 'ssh',
+        serverAddress: 'localhost',
+        orcaMode: 'local-environment',
+        orcaRepoId: 'repo-1',
+        orcaRepoPath: repoDir,
+        pollIntervalSec: 10,
+      });
+      const service = createTestService(store);
+
+      // 1. Neither exists yet -> user picks repo target
+      const initSnap = await service.getConfig(project.id);
+      expect(initSnap.source).toBe('none');
+      const createdRepo = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('step-one'),
+        target: 'repo',
+        expectedBenriHash: initSnap.benriHash,
+        expectedRepoHash: initSnap.repoHash,
+      });
+      expect(createdRepo.ok).toBe(true);
+      if (!createdRepo.ok) return;
+      expect(createdRepo.updated).toEqual(['repo']);
+      expect(store.get(project.id)?.workflowYaml).toBeUndefined();
+      expect(await fs.readFile(path.join(repoDir, 'benri.yaml'), 'utf8')).toContain('step-one');
+
+      // 2. Repo-only -> updates repo file without creating Benri override
+      const repoSnap = await service.getConfig(project.id);
+      expect(repoSnap.source).toBe('repo');
+      const updatedRepo = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('step-two'),
+        expectedBenriHash: repoSnap.benriHash,
+        expectedRepoHash: repoSnap.repoHash,
+      });
+      expect(updatedRepo.ok).toBe(true);
+      if (!updatedRepo.ok) return;
+      expect(updatedRepo.updated).toEqual(['repo']);
+      expect(store.get(project.id)?.workflowYaml).toBeUndefined();
+
+      // 3. Introduce a Benri-side copy with different autopilot -> detects drift
+      const benriYaml = updateAutopilotInYaml(
+        '# benri local comment\nversion: 1\ngomind:\n  collection: local-col\n',
+        sampleConfig('benri-step')
+      );
+      store.update(project.id, {
+        ...project,
+        workflowYaml: benriYaml,
+      });
+      const driftSnap = await service.getConfig(project.id);
+      expect(driftSnap.source).toBe('both');
+      expect(driftSnap.drift).toBe(true);
+
+      const blocked = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('synced-step'),
+        expectedBenriHash: driftSnap.benriHash,
+        expectedRepoHash: driftSnap.repoHash,
+      });
+      expect(blocked.ok).toBe(false);
+      if (blocked.ok) return;
+      expect(blocked.code).toBe('drift');
+
+      // 4. Resolve drift -> updates BOTH while keeping each file's other sections intact
+      const synced = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('synced-step'),
+        expectedBenriHash: driftSnap.benriHash,
+        expectedRepoHash: driftSnap.repoHash,
+        allowDriftOverwrite: true,
+      });
+      expect(synced.ok).toBe(true);
+      if (!synced.ok) return;
+      expect(synced.updated).toEqual(['repo', 'benri']);
+      expect(synced.snapshot.drift).toBe(false);
+      expect(store.get(project.id)?.workflowYaml).toContain('collection: local-col');
+      expect(store.get(project.id)?.workflowYaml).toContain('synced-step');
+      const repoText = await fs.readFile(path.join(repoDir, 'benri.yaml'), 'utf8');
+      expect(repoText).toContain('synced-step');
+      expect(repoText).not.toContain('collection: local-col');
+
+      // 5. External modification triggers optimistic conflict
+      const conflict = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('stale-write'),
+        expectedBenriHash: driftSnap.benriHash,
+        expectedRepoHash: synced.snapshot.repoHash,
+      });
+      expect(conflict.ok).toBe(false);
+      if (conflict.ok) return;
+      expect(conflict.code).toBe('conflict');
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('parses, round-trips, and expands depend_on steps and rejects self-dependencies', async () => {
+    const config: AutopilotConfig = {
+      evaluator: { harness: 'claude' },
+      flows: [
+        {
+          id: 'stacked-pr',
+          name: 'Stacked PR',
+          steps: [
+            { type: 'depend_on', workspace: 'go-86', label: 'Wait for base PR' },
+            {
+              type: 'skill',
+              harness: 'claude',
+              skill: 'rebase-pr',
+              arguments: '--onto {dep_branch} {id_lower}',
+            },
+          ],
+        },
+      ],
+    };
+    const yaml = updateAutopilotInYaml('version: 1\n', config);
+    const parsed = parseAutopilotYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.config).toEqual(config);
+    expect(expandAutopilotArguments('--onto {dep_branch} {id_lower}', 'GO-89', 'go-86')).toBe(
+      '--onto go-86 go-89'
+    );
+
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-autopilot-dep-'));
+    try {
+      const store = new ProjectStore(path.join(base, 'store'));
+      const repoDir = path.join(base, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      const project = store.add({
+        name: 'Stacked',
+        connectionType: 'ssh',
+        serverAddress: 'localhost',
+        orcaMode: 'local-environment',
+        orcaRepoId: 'repo-1',
+        orcaRepoPath: repoDir,
+        pollIntervalSec: 10,
+        workflowYaml: yaml,
+      });
+      const captured: unknown[] = [];
+      const makeWs = (id: string, name: string, branch: string, wsPath: string) => ({
+        id,
+        name,
+        kind: 'git-worktree' as const,
+        repoId: 'repo-1',
+        repoName: 'repo',
+        branch,
+        path: wsPath,
+        host: null,
+        workspaceStatus: null,
+        comment: null,
+        unread: false,
+        prNumber: null,
+        issueRef: null,
+        isActive: false,
+        isMainWorktree: false,
+        lastActivityAt: null,
+        terminals: [],
+        agents: [],
+        ports: [],
+        linkedContainerIds: [],
+      });
+      const wsBase = makeWs('ws-86', 'go-86', 'go-86', path.join(base, 'wt-86'));
+      const wsChild = makeWs('ws-89', 'go-89', 'go-89', path.join(base, 'wt-89'));
+      const service = new AutopilotService({
+        getProject: (id) => store.get(id),
+        updateProject: (id, input) => store.update(id, input),
+        onProjectUpdated: () => {},
+        monitor: {
+          getAllSnapshots: () => ({
+            [project.id]: {
+              projectId: project.id,
+              connected: true,
+              fetchedAt: new Date().toISOString(),
+              orcaRuntime: {
+                available: false,
+                running: false,
+                binaryUsed: null,
+                version: null,
+                error: null,
+              },
+              containerRuntime: { available: false, runtime: null, error: null },
+              workspaces: [wsBase, wsChild],
+              orphanTerminals: [],
+              containers: [],
+              error: null,
+            },
+          }),
+          pollProject: async () => {
+            throw new Error('unused');
+          },
+          applyWorkspaceAutopilot: () => {},
+        },
+        relay: {
+          isConnected: () => true,
+          listAccounts: async () => ({ ok: true, accounts: [], ownerUserId: null, error: null }),
+          listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
+          startAutopilot: async (params) => {
+            captured.push(params);
+            return {
+              ok: true,
+              run: {
+                runId: 'benri-auto-12345678',
+                flowId: params.flowId,
+                flowName: params.flowName,
+                worktreePath: params.worktreePath,
+                ownerUserId: null,
+                readOnly: false,
+                archived: false,
+                status: 'running',
+                currentStepIndex: 0,
+                context: null,
+                error: null,
+                steps: [],
+                createdAt: 1,
+                updatedAt: 1,
+              },
+            };
+          },
+          stopAutopilot: async () => ({ ok: true }),
+          resumeAutopilot: async (req) => {
+            captured.push(req);
+            return { ok: true };
+          },
+          archiveAutopilotRun: async () => ({ ok: true }),
+        },
+        tasks: {
+          getSnapshot: (p) => ({
+            projectId: p.id,
+            collection: 'tasks',
+            configured: true,
+            config: null,
+            tasks: [],
+            fetchedAt: null,
+            syncing: false,
+            error: null,
+          }),
+        },
+      });
+
+      const selfErr = await service.startRun({
+        projectId: project.id,
+        workspaceId: wsChild.id,
+        flowId: 'stacked-pr',
+        argumentOverrides: { 1: '--onto {dep_branch} go-89' },
+        stepDependencies: { 0: [wsChild.id] },
+      });
+      expect(selfErr.ok).toBe(false);
+
+      const started = await service.startRun({
+        projectId: project.id,
+        workspaceId: wsChild.id,
+        flowId: 'stacked-pr',
+        argumentOverrides: { 1: '--onto {dep_branch} go-89' },
+        stepDependencies: { 0: [wsBase.id] },
+      });
+      expect(started.ok).toBe(true);
+      expect(captured[0]).toMatchObject({
+        steps: [
+          {
+            stepType: 'depend_on',
+            skill: 'Wait for base PR',
+            dependsOn: [
+              {
+                worktreePath: wsBase.path,
+                workspaceName: 'go-86',
+                branch: 'go-86',
+                taskId: null,
+              },
+            ],
+          },
+          {
+            stepType: 'skill',
+            skill: 'rebase-pr',
+            arguments: '--onto go-86 go-89',
+          },
+        ],
+      });
+
+      const skipped = await service.resumeRun({
+        projectId: project.id,
+        runId: 'benri-auto-12345678',
+        mode: 'skip_wait',
+        stepIndex: 0,
+      });
+      expect(skipped.ok).toBe(true);
+      expect(captured[1]).toMatchObject({ mode: 'skip_wait', stepIndex: 0 });
+
+      // Empty depend_on step is omitted when skill steps exist so the run starts straight on the skill
+      const noDepsStarted = await service.startRun({
+        projectId: project.id,
+        workspaceId: wsChild.id,
+        flowId: 'stacked-pr',
+        argumentOverrides: { 1: 'go-89' },
+        stepDependencies: { 0: [] },
+      });
+      expect(noDepsStarted.ok).toBe(true);
+      expect(captured[2]).toMatchObject({
+        steps: [{ stepType: 'skill', skill: 'rebase-pr', arguments: 'go-89' }],
+      });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves live GoMind task dependencies to matching project workspaces', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-autopilot-resolve-'));
+    try {
+      const store = new ProjectStore(path.join(base, 'store'));
+      const project = store.add({
+        name: 'Gomind',
+        connectionType: 'ssh',
+        serverAddress: 'localhost',
+        orcaMode: 'local-environment',
+        pollIntervalSec: 10,
+      });
+      const makeWs = (id: string, name: string, branch: string) => ({
+        id,
+        name,
+        kind: 'git-worktree' as const,
+        repoId: 'r1',
+        repoName: 'gomind',
+        branch,
+        path: path.join(base, name),
+        host: null,
+        workspaceStatus: null,
+        comment: null,
+        unread: false,
+        prNumber: null,
+        issueRef: null,
+        isActive: false,
+        isMainWorktree: false,
+        lastActivityAt: null,
+        terminals: [],
+        agents: [],
+        ports: [],
+        linkedContainerIds: [],
+      });
+      const wsBase = makeWs('ws-119', 'go-119', 'go-119');
+      const wsChild = makeWs('ws-125', 'go-125', 'go-125');
+      const service = new AutopilotService({
+        getProject: (id) => store.get(id),
+        updateProject: (id, input) => store.update(id, input),
+        onProjectUpdated: () => {},
+        monitor: {
+          getAllSnapshots: () => ({
+            [project.id]: {
+              projectId: project.id,
+              connected: true,
+              fetchedAt: new Date().toISOString(),
+              orcaRuntime: {
+                available: false,
+                running: false,
+                binaryUsed: null,
+                version: null,
+                error: null,
+              },
+              containerRuntime: { available: false, runtime: null, error: null },
+              workspaces: [wsBase, wsChild],
+              orphanTerminals: [],
+              containers: [],
+              error: null,
+            },
+          }),
+          pollProject: async () => {
+            throw new Error('unused');
+          },
+          applyWorkspaceAutopilot: () => {},
+        },
+        relay: {
+          isConnected: () => true,
+          listAccounts: async () => ({ ok: true, accounts: [], ownerUserId: null, error: null }),
+          listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
+          startAutopilot: async () => ({ ok: false, error: 'unused' }),
+          stopAutopilot: async () => ({ ok: false, error: 'unused' }),
+          resumeAutopilot: async () => ({ ok: false, error: 'unused' }),
+          archiveAutopilotRun: async () => ({ ok: false, error: 'unused' }),
+        },
+        tasks: {
+          getSnapshot: (p) => ({
+            projectId: p.id,
+            collection: 'gomind-tasks',
+            configured: true,
+            config: null,
+            tasks: [],
+            fetchedAt: null,
+            syncing: false,
+            error: null,
+          }),
+          lookupTaskDependencies: async () => ({
+            checkedGomind: true,
+            taskId: 'GO-125',
+            predicates: ['depends_on', 'blocked_by'],
+            dependsOn: ['GO-119', 'GO-100'],
+            config: null,
+            tasks: [
+              {
+                id: 'GO-100',
+                subject: 'task:GO-100',
+                title: 'Done base',
+                status: 'done',
+                lifecycle: 'done',
+                assignee: null,
+                priority: null,
+                labels: [],
+                prUrl: null,
+                updatedAt: null,
+                dependsOn: [],
+                commentSubjects: [],
+                latestComment: null,
+              },
+            ],
+            error: null,
+          }),
+        },
+      });
+
+      const res = await service.resolveDependencies(project.id, wsChild.id);
+      expect(res.ok).toBe(true);
+      expect(res.checkedGomind).toBe(true);
+      expect(res.taskId).toBe('GO-125');
+      expect(res.matchedWorkspaceIds).toEqual(['ws-119']);
+      expect(res.notes).toEqual(['GO-100 is already done (no active workspace).']);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+});
