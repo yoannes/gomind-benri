@@ -13,6 +13,7 @@ import {
 import {
   generatePkcePair,
   normalizeMcpUrl,
+  parseClientDocumentId,
   parseMcpResponseBody,
 } from '../electron/services/gomind-auth';
 import { computeOverallHealth } from '../electron/services/monitor';
@@ -790,5 +791,41 @@ describe('parseOrcaSnapshot & computeOverallHealth', () => {
       'text/event-stream'
     ) as { result: { tools: Array<{ name: string }> } };
     expect(sseRes.result.tools.map((t) => t.name)).toEqual(['remember', 'recall']);
+  });
+
+  it('accepts only an http(s) URL as the client ID of an untrusted client document', () => {
+    for (const clientId of [
+      'https://api.example.test/oauth/clients/benri.json',
+      'http://127.0.0.1:8081/oauth/clients/benri.json',
+    ]) {
+      expect(
+        parseClientDocumentId(JSON.stringify({ client_id: clientId, client_secret: 'x' }))
+      ).toBe(clientId);
+    }
+
+    for (const body of [
+      '',
+      '<html></html>',
+      'null',
+      '"https://api.example.test"',
+      '[]',
+      '{}',
+      '{"client_id":null}',
+    ]) {
+      expect(parseClientDocumentId(body)).toBeNull();
+    }
+    for (const clientId of [
+      '',
+      '   ',
+      'benri',
+      'https://',
+      ' https://api.example.test/benri.json',
+      'https://api.example.test/benri .json',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      ['https://api.example.test/benri.json'],
+    ]) {
+      expect(parseClientDocumentId(JSON.stringify({ client_id: clientId }))).toBeNull();
+    }
   });
 });

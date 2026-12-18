@@ -6,6 +6,7 @@ import { decode as decodeToon } from '@toon-format/toon';
 import type { GomindAuthStatus, GomindUserInfo } from '../../src/shared/types';
 
 const DEFAULT_GOMIND_MCP_URL = 'https://mcp.gominddb.com';
+const CLIENT_DOCUMENT_TIMEOUT_MS = 5_000;
 
 interface OAuthProtectedResourceMeta {
   resource?: string;
@@ -21,6 +22,12 @@ interface OAuthAuthorizationServerMeta {
   revocation_endpoint?: string;
   userinfo_endpoint?: string;
   scopes_supported?: string[];
+  client_id_metadata_document_supported?: boolean;
+}
+
+interface OAuthClient {
+  clientId: string;
+  clientSecret: string | null;
 }
 
 interface StoredSecretTokens {
@@ -274,13 +281,80 @@ async function discoverOAuthMetadata(mcpUrl: string): Promise<{
   return { resource, authServer, scopes };
 }
 
+function isHttpUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https?:\/\/\S+$/i.test(value) && URL.canParse(value);
+}
+
+/** Reads the client ID from the untrusted text of a client metadata document. */
+export function parseClientDocumentId(body: string): string | null {
+  try {
+    const clientId: unknown = (JSON.parse(body) as { client_id?: unknown } | null)?.client_id;
+    return isHttpUrl(clientId) ? clientId : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Asks the authorization server for the client ID it reserves for Benri. Null
+ * means the server has none, so Benri registers instead. An unreachable server
+ * fails the sign-in: registering then would leave the connection without the
+ * Benri price until the next sign-in.
+ */
+async function fetchFixedClientId(
+  authServer: OAuthAuthorizationServerMeta,
+  signal: AbortSignal
+): Promise<string | null> {
+  if (authServer.client_id_metadata_document_supported !== true) return null;
+  const issuer = isHttpUrl(authServer.issuer)
+    ? authServer.issuer.replace(/\/+$/, '')
+    : new URL(authServer.token_endpoint).origin;
+  let status: number;
+  let body: string;
+  try {
+    const res = await fetch(`${issuer}/oauth/clients/benri.json`, {
+      headers: { Accept: 'application/json' },
+      redirect: 'manual',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(CLIENT_DOCUMENT_TIMEOUT_MS)]),
+    });
+    status = res.status;
+    body = await res.text();
+  } catch (err) {
+    signal.throwIfAborted();
+    throw new Error('Could not reach GoMind to sign in. Try again.', { cause: err });
+  }
+  if (status >= 500) throw new Error(`GoMind sign-in is unavailable (HTTP ${status}). Try again.`);
+  return status === 200 ? parseClientDocumentId(body) : null;
+}
+
+async function resolveOAuthClient(
+  authServer: OAuthAuthorizationServerMeta,
+  request: { mcpUrl: string; redirectUri: string; projectName?: string; signal: AbortSignal }
+): Promise<OAuthClient> {
+  const fixedClientId = await fetchFixedClientId(authServer, request.signal);
+  if (fixedClientId) return { clientId: fixedClientId, clientSecret: null };
+  if (!authServer.registration_endpoint) {
+    throw new Error(
+      `OAuth server for ${request.mcpUrl} does not advertise a registration_endpoint`
+    );
+  }
+  return registerOAuthClient(
+    authServer.registration_endpoint,
+    request.redirectUri,
+    request.signal,
+    request.projectName
+  );
+}
+
 async function registerOAuthClient(
   registrationEndpoint: string,
   redirectUri: string,
+  signal: AbortSignal,
   projectName?: string
-): Promise<{ clientId: string; clientSecret: string | null }> {
+): Promise<OAuthClient> {
   const res = await fetchJson<Record<string, unknown>>(registrationEndpoint, {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -694,12 +768,10 @@ export class GomindAuthService {
     this.cancelConnect(params.projectId);
 
     const { resource, authServer, scopes } = await discoverOAuthMetadata(mcpUrl);
-    if (!authServer.registration_endpoint) {
-      throw new Error(`OAuth server for ${mcpUrl} does not advertise a registration_endpoint`);
-    }
 
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const state = crypto.randomBytes(24).toString('base64url');
+    const clientLookup = new AbortController();
 
     // Start ephemeral localhost callback server on 127.0.0.1:0
     let server: http.Server | null = null;
@@ -722,8 +794,10 @@ export class GomindAuthService {
         settled = true;
         clearTimeout(timeout);
         server?.close();
-        if (result instanceof Error) rejectCode(result);
-        else resolveCode(result);
+        if (result instanceof Error) {
+          clientLookup.abort(result);
+          rejectCode(result);
+        } else resolveCode(result);
       };
 
       const timeout = setTimeout(
@@ -800,14 +874,17 @@ export class GomindAuthService {
     });
 
     this.pendingFlows.set(params.projectId, { cancel });
+    // The flow can end during the client lookup, before anything awaits the code.
+    codePromise.catch(() => undefined);
 
     try {
       const redirectUri = `http://127.0.0.1:${port}/callback`;
-      const { clientId, clientSecret } = await registerOAuthClient(
-        authServer.registration_endpoint,
+      const { clientId, clientSecret } = await resolveOAuthClient(authServer, {
+        mcpUrl,
         redirectUri,
-        params.projectName
-      );
+        projectName: params.projectName,
+        signal: clientLookup.signal,
+      });
 
       const authUrl = new URL(authServer.authorization_endpoint);
       authUrl.searchParams.set('response_type', 'code');
@@ -892,6 +969,8 @@ export class GomindAuthService {
       if (this.pendingFlows.get(params.projectId)?.cancel === cancel) {
         this.pendingFlows.delete(params.projectId);
       }
+      // Close the callback server if the flow failed before the browser returned.
+      cancel();
     }
   }
 

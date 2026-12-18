@@ -91,7 +91,9 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     await screen.getByRole('button', /^Remove$/).tap();
     await screen.getByRole('button', 'Remove terminal').tap();
     await expect(terminal).toHaveCount(0);
-    await expect(screen.getByText('No terminals or chats in this workspace.')).toBeVisible();
+    await expect(
+      screen.getByText('No terminals, chats, or Autopilot runs in this workspace.')
+    ).toBeVisible();
   } finally {
     await ssh.close();
     rmSync(root, { recursive: true, force: true });
