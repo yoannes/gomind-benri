@@ -3,7 +3,7 @@ import type { OrcaWorkspaceInfo, ProjectConfig, WorkspaceAttentionKind } from '.
 import { isRootWorkspace } from './use-workspace-list';
 import { forgetWorkspaceChoices } from './workspace-preferences';
 
-type DashboardTab = 'overview' | 'workspaces' | 'terminals' | 'containers';
+type DashboardTab = 'overview' | 'workspaces' | 'autopilot' | 'terminals' | 'containers';
 
 const ASSIGNEE_FILTER_STORAGE_KEY = 'benri:assigneeFilter:v1';
 const SHOW_ROOT_STORAGE_KEY = 'benri:showRootWorkspace:v1';

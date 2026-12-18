@@ -371,6 +371,36 @@ function pullRequestFor(task: GomindTaskInfo | null, prByUrl: Dashboard['prByUrl
   return task?.prUrl ? (prByUrl[githubPullUrl(task.prUrl) ?? ''] ?? null) : undefined;
 }
 
+function canRemoveWorkspace(
+  ws: EnrichedWorkspace['workspace'],
+  isRoot: boolean,
+  snapshot: Dashboard['snapshot']
+): boolean {
+  if (isRoot || !ws.path) return false;
+  return ws.kind === 'git-worktree'
+    ? Boolean(snapshot?.connected)
+    : Boolean(snapshot?.orcaRuntime.running);
+}
+
+function buildWorkspaceAutopilotHandlers(
+  ws: EnrichedWorkspace['workspace'],
+  task: EnrichedWorkspace['task'],
+  projectId: string,
+  dashboard: Dashboard
+) {
+  const { snapshot, setLaunchTarget, sessionTabs } = dashboard;
+  const activeRun = ws.autopilot && !ws.autopilot.archived ? ws.autopilot : null;
+  return {
+    onRunAutopilot:
+      ws.path && snapshot?.relay?.state === 'connected'
+        ? () => setLaunchTarget({ projectId, kind: 'autopilot', workspace: ws, task })
+        : undefined,
+    onOpenAutopilot: activeRun
+      ? () => sessionTabs.openAutopilot(activeRun, ws.name, ws.id)
+      : undefined,
+  };
+}
+
 function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
   const {
     groupedWorkspaces,
@@ -387,16 +417,21 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     prByUrl,
   } = dashboard;
   function renderWorkspace({ workspace: ws, task, attention, isMine, isRoot }: EnrichedWorkspace) {
-    const canLaunch = canLaunchSessions && ws.path;
-    const canRemove =
-      !isRoot &&
-      Boolean(ws.path) &&
-      (ws.kind === 'git-worktree'
-        ? Boolean(snapshot?.connected)
-        : Boolean(snapshot?.orcaRuntime.running));
+    const canLaunch = Boolean(canLaunchSessions && ws.path);
+    const canRemove = canRemoveWorkspace(ws, isRoot, snapshot);
     const linkedContainers = ws.linkedContainerIds
       .map((id) => containersById.get(id))
       .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    const autopilotHandlers = buildWorkspaceAutopilotHandlers(
+      ws,
+      task,
+      selectedProject.id,
+      dashboard
+    );
+    const launch = (kind: 'agent' | 'terminal') =>
+      canLaunch
+        ? () => setLaunchTarget({ projectId: selectedProject.id, kind, workspace: ws, task })
+        : undefined;
     return (
       <WorkspaceCard
         key={ws.id}
@@ -428,28 +463,10 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
             ? () => setSkillRun({ projectId: selectedProject.id, workspace: ws, task })
             : undefined
         }
-        onCreateAgent={
-          canLaunch
-            ? () =>
-                setLaunchTarget({
-                  projectId: selectedProject.id,
-                  kind: 'agent',
-                  workspace: ws,
-                  task,
-                })
-            : undefined
-        }
-        onCreateTerminal={
-          canLaunch
-            ? () =>
-                setLaunchTarget({
-                  projectId: selectedProject.id,
-                  kind: 'terminal',
-                  workspace: ws,
-                  task,
-                })
-            : undefined
-        }
+        onRunAutopilot={autopilotHandlers.onRunAutopilot}
+        onOpenAutopilot={autopilotHandlers.onOpenAutopilot}
+        onCreateAgent={launch('agent')}
+        onCreateTerminal={launch('terminal')}
         onRemoveWorkspace={
           canRemove
             ? () =>

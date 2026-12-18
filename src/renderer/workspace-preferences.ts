@@ -1,7 +1,9 @@
+import { type AutopilotSaveResult, isAutopilotHarness } from '../shared/autopilot';
 import {
   type BenriApi,
   PROVIDER_KINDS,
   type ProjectConfig,
+  type ProviderKind,
   type SkillSelection,
   type TaskWorkspaceResult,
   type WorkspaceRemoveRequest,
@@ -10,8 +12,11 @@ import {
 
 type Catalog = Awaited<ReturnType<BenriApi['listProjectSkills']>>;
 type SkillChoice = Omit<SkillSelection, 'arguments'>;
+type AutopilotChoice = { harness: ProviderKind; evaluator: 'default' | ProviderKind };
 
-function projectPrefix(kind: 'skillChoice' | 'workspaceRemoval', projectId: string) {
+const choiceKinds = ['skillChoice', 'workspaceRemoval', 'autopilotChoice'] as const;
+
+function projectPrefix(kind: (typeof choiceKinds)[number], projectId: string) {
   return `benri:${kind}:v1:${JSON.stringify(projectId)}:`;
 }
 
@@ -26,6 +31,10 @@ export function removalChoiceKey(project: ProjectConfig, userId?: string) {
   return (
     projectPrefix('workspaceRemoval', project.id) + JSON.stringify([project.createdAt, userId])
   );
+}
+
+export function autopilotChoiceKey(project: ProjectConfig, userId?: string) {
+  return projectPrefix('autopilotChoice', project.id) + JSON.stringify([project.createdAt, userId]);
 }
 
 // Compare targets in memory to avoid copying host and path details into local storage.
@@ -93,6 +102,17 @@ export function readSkillChoice(key: string, project: ProjectConfig, catalog: Ca
   return parseSkillChoice(readChoice(key), project, catalog);
 }
 
+export function readAutopilotChoice(key: string): AutopilotChoice | null {
+  const saved = readChoice(key);
+  if (!saved || typeof saved !== 'object' || !('harness' in saved)) return null;
+  if (!isAutopilotHarness(saved.harness)) return null;
+  const evaluator = 'evaluator' in saved ? saved.evaluator : null;
+  return {
+    harness: saved.harness,
+    evaluator: isAutopilotHarness(evaluator) ? evaluator : 'default',
+  };
+}
+
 type RemovalChoice = Required<Pick<WorkspaceRemoveRequest, 'runHooks' | 'deleteBranch' | 'force'>>;
 
 export function readRemovalChoice(key: string): RemovalChoice {
@@ -118,7 +138,7 @@ const lastSuccess = new Map<string, number>();
 
 async function rememberChoice<T>(
   key: string,
-  choice: SkillChoice | RemovalChoice,
+  choice: SkillChoice | RemovalChoice | AutopilotChoice,
   operation: Promise<T>,
   succeeded: (result: T) => boolean
 ) {
@@ -154,10 +174,17 @@ export function rememberRemovalChoice(
   return rememberChoice(key, { runHooks, deleteBranch, force }, removal, (result) => result.ok);
 }
 
+export function rememberAutopilotChoice(
+  key: string,
+  { harness, evaluator }: AutopilotChoice,
+  save: Promise<AutopilotSaveResult>
+) {
+  return rememberChoice(key, { harness, evaluator }, save, (result) => result.ok);
+}
+
 export function forgetWorkspaceChoices(projectId: string) {
-  const skill = projectPrefix('skillChoice', projectId);
-  const removal = projectPrefix('workspaceRemoval', projectId);
-  const belongsToProject = (key: string) => key.startsWith(skill) || key.startsWith(removal);
+  const prefixes = choiceKinds.map((kind) => projectPrefix(kind, projectId));
+  const belongsToProject = (key: string) => prefixes.some((prefix) => key.startsWith(prefix));
   for (const key of lastSuccess.keys()) {
     if (belongsToProject(key)) lastSuccess.delete(key);
   }

@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   GitBranch,
+  Link2,
   Loader2,
   Play,
   Plus,
@@ -333,6 +334,15 @@ function TaskList({ tasks, user, project, config, creation, hasOrcaConfig, onCho
                     {task.assignee || 'Unassigned'}
                   </span>
                   <TaskPriorityBadge priority={task.priority} />
+                  {task.dependsOn.length > 0 && (
+                    <span
+                      className="badge badge-gray"
+                      title={`Depends on ${task.dependsOn.join(', ')}`}
+                    >
+                      <Link2 size={11} />
+                      {task.dependsOn.join(', ')}
+                    </span>
+                  )}
                   {canCreateTaskWorkspace(task, config) && (
                     <CreateWorkspace
                       task={task}

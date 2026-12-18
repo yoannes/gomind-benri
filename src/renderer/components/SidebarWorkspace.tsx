@@ -9,6 +9,7 @@ import {
   type LucideIcon,
   MessagesSquare,
   Terminal,
+  Workflow,
 } from 'lucide-react';
 import { type AgentState, type OrcaWorkspaceInfo, providerLabel } from '../../shared/types';
 import { type SessionRow, sessionAgent, workspaceSessions } from '../workspace-sessions';
@@ -76,6 +77,54 @@ function sessionCount(sessions: SessionRow[]) {
   return { count, icon, label: `${count} session${count === 1 ? '' : 's'}` };
 }
 
+function resolveAutopilotSidebarStatus(workspace: OrcaWorkspaceInfo) {
+  const run = workspace.autopilot;
+  if (!run || run.archived) return null;
+  if (run.status === 'failed') {
+    return { icon: Ban, label: 'Autopilot failed', state: 'blocked' as const };
+  }
+  if (run.status === 'running') {
+    return {
+      icon: LoaderCircle,
+      label: `Autopilot running (${(run.currentStepIndex ?? 0) + 1}/${run.steps.length})`,
+      state: 'working' as const,
+    };
+  }
+  return null;
+}
+
+function resolveSidebarStatus(
+  workspace: OrcaWorkspaceInfo,
+  agents: ReturnType<typeof workspaceAgents>
+) {
+  const autopilotStatus = resolveAutopilotSidebarStatus(workspace);
+  if (autopilotStatus?.state === 'blocked') return autopilotStatus;
+  if (agents[0]?.status) {
+    return { icon: agents[0].status.icon, label: agents[0].status.label, state: agents[0].state };
+  }
+  return autopilotStatus;
+}
+
+function AutopilotSidebarBadge({ workspace }: { workspace: OrcaWorkspaceInfo }) {
+  const state =
+    workspace.autopilot && !workspace.autopilot.archived ? workspace.autopilot.status : null;
+  if (!state) return null;
+  const color =
+    state === 'failed'
+      ? 'var(--red)'
+      : state === 'running'
+        ? 'var(--accent-hover)'
+        : 'var(--text-muted)';
+  return (
+    <span
+      title={`Autopilot: ${state}`}
+      style={{ display: 'inline-flex', alignItems: 'center', color }}
+    >
+      <Workflow size={12} />
+    </span>
+  );
+}
+
 export function SidebarWorkspace({
   workspace,
   projectName,
@@ -87,7 +136,7 @@ export function SidebarWorkspace({
   const sessions = workspaceSessions(workspace);
   const { count, icon: SessionIcon, label } = sessionCount(sessions);
   const agents = workspaceAgents(sessions);
-  const status = agents[0]?.status;
+  const status = resolveSidebarStatus(workspace, agents);
   const age = activityAge(workspace.lastActivityAt, nowMs);
   const Icon = workspace.kind === 'folder' ? Folder : GitBranch;
   const repo = workspace.repoName || projectName;
@@ -118,11 +167,7 @@ export function SidebarWorkspace({
         <span className="sidebar-workspace-name">{workspace.name}</span>
         {root && <span className="sidebar-workspace-root">Root</span>}
         {status ? (
-          <span
-            className="sidebar-workspace-status"
-            data-state={agents[0].state}
-            title={status.label}
-          >
+          <span className="sidebar-workspace-status" data-state={status.state} title={status.label}>
             <status.icon size={14} />
           </span>
         ) : (
@@ -131,6 +176,7 @@ export function SidebarWorkspace({
       </span>
       <span className="sidebar-workspace-meta">
         <span className="sidebar-workspace-badge">{branch ?? repo}</span>
+        <AutopilotSidebarBadge workspace={workspace} />
         <AgentIcons agents={agents} />
         {count > 0 && (
           <span className="sidebar-workspace-terminals" title={label}>

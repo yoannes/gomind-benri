@@ -16,6 +16,7 @@ import {
   GitBranch,
   GitPullRequest,
   Globe,
+  Link2,
   Loader,
   Loader2,
   type LucideIcon,
@@ -26,6 +27,7 @@ import {
   Terminal as TerminalIcon,
   Trash2,
   User,
+  Workflow,
   X,
 } from 'lucide-react';
 import { type Ref, useState } from 'react';
@@ -67,6 +69,8 @@ interface Props {
   onCloseTerminal?: (terminal: OrcaTerminalInfo) => void;
   onInspectContainer: (container: ContainerInfo) => void;
   onRunSkill?: () => void;
+  onRunAutopilot?: () => void;
+  onOpenAutopilot?: () => void;
   onCreateAgent?: () => void;
   onCreateTerminal?: () => void;
   onRemoveWorkspace?: () => void;
@@ -95,6 +99,40 @@ const sessionStates: Record<
   exited: { icon: CircleStop, label: 'Exited' },
   unknown: { icon: CircleHelp, label: 'Unknown' },
 };
+
+function autopilotPillLabel(run: NonNullable<OrcaWorkspaceInfo['autopilot']>): string {
+  if (run.status === 'running') {
+    return `Autopilot ${(run.currentStepIndex ?? 0) + 1}/${run.steps.length}`;
+  }
+  if (run.status === 'failed') return 'Autopilot failed';
+  if (run.status === 'succeeded') return 'Autopilot passed';
+  return 'Autopilot stopped';
+}
+
+function AutopilotWorkspacePill({
+  autopilot,
+  onOpen,
+}: {
+  autopilot: OrcaWorkspaceInfo['autopilot'];
+  onOpen?: () => void;
+}) {
+  if (!autopilot || autopilot.archived || !onOpen) return null;
+  return (
+    <button
+      type="button"
+      className={`autopilot-ws-pill ${autopilot.status}`}
+      onClick={onOpen}
+      title={`Open Autopilot "${autopilot.flowName}" (${autopilot.status})`}
+    >
+      {autopilot.status === 'running' ? (
+        <Loader2 size={11} className="spin" />
+      ) : (
+        <Workflow size={11} />
+      )}
+      <span>{autopilotPillLabel(autopilot)}</span>
+    </button>
+  );
+}
 
 function latestActivity(session: SessionProps['session']) {
   if (session.lastReply) return { label: 'Reply', text: session.lastReply };
@@ -261,11 +299,23 @@ function Details({ expanded, workspace }: { expanded: boolean; workspace: OrcaWo
 }
 
 function LaunchActions({
+  onRunAutopilot,
   onCreateAgent,
   onCreateTerminal,
-}: Pick<Props, 'onCreateAgent' | 'onCreateTerminal'>) {
+}: Pick<Props, 'onRunAutopilot' | 'onCreateAgent' | 'onCreateTerminal'>) {
   return (
     <>
+      {onRunAutopilot && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={onRunAutopilot}
+          title="Run an Autopilot flow in this workspace"
+        >
+          <Workflow size={12} />
+          Autopilot
+        </button>
+      )}
       {onCreateAgent && (
         <button
           type="button"
@@ -337,6 +387,8 @@ export function WorkspaceCard({
   onCloseTerminal,
   onInspectContainer,
   onRunSkill,
+  onRunAutopilot,
+  onOpenAutopilot,
   onCreateAgent,
   onCreateTerminal,
   onRemoveWorkspace,
@@ -436,7 +488,8 @@ export function WorkspaceCard({
   const { containersBadgeClass, healthyContainerCount } = containerHealth(linkedContainers);
 
   const agents = standaloneAgents(workspace);
-  const hasSessions = workspace.terminals.length > 0 || agents.length > 0;
+  const hasAutopilot = Boolean(workspace.autopilot && !workspace.autopilot.archived);
+  const hasSessions = workspace.terminals.length > 0 || agents.length > 0 || hasAutopilot;
   const hasDetails =
     hasSessions || !!workspace.path || !!workspace.comment || workspace.ports.length > 1;
 
@@ -584,7 +637,11 @@ export function WorkspaceCard({
                 Run skill
               </button>
             )}
-            <LaunchActions onCreateAgent={onCreateAgent} onCreateTerminal={onCreateTerminal} />
+            <LaunchActions
+              onRunAutopilot={onRunAutopilot}
+              onCreateAgent={onCreateAgent}
+              onCreateTerminal={onCreateTerminal}
+            />
             {task.assignee && (
               <span className="task-meta-pill" title="Assignee in Gomind">
                 <User size={12} />
@@ -609,7 +666,11 @@ export function WorkspaceCard({
                 <span>{workspace.workspaceStatus.replace(/[-_]/g, ' ')}</span>
               </span>
             )}
-            <LaunchActions onCreateAgent={onCreateAgent} onCreateTerminal={onCreateTerminal} />
+            <LaunchActions
+              onRunAutopilot={onRunAutopilot}
+              onCreateAgent={onCreateAgent}
+              onCreateTerminal={onCreateTerminal}
+            />
           </>
         )}
       </>
@@ -668,6 +729,7 @@ export function WorkspaceCard({
             Stale stack
           </span>
         )}
+        <AutopilotWorkspacePill autopilot={workspace.autopilot} onOpen={onOpenAutopilot} />
       </h3>
     );
   }
@@ -722,6 +784,12 @@ export function WorkspaceCard({
           </span>
         )}
         {workspace.issueRef && workspace.issueRef !== issueKey && <span>{workspace.issueRef}</span>}
+        {task && task.dependsOn.length > 0 && (
+          <span className="badge badge-gray" title={`Depends on ${task.dependsOn.join(', ')}`}>
+            <Link2 size={11} />
+            Depends on {task.dependsOn.join(', ')}
+          </span>
+        )}
         {workspace.ports.length > 0 && (
           <span>
             <Globe size={12} />

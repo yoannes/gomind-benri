@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
 import type { OrcaWorkspaceInfo, ProjectConfig, ProjectSnapshot } from '../shared/types';
 import {
+  autopilotRow,
   projectSessions,
   type SessionRow,
   sessionRow,
@@ -41,6 +42,10 @@ export function selectWorkspaceTabs(tabs: TabState, workspace: OrcaWorkspaceInfo
   const recent = tabs.visited.find((id) => rows.some((row) => row.key === id));
   const first =
     rows.find((row) => row.key === recent) ??
+    rows.find(
+      (row) =>
+        row.kind === 'autopilot' && (row.run.status === 'running' || row.run.status === 'failed')
+    ) ??
     rows.find((row) => row.kind === 'terminal' && row.terminal.status === 'running') ??
     rows.find((row) => row.kind === 'agent' && row.agent.state === 'working') ??
     rows[0];
@@ -160,15 +165,17 @@ export function useSessionTabs(
     total: terminals.length,
     open,
     openSession: (...args: Parameters<typeof sessionRow>) => open(sessionRow(...args)),
+    openAutopilot: (...args: Parameters<typeof autopilotRow>) => open(autopilotRow(...args)),
     selectWorkspace,
     showDashboard: () => setState((prev) => ({ ...prev, view: null })),
     close,
     removeSession: (kind: SessionRow['kind'], id: string) => {
-      const row = rows.find(
-        (item) =>
-          item.kind === kind &&
-          (item.kind === 'terminal' ? item.terminal.handle : item.agent.sessionId) === id
-      );
+      const row = rows.find((item) => {
+        if (item.kind !== kind) return false;
+        if (item.kind === 'terminal') return item.terminal.handle === id;
+        if (item.kind === 'autopilot') return item.run.runId === id;
+        return item.agent.sessionId === id;
+      });
       if (row) close(row.key);
     },
   };

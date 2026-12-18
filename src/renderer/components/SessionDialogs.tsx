@@ -115,6 +115,9 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           ])}
           target={launchTarget}
           skill={launcherSkill(dashboard)}
+          autopilotConfig={dashboard.autopilot.configSnap}
+          workspaces={snapshot?.workspaces ?? []}
+          tasksSnap={dashboard.tasksSnap}
           project={selectedProject}
           relayConnected={snapshot?.relay?.state === 'connected'}
           orcaAvailable={!direct && Boolean(snapshot?.orcaRuntime.running)}
@@ -123,6 +126,16 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
             setLaunchTarget(null);
             const { id, name } = launchTarget.workspace;
             sessionTabs.openSession(session, name, id);
+          }}
+          onOpenedAutopilot={(run) => {
+            setLaunchTarget(null);
+            const { id, name } = launchTarget.workspace;
+            sessionTabs.openAutopilot(run, name, id);
+          }}
+          onManageAutopilot={() => {
+            setLaunchTarget(null);
+            sessionTabs.showDashboard();
+            dashboard.setActiveTab('autopilot');
           }}
         />
       )}

@@ -1,4 +1,4 @@
-import { Bot, Check, CircleStop, Ellipsis, Plus, Terminal, X } from 'lucide-react';
+import { Bot, Check, CircleStop, Ellipsis, Plus, Terminal, Workflow, X } from 'lucide-react';
 import {
   type KeyboardEvent,
   lazy,
@@ -20,9 +20,20 @@ const AgentSession = lazy(() =>
   import('./AgentSession').then((module) => ({ default: module.AgentSession }))
 );
 
+const AutopilotRunView = lazy(() =>
+  import('./AutopilotRunView').then((module) => ({ default: module.AutopilotRunView }))
+);
+
 type Tabs = Dashboard['sessionTabs'];
 
 function tabDetails(row: SessionRow) {
+  if (row.kind === 'autopilot') {
+    return {
+      name: row.run.flowName,
+      status: row.run.status,
+      icon: <Workflow size={15} />,
+    };
+  }
   const chat = row.kind === 'agent';
   const name = sessionTitle(chat ? row.agent : row.terminal);
   const status = chat ? row.agent.state : row.terminal.status;
@@ -177,10 +188,12 @@ function EmptyWorkspace({
   name,
   tabs,
   onLaunch,
+  relayConnected,
 }: {
   name: string;
   tabs: Tabs;
-  onLaunch?: (kind: 'agent' | 'terminal') => void;
+  onLaunch?: (kind: 'agent' | 'terminal' | 'autopilot') => void;
+  relayConnected?: boolean;
 }) {
   const first = tabs.visible[0] ?? tabs.available[0];
   return (
@@ -193,7 +206,7 @@ function EmptyWorkspace({
         </button>
       ) : (
         <>
-          <p>No terminals or chats in this workspace.</p>
+          <p>No terminals, chats, or Autopilot runs in this workspace.</p>
           {onLaunch ? (
             <div className="workspace-empty-actions">
               <button
@@ -206,6 +219,11 @@ function EmptyWorkspace({
               <button type="button" className="btn" onClick={() => onLaunch('agent')}>
                 <Bot size={14} /> New agent
               </button>
+              {relayConnected && (
+                <button type="button" className="btn" onClick={() => onLaunch('autopilot')}>
+                  <Workflow size={14} /> Autopilot
+                </button>
+              )}
             </div>
           ) : (
             <p>A workspace path and a connected runtime are required to start a session.</p>
@@ -224,6 +242,7 @@ interface Props {
     | 'snapshot'
     | 'canLaunchSessions'
     | 'selectedWorkspaceId'
+    | 'selectWorkspace'
     | 'selectedGomindUser'
     | 'allEnrichedWorkspaces'
     | 'showWorkspaceCard'
@@ -267,7 +286,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
   );
   const launch =
     canLaunchSessions && current?.workspace.path
-      ? (kind: 'terminal' | 'agent') =>
+      ? (kind: 'terminal' | 'agent' | 'autopilot') =>
           setLaunchTarget({ projectId, kind, workspace: current.workspace, task: current.task })
       : undefined;
   const name = current?.workspace.name ?? 'Unassigned sessions';
@@ -303,7 +322,14 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
         <div className="main-scroll" hidden={!!tabs.view}>
           {children}
         </div>
-        {tabs.view && !tabs.active && <EmptyWorkspace name={name} tabs={tabs} onLaunch={launch} />}
+        {tabs.view && !tabs.active && (
+          <EmptyWorkspace
+            name={name}
+            tabs={tabs}
+            onLaunch={launch}
+            relayConnected={snapshot?.relay?.state === 'connected'}
+          />
+        )}
         {snapshot?.connected && (
           <SessionPages
             key={JSON.stringify([tabs.scope, dashboard.selectedGomindUser?.id])}
@@ -317,60 +343,101 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
   );
 }
 
+function SessionPageContent({
+  row,
+  projectId,
+  active,
+  actionsHost,
+  dashboard,
+  draft,
+  onDraft,
+}: {
+  row: SessionRow;
+  projectId: string;
+  active: boolean;
+  actionsHost: HTMLElement | null;
+  dashboard: Props['dashboard'];
+  draft: ChatDraft;
+  onDraft: (action: Parameters<typeof updateDraft>[1]) => void;
+}) {
+  const { sessionTabs: tabs, showWorkspaceCard, setPendingCloseTerminal } = dashboard;
+  const { workspaceId } = row;
+  if (row.kind === 'autopilot') {
+    const projectWorkspaces = dashboard.snapshot?.workspaces ?? [];
+    const workspaceAgents = projectWorkspaces.find((ws) => ws.id === workspaceId)?.agents ?? [];
+    return (
+      <AutopilotRunView
+        row={row}
+        projectId={projectId}
+        workspaceAgents={workspaceAgents}
+        projectWorkspaces={projectWorkspaces}
+        onOpenAgent={tabs.openSession}
+        onSelectWorkspace={(wsId) => dashboard.selectWorkspace(projectId, wsId)}
+        onArchived={() => tabs.close(row.key)}
+      />
+    );
+  }
+  if (row.kind === 'agent') {
+    return (
+      <AgentSession
+        row={row}
+        projectId={projectId}
+        active={active}
+        actionsHost={active ? actionsHost : null}
+        draft={draft}
+        onDraft={onDraft}
+      />
+    );
+  }
+  return (
+    <TerminalSession
+      row={row}
+      projectId={projectId}
+      active={active}
+      onWorkspace={workspaceId ? () => showWorkspaceCard(workspaceId) : undefined}
+      onRemove={(terminal) =>
+        setPendingCloseTerminal({
+          projectId,
+          terminal,
+          workspaceName: row.workspaceName,
+        })
+      }
+      onDeleted={() => tabs.close(row.key)}
+    />
+  );
+}
+
 function SessionPages({
   projectId,
   dashboard,
   actionsHost,
 }: Pick<Props, 'projectId' | 'dashboard'> & { actionsHost: HTMLElement | null }) {
-  const {
-    sessionTabs: tabs,
-    showWorkspaceCard,
-    setPendingCloseTerminal,
-    settings,
-    historyOpen,
-    inspector,
-  } = dashboard;
+  const { sessionTabs: tabs, settings, historyOpen, inspector } = dashboard;
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const foreground = !settings && !historyOpen && !inspector;
+  const updateRowDraft = (key: string, action: Parameters<typeof updateDraft>[1]) =>
+    setDrafts((prev) => {
+      const draft = prev[key] ?? emptyDraft;
+      const next = updateDraft(draft, action);
+      return draft === next ? prev : { ...prev, [key]: next };
+    });
+
   return (
     <>
       {tabs.pages.map((row) => {
-        const { workspaceId } = row;
         const active = row === tabs.active && foreground;
         return (
           <div className="terminal-page" key={row.key} hidden={row !== tabs.active}>
             <Suspense fallback={<output className="empty-state">Loading session…</output>}>
-              {row.kind === 'agent' ? (
-                <AgentSession
-                  row={row}
-                  projectId={projectId}
-                  active={active}
-                  actionsHost={active ? actionsHost : null}
-                  draft={drafts[row.key] ?? emptyDraft}
-                  onDraft={(action) =>
-                    setDrafts((prev) => {
-                      const draft = prev[row.key] ?? emptyDraft;
-                      const next = updateDraft(draft, action);
-                      return draft === next ? prev : { ...prev, [row.key]: next };
-                    })
-                  }
-                />
-              ) : (
-                <TerminalSession
-                  row={row}
-                  projectId={projectId}
-                  active={active}
-                  onWorkspace={workspaceId ? () => showWorkspaceCard(workspaceId) : undefined}
-                  onRemove={(terminal) =>
-                    setPendingCloseTerminal({
-                      projectId,
-                      terminal,
-                      workspaceName: row.workspaceName,
-                    })
-                  }
-                  onDeleted={() => tabs.close(row.key)}
-                />
-              )}
+              <SessionPageContent
+                row={row}
+                projectId={projectId}
+                active={active}
+                actionsHost={actionsHost}
+                dashboard={dashboard}
+                draft={drafts[row.key] ?? emptyDraft}
+                onDraft={(action) => updateRowDraft(row.key, action)}
+              />
             </Suspense>
           </div>
         );

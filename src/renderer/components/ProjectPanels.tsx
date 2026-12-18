@@ -110,7 +110,9 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
     showContainers,
     search,
     setSearch,
+    autopilot,
   } = dashboard;
+  const autopilotFlowCount = autopilot.configSnap?.config?.flows.length ?? 0;
 
   return (
     <div className="toolbar">
@@ -129,6 +131,14 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
         >
           Workspaces
           <span className="tab-count">{kpis.totalWorkspaces}</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'autopilot' ? 'active' : ''}`}
+          onClick={() => setActiveTab('autopilot')}
+        >
+          Autopilot
+          <span className="tab-count">{autopilotFlowCount}</span>
         </button>
         {showTerminals && (
           <button

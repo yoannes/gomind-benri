@@ -1,3 +1,4 @@
+import type { AutopilotRunInfo } from '../shared/autopilot';
 import {
   type OrcaAgentInfo,
   type OrcaTerminalInfo,
@@ -16,9 +17,11 @@ interface Location {
 
 export type TerminalRow = Location & { kind: 'terminal'; terminal: OrcaTerminalInfo };
 export type AgentRow = Location & { kind: 'agent'; agent: OrcaAgentInfo };
-export type SessionRow = TerminalRow | AgentRow;
+export type AutopilotRow = Location & { kind: 'autopilot'; run: AutopilotRunInfo };
+export type SessionRow = TerminalRow | AgentRow | AutopilotRow;
 
 export function sessionAgent(row: SessionRow) {
+  if (row.kind === 'autopilot') return null;
   const identity = row.kind === 'agent' ? row.agent.agentType : row.terminal.agentIdentity;
   const state = row.kind === 'agent' ? row.agent.state : row.terminal.agentState;
   if (row.kind === 'terminal' && !identity && !state && !row.terminal.agentSessionId) return null;
@@ -39,6 +42,7 @@ export function standaloneAgents(workspace: OrcaWorkspaceInfo) {
     workspace.terminals.filter((t) => t.tabId && t.leafId).map((t) => `${t.tabId}:${t.leafId}`)
   );
   return workspace.agents.filter((agent) => {
+    if (agent.autopilot) return false;
     if (agent.terminalHandle && handles.has(agent.terminalHandle)) return false;
     return !agent.paneKey || !panes.has(agent.paneKey);
   });
@@ -57,11 +61,24 @@ export function sessionRow(
   return { kind: 'agent', key, agent: session, workspaceName, workspaceId };
 }
 
-export function workspaceSessions(workspace: OrcaWorkspaceInfo) {
-  const agents = standaloneAgents(workspace).filter((agent) => agent.sessionId);
-  return [...agents, ...workspace.terminals]
+export function autopilotRow(
+  run: AutopilotRunInfo,
+  workspaceName: string,
+  workspaceId: string | null
+): AutopilotRow {
+  const key = JSON.stringify([workspaceId, 'autopilot', run.runId]);
+  return { kind: 'autopilot', key, run, workspaceName, workspaceId };
+}
+
+export function workspaceSessions(workspace: OrcaWorkspaceInfo): SessionRow[] {
+  const agents = standaloneAgents(workspace).filter((agent) => agent.sessionId && !agent.autopilot);
+  const rows: SessionRow[] = [...agents, ...workspace.terminals]
     .filter((session) => !session.archived)
     .map((session) => sessionRow(session, workspace.name, workspace.id));
+  if (workspace.autopilot && !workspace.autopilot.archived) {
+    rows.unshift(autopilotRow(workspace.autopilot, workspace.name, workspace.id));
+  }
+  return rows;
 }
 
 export function projectSessions(

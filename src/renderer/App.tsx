@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react';
 import { lazy, Suspense } from 'react';
+import { AutopilotSection } from './components/AutopilotSection';
 import { BenriMark } from './components/BenriBrand';
 import { HostStrip } from './components/HostStrip';
 import {
@@ -54,6 +55,9 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
 
         {/* Overview & Workspaces */}
         <WorkspaceSection dashboard={dashboard} selectedProject={selectedProject} />
+
+        {/* Autopilot Flows & Runs */}
+        <AutopilotSection dashboard={dashboard} selectedProject={selectedProject} />
 
         {/* Terminals Flat Table */}
         <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />

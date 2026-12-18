@@ -5,9 +5,11 @@ import {
   Play,
   Terminal as TerminalIcon,
   WandSparkles,
+  Workflow,
   X,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import type { AutopilotConfigSnapshot, AutopilotRunInfo } from '../../shared/autopilot';
 import {
   type GomindTaskInfo,
   type OrcaAgentInfo,
@@ -15,18 +17,20 @@ import {
   type OrcaWorkspaceInfo,
   PROVIDER_KINDS,
   type ProjectConfig,
+  type ProjectTasksSnapshot,
   providerLabel,
   type SessionRuntime,
   type SkillSelection,
   type WorkspaceAgentCatalogResult,
 } from '../../shared/types';
+import { AutopilotLaunchForm } from './AutopilotLaunchForm';
 import { ProviderIcon } from './ProviderIcon';
 import { SkillForm, type SkillLaunch } from './SkillRun';
 import './workspace-launcher.css';
 
 export interface WorkspaceLaunchTarget {
   projectId: string;
-  kind: 'terminal' | 'agent';
+  kind: 'terminal' | 'agent' | 'autopilot';
   workspace: OrcaWorkspaceInfo;
   task?: GomindTaskInfo | null;
 }
@@ -34,11 +38,16 @@ export interface WorkspaceLaunchTarget {
 interface Props {
   target: WorkspaceLaunchTarget;
   skill: SkillLaunch | null;
+  autopilotConfig: AutopilotConfigSnapshot | null;
+  workspaces: OrcaWorkspaceInfo[];
+  tasksSnap: ProjectTasksSnapshot | null;
   project: ProjectConfig;
   relayConnected: boolean;
   orcaAvailable: boolean;
   onClose: () => void;
   onOpened: (session: OrcaTerminalInfo | OrcaAgentInfo) => void;
+  onOpenedAutopilot: (run: AutopilotRunInfo) => void;
+  onManageAutopilot: () => void;
 }
 
 const RUNTIME_STORAGE_KEY = 'benri:launchRuntime:v1';
@@ -46,9 +55,15 @@ const launchKinds = [
   { kind: 'terminal', label: 'Terminal', icon: TerminalIcon },
   { kind: 'agent', label: 'Agent', icon: Bot },
   { kind: 'skill', label: 'Run skill', icon: WandSparkles },
+  { kind: 'autopilot', label: 'Autopilot', icon: Workflow },
 ] as const;
 type LaunchKind = (typeof launchKinds)[number]['kind'];
-const headings = { terminal: 'New terminal', agent: 'New agent', skill: 'Run skill' };
+const headings = {
+  terminal: 'New terminal',
+  agent: 'New agent',
+  skill: 'Run skill',
+  autopilot: 'Run Autopilot',
+};
 
 function readSavedRuntime(): SessionRuntime {
   try {
@@ -74,11 +89,16 @@ function agentLabel(id: string): string {
 export function WorkspaceLauncher({
   target,
   skill,
+  autopilotConfig,
+  workspaces,
+  tasksSnap,
   project,
   relayConnected,
   orcaAvailable,
   onClose,
   onOpened,
+  onOpenedAutopilot,
+  onManageAutopilot,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -461,7 +481,7 @@ export function WorkspaceLauncher({
 
         {renderKindTabs()}
       </div>
-      {kind !== 'skill' && (
+      {kind !== 'skill' && kind !== 'autopilot' && (
         <form onSubmit={(event) => void handleSubmit(event)}>
           {renderRuntime()}
 
@@ -504,6 +524,21 @@ export function WorkspaceLauncher({
       )}
       {/* Load on first use and preserve edited arguments when switching modes. */}
       {skillVisited && <div hidden={kind !== 'skill'}>{renderSkill()}</div>}
+      {kind === 'autopilot' && (
+        <AutopilotLaunchForm
+          project={project}
+          workspace={workspace}
+          workspaces={workspaces}
+          task={task}
+          tasksSnap={tasksSnap}
+          configSnap={autopilotConfig}
+          relayConnected={relayConnected}
+          onClose={onClose}
+          onStarted={onOpenedAutopilot}
+          onOpenExistingRun={onOpenedAutopilot}
+          onManageFlows={onManageAutopilot}
+        />
+      )}
     </dialog>
   );
 }

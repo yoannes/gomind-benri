@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { githubPullUrl, type PullRequestStatus } from '../shared/pull-request';
 import type {
   ContainerInfo,
@@ -17,6 +17,7 @@ import type { SkillTarget } from './components/SkillRun';
 import { useWorkspaceCreation } from './components/use-workspace-creation';
 import { useWorkspaceRemoval } from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
+import { useAutopilotConfig } from './use-autopilot-config';
 import { useProjectNavigation } from './use-project-navigation';
 import { useSessionTabs } from './use-session-tabs';
 import { useWorkspaceList } from './use-workspace-list';
@@ -84,6 +85,17 @@ export function useDashboard() {
       // ignore
     }
   };
+
+  const reloadProjects = useCallback(async () => {
+    try {
+      const projList = await window.benri.listProjects();
+      setProjects(projList);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const autopilot = useAutopilotConfig(selectedProject, reloadProjects);
 
   useEffect(() => {
     let mounted = true;
@@ -449,6 +461,7 @@ export function useDashboard() {
     dismissRemovalNotice: workspaceRemoval.dismissNotice,
     launchTarget,
     skillRun,
+    autopilot,
     refreshGomindStatuses,
     handleSaveProject,
   };
