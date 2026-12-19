@@ -10,7 +10,13 @@ import {
   useState,
 } from 'react';
 import type { Dashboard } from '../use-dashboard';
-import { type SessionRow, sessionAgent, sessionTitle } from '../workspace-sessions';
+import {
+  type SessionRow,
+  sessionAgent,
+  sessionTitle,
+  type TabCloseAction,
+  tabCloseAction,
+} from '../workspace-sessions';
 import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
 import { ProviderIcon } from './ProviderIcon';
 import { TerminalSession } from './TerminalSession';
@@ -71,7 +77,22 @@ function navigate(event: KeyboardEvent<HTMLDivElement>) {
   buttons[next].focus();
 }
 
-function SessionTabs({ tabs, panelId }: { tabs: Tabs; panelId: string }) {
+const CLOSE_TITLE: Record<TabCloseAction['kind'], string> = {
+  hide: 'Close tab without stopping the session',
+  terminal: 'Close tab and remove this terminal',
+  agent: 'Close tab and stop this chat',
+};
+
+function SessionTabs({
+  tabs,
+  panelId,
+  onClose,
+}: {
+  tabs: Tabs;
+  panelId: string;
+  /** Returns true when the tab closes now, false when a dialog opens instead. */
+  onClose: (row: SessionRow) => boolean;
+}) {
   const selectedTab = useRef<HTMLDivElement>(null);
   const selected = tabs.active?.key;
   useLayoutEffect(() => {
@@ -96,6 +117,7 @@ function SessionTabs({ tabs, panelId }: { tabs: Tabs; panelId: string }) {
         const { name, status, icon } = tabDetails(row);
         const active = selected === row.key;
         const label = `${name} · ${row.workspaceName} · ${status}`;
+        const closeTitle = CLOSE_TITLE[tabCloseAction(row, tabs.isListed(row.key)).kind];
         return (
           <div className="terminal-tab" key={row.key} ref={active ? selectedTab : undefined}>
             <button
@@ -115,15 +137,16 @@ function SessionTabs({ tabs, panelId }: { tabs: Tabs; panelId: string }) {
             <button
               type="button"
               className="terminal-tab-close"
-              aria-label={`Close tab for ${name} in ${row.workspaceName}`}
-              title="Close tab without stopping the session"
+              aria-label={`${closeTitle}: ${name} in ${row.workspaceName}`}
+              title={closeTitle}
               tabIndex={active ? 0 : -1}
               onClick={(event) => {
                 const bar = event.currentTarget.closest('.terminal-bar');
                 const buttons = bar?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
                 const next = buttons?.[index + 1] ?? buttons?.[index - 1];
+                // A confirmation dialog opened instead; it returns focus here on close.
+                if (!onClose(row)) return;
                 (next ?? bar?.querySelector<HTMLButtonElement>('.terminal-picker-toggle'))?.focus();
-                tabs.close(row.key);
               }}
             >
               <X size={13} />
@@ -248,6 +271,7 @@ interface Props {
     | 'showWorkspaceCard'
     | 'setLaunchTarget'
     | 'setPendingCloseTerminal'
+    | 'closeSessionTab'
     | 'settings'
     | 'historyOpen'
     | 'inspector'
@@ -295,7 +319,9 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
     <>
       {tabs.view && (
         <div className="terminal-bar" ref={bar} onKeyDownCapture={cycleTab}>
-          {tabs.visible.length > 0 && <SessionTabs tabs={tabs} panelId={panelId} />}
+          {tabs.visible.length > 0 && (
+            <SessionTabs tabs={tabs} panelId={panelId} onClose={dashboard.closeSessionTab} />
+          )}
           {current && (
             <button
               className="terminal-add"

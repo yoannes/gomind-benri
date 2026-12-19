@@ -98,6 +98,7 @@ export function relayAgent(raw: Message): OrcaAgentInfo {
     providerSessionId: stringField(raw.providerSessionId),
     source: 'benri',
     readOnly: Boolean(raw.readOnly),
+    owned: raw.owned === true,
     archived: Boolean(raw.archived),
     kind: 'chat',
     agentType: stringField(raw.agentType),

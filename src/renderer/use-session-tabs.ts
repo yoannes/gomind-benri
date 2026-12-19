@@ -169,6 +169,8 @@ export function useSessionTabs(
     selectWorkspace,
     showDashboard: () => setState((prev) => ({ ...prev, view: null })),
     close,
+    /** Whether the selected project's snapshot lists this session. */
+    isListed: (key: string) => Boolean(sessions?.rows.has(key)),
     removeSession: (kind: SessionRow['kind'], id: string) => {
       const row = rows.find((item) => {
         if (item.kind !== kind) return false;

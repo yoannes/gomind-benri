@@ -11,11 +11,15 @@ import {
   workspaceTabs,
 } from '../src/renderer/use-session-tabs';
 import {
+  autopilotRow,
   projectSessions,
   type SessionRow,
   sessionRow,
+  tabCloseAction,
   workspaceSessions,
 } from '../src/renderer/workspace-sessions';
+import type { AutopilotRunInfo } from '../src/shared/autopilot';
+import type { OrcaAgentInfo, OrcaTerminalInfo } from '../src/shared/types';
 
 function fixture() {
   const workspaces = parseGitWorktrees(
@@ -151,4 +155,96 @@ it('drops workspace selection, dismissed tabs and history on removal, disconnect
   expect(reconcileTabs(state, 'a', projectSessions(snapshot))).toEqual(initial);
   expect(reconcileTabs(state, 'a', null)).toEqual(initial);
   expect(reconcileTabs(state, 'b', projectSessions(fixture()))).toEqual({ ...initial, scope: 'b' });
+});
+
+it('closes terminals and own Benri chats with their tab and only hides the rest', () => {
+  const chat = (patch: Partial<OrcaAgentInfo> = {}): OrcaAgentInfo => ({
+    sessionId: 'benri-agent-1',
+    source: 'benri',
+    owned: true,
+    kind: 'chat',
+    agentType: 'claude',
+    state: 'done',
+    title: 'Review',
+    worktreeId: null,
+    worktreePath: '/demo/feature',
+    terminalHandle: null,
+    paneKey: null,
+    lastPrompt: null,
+    lastReply: null,
+    ...patch,
+  });
+  const terminal = (patch: Partial<OrcaTerminalInfo> = {}): OrcaTerminalInfo => ({
+    handle: 'benri-term-1',
+    source: 'benri',
+    worktreeId: null,
+    worktreePath: '/demo/feature',
+    title: 'Shell',
+    paneTitle: null,
+    tabTitle: null,
+    status: 'running',
+    agentIdentity: null,
+    agentState: null,
+    agentSessionId: null,
+    lastPrompt: null,
+    lastReply: null,
+    preview: null,
+    cwd: '/demo/feature',
+    command: null,
+    tabId: null,
+    leafId: null,
+    ...patch,
+  });
+  const run: AutopilotRunInfo = {
+    runId: 'run-1',
+    flowId: 'review',
+    flowName: 'Review',
+    worktreePath: '/demo/feature',
+    ownerUserId: null,
+    readOnly: false,
+    archived: false,
+    status: 'running',
+    currentStepIndex: 0,
+    context: null,
+    error: null,
+    steps: [],
+    createdAt: null,
+    updatedAt: null,
+  };
+  const action = (row: SessionRow) => tabCloseAction(row, true).kind;
+  const cases: Array<[string, SessionRow, string]> = [
+    ['Benri chat', sessionRow(chat(), 'feature', 'w'), 'agent'],
+    ['working Benri chat', sessionRow(chat({ state: 'working' }), 'feature', 'w'), 'agent'],
+    ['Benri terminal', sessionRow(terminal(), 'feature', 'w'), 'terminal'],
+    [
+      'Orca terminal',
+      sessionRow(terminal({ source: 'orca', handle: 'dev' }), 'f', 'w'),
+      'terminal',
+    ],
+    ['archived terminal', sessionRow(terminal({ archived: true }), 'feature', 'w'), 'hide'],
+    ["teammate's chat", sessionRow(chat({ owned: false }), 'feature', 'w'), 'hide'],
+    ['chat without an owner', sessionRow(chat({ owned: undefined }), 'feature', 'w'), 'hide'],
+    ['read-only chat', sessionRow(chat({ readOnly: true }), 'feature', 'w'), 'hide'],
+    ['archived chat', sessionRow(chat({ archived: true }), 'feature', 'w'), 'hide'],
+    [
+      'Autopilot step chat',
+      sessionRow(
+        chat({
+          autopilot: { runId: 'run-1', flowId: 'review', stepIndex: 0, attempt: 1, role: 'step' },
+        }),
+        'f',
+        'w'
+      ),
+      'hide',
+    ],
+    ['Orca chat', sessionRow(chat({ source: 'orca', sessionId: 'dev' }), 'feature', 'w'), 'hide'],
+    ['Autopilot run', autopilotRow(run, 'feature', 'w'), 'hide'],
+  ];
+  for (const [name, row, expected] of cases) {
+    expect([name, action(row)]).toEqual([name, expected]);
+  }
+  // A session the project no longer lists, e.g. opened from History, only hides.
+  for (const row of [sessionRow(chat(), 'feature', 'w'), sessionRow(terminal(), 'feature', 'w')]) {
+    expect(tabCloseAction(row, false).kind).toBe('hide');
+  }
 });

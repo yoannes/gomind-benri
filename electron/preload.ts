@@ -53,6 +53,8 @@ const api: BenriApi = {
     ipcRenderer.invoke('benri:terminal-kill', projectId, handle),
   closeTerminal: (projectId: string, handle: string) =>
     ipcRenderer.invoke('terminals:close', projectId, handle),
+  closeAgent: (projectId: string, sessionId: string, confirmed: boolean) =>
+    ipcRenderer.invoke('agents:close', projectId, sessionId, confirmed),
   deleteBenriSession: (projectId: string, sessionId: string) =>
     ipcRenderer.invoke('benri:session-delete', projectId, sessionId),
   openTerminalInOrca: (projectId: string, handle: string) =>

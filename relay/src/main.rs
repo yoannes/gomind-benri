@@ -642,7 +642,8 @@ fn main() {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                handle_session_archive(req_id, owner_user_id, id);
+                let if_idle = msg.get("ifIdle").and_then(|v| v.as_bool()).unwrap_or(false);
+                handle_session_archive(req_id, owner_user_id, id, if_idle);
             }
             "benri_session_delete" => {
                 let req_id = msg

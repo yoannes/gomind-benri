@@ -595,6 +595,33 @@ function registerIpcHandlers(): void {
     return result;
   });
 
+  ipcMain.handle(
+    'agents:close',
+    async (event, projectId: unknown, sessionId: unknown, confirmed: unknown) => {
+      if (!isAuthorizedFrame(event)) return { ok: false, error: 'Request not allowed.' };
+      const project = typeof projectId === 'string' ? store.get(projectId) : undefined;
+      if (!project) return { ok: false, error: 'Project not found.' };
+      if (typeof sessionId !== 'string' || !isBenriAgentId(sessionId)) {
+        return { ok: false, error: 'Only Benri chats can be closed here.' };
+      }
+      // Same rule as the tab: only the user's own Benri chats, never an Autopilot step.
+      const chat = projectChat(project.id, sessionId);
+      if (chat?.source !== 'benri' || !chat.owned || chat.autopilot) {
+        return { ok: false, error: 'This chat cannot be closed from here.' };
+      }
+      // Archiving stops the agent process. Unless the user confirmed, the relay
+      // leaves a chat that is running a turn alone and reports it as busy.
+      const result = await relayManager.archiveBenriSession(project.id, sessionId, {
+        ifIdle: confirmed !== true,
+      });
+      if (result.ok) {
+        monitor.removeWorkspaceAgent(project, sessionId);
+        void monitor.pollProject(project, true).catch(() => {});
+      }
+      return result;
+    }
+  );
+
   ipcMain.handle('benri:session-delete', async (_event, projectId: string, sessionId: string) => {
     const project = store.get(projectId);
     if (!project) return { ok: false, error: 'Project not found.' };

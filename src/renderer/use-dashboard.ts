@@ -3,7 +3,6 @@ import { githubPullUrl, type PullRequestStatus } from '../shared/pull-request';
 import type {
   ContainerInfo,
   GomindAuthStatus,
-  OrcaTerminalInfo,
   ProjectConfig,
   ProjectInput,
   ProjectSnapshot,
@@ -19,6 +18,7 @@ import { useWorkspaceRemoval } from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useAutopilotConfig } from './use-autopilot-config';
 import { useProjectNavigation } from './use-project-navigation';
+import { useSessionClose } from './use-session-close';
 import { useSessionTabs } from './use-session-tabs';
 import { useWorkspaceList } from './use-workspace-list';
 import { forgetWorkspaceChoices, projectTargetChanged } from './workspace-preferences';
@@ -70,11 +70,6 @@ export function useDashboard() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [skillRun, setSkillRun] = useState<SkillTarget | null>(null);
   const [pendingLaunch, setLaunchTarget] = useState<WorkspaceLaunchTarget | null>(null);
-  const [pendingCloseTerminal, setPendingCloseTerminal] = useState<{
-    projectId: string;
-    terminal: OrcaTerminalInfo;
-    workspaceName: string;
-  } | null>(null);
   const [prByUrl, setPrByUrl] = useState<Record<string, PullRequestStatus>>({});
 
   const refreshGomindStatuses = async () => {
@@ -177,6 +172,7 @@ export function useDashboard() {
 
   const query = search.trim().toLowerCase();
   const sessionTabs = useSessionTabs(selectedProject, snapshot, query);
+  const sessionClose = useSessionClose(selectedProject, sessionTabs);
   const showTerminals = !direct || sessionTabs.total > 0;
   useEffect(() => {
     if (
@@ -189,10 +185,11 @@ export function useDashboard() {
   const workspaceCreation = useWorkspaceCreation(selectedProject?.id);
   const clearRemovedWorkspaceUi = (target: PendingRemoveWorkspace) => {
     const { workspace } = target;
-    const handles = new Set(workspace.terminals.map((t) => t.handle));
     setInspector((prev) => (inspectorMatchesWorkspace(prev, target) ? null : prev));
-    setPendingCloseTerminal((prev) =>
-      prev?.projectId === target.projectId && handles.has(prev.terminal.handle) ? null : prev
+    sessionClose.forgetSessions(
+      target.projectId,
+      new Set(workspace.terminals.map((t) => t.handle)),
+      new Set(workspace.agents.flatMap((a) => (a.sessionId ? [a.sessionId] : [])))
     );
     setLaunchTarget((prev) =>
       prev?.projectId === target.projectId && prev.workspace.id === workspace.id ? null : prev
@@ -389,19 +386,6 @@ export function useDashboard() {
     };
   }, [snapshot, sessionTabs.total, projectContainers]);
 
-  const handleConfirmCloseTerminal = async () => {
-    if (!pendingCloseTerminal || selectedProject?.id !== pendingCloseTerminal.projectId) {
-      return { ok: false, error: 'No terminal selected.' };
-    }
-    const { terminal } = pendingCloseTerminal;
-    const res = await window.benri.closeTerminal(selectedProject.id, terminal.handle);
-    if (res.ok) {
-      setPendingCloseTerminal((prev) => (prev === pendingCloseTerminal ? null : prev));
-      sessionTabs.removeSession('terminal', terminal.handle);
-    }
-    return res;
-  };
-
   return {
     ...workspaceList,
     settings,
@@ -436,7 +420,6 @@ export function useDashboard() {
     query,
     containersById,
     setInspector,
-    setPendingCloseTerminal,
     setPendingRemoveWorkspace: workspaceRemoval.setPending,
     canLaunchSessions,
     setLaunchTarget,
@@ -453,8 +436,7 @@ export function useDashboard() {
     nowMs,
     historyOpen,
     inspector,
-    pendingCloseTerminal,
-    handleConfirmCloseTerminal,
+    ...sessionClose,
     pendingRemoveWorkspace: workspaceRemoval.pending,
     handleConfirmRemoveWorkspace: workspaceRemoval.confirm,
     removalNotices: workspaceRemoval.notices,

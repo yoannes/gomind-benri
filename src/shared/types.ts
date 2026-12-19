@@ -596,6 +596,8 @@ export interface OrcaAgentInfo {
   providerSessionId?: string | null;
   source?: 'benri' | 'orca';
   readOnly?: boolean;
+  /** Benri chats only: the signed-in user started this chat. */
+  owned?: boolean;
   archived?: boolean;
   kind: 'chat' | 'terminal' | 'cli' | 'unknown';
   agentType: string | null;
@@ -906,6 +908,15 @@ export interface BenriApi {
     handle: string
   ) => Promise<{ ok: boolean; error?: string }>;
   closeTerminal: (projectId: string, handle: string) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Stops one of the user's Benri chats and moves it to History. Without
+   * `confirmed`, a chat that is running a turn stays untouched and `busy` is set.
+   */
+  closeAgent: (
+    projectId: string,
+    sessionId: string,
+    confirmed: boolean
+  ) => Promise<{ ok: boolean; busy?: boolean; error?: string }>;
   deleteBenriSession: (
     projectId: string,
     sessionId: string

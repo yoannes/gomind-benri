@@ -1150,9 +1150,11 @@ export class RelayManager {
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
     }
-    const ownerUserId = params.accountId
-      ? ((await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? '')
-      : (this.callbacks.getOwnerUserIdSync?.(params.projectId) ?? '');
+    // Record the owner on every chat, so closing its tab can stop it later.
+    const resolved = await this.callbacks.resolveOwnerUserId?.(params.projectId).catch(() => null);
+    const ownerUserId =
+      resolved ??
+      (params.accountId ? '' : (this.callbacks.getOwnerUserIdSync?.(params.projectId) ?? ''));
     if (params.accountId && !ownerUserId) {
       return {
         ok: false,
@@ -1328,10 +1330,12 @@ export class RelayManager {
     }
   }
 
+  /** With `ifIdle`, a chat running a turn is left alone and `busy` is returned. */
   async archiveBenriSession(
     projectId: string,
-    id: string
-  ): Promise<{ ok: boolean; error?: string }> {
+    id: string,
+    { ifIdle = false }: { ifIdle?: boolean } = {}
+  ): Promise<{ ok: boolean; busy?: boolean; error?: string }> {
     const relay = this.relays.get(projectId);
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
@@ -1341,8 +1345,11 @@ export class RelayManager {
       this.callbacks.getOwnerUserIdSync?.(projectId) ??
       '';
     try {
-      await relay.callRpc({ type: 'benri_session_archive', ownerUserId, id }, 12000);
-      return { ok: true };
+      const res = await relay.callRpc<{ busy?: boolean } | null>(
+        { type: 'benri_session_archive', ownerUserId, id, ifIdle },
+        12000
+      );
+      return res?.busy === true ? { ok: false, busy: true } : { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

@@ -1397,6 +1397,13 @@ fn handle_terminal_socket_cmd(master_fd: libc::c_int, child_pid: libc::pid_t, ra
     }
 }
 
+/// Whether the caller started this session. Sessions without a recorded
+/// owner belong to nobody, so callers only stop them after confirming.
+fn is_session_owned_by(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
+    let caller = caller_owner_user_id.trim();
+    !caller.is_empty() && meta.owner_user_id.as_deref().map(str::trim) == Some(caller)
+}
+
 pub(crate) fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
     let has_private_account = meta
         .account_id
@@ -1451,6 +1458,7 @@ fn list_sessions_in(root: &Path, caller_owner_user_id: &str, active_only: bool) 
                     "kind": "chat",
                     "source": "benri",
                     "readOnly": read_only,
+                    "owned": is_session_owned_by(&meta, caller_owner_user_id),
                     "archived": meta.archived,
                     "agentType": meta.provider,
                     "state": meta.state,
@@ -2028,7 +2036,19 @@ pub fn handle_terminal_kill(req_id: String, handle: String) {
     });
 }
 
-fn archive_session_dir(dir: &Path, owner_user_id: &str) -> Result<SessionMeta, String> {
+/// Stops a session and moves it to History. With `if_idle`, an agent that is
+/// running a turn stays untouched and `Ok(None)` asks the caller to confirm.
+fn archive_session_dir(
+    dir: &Path,
+    owner_user_id: &str,
+    if_idle: bool,
+) -> Result<Option<SessionMeta>, String> {
+    if !dir.is_dir() {
+        return Err("Session not found on server.".to_string());
+    }
+    // Like an agent stop, hold the queue lock so a send can't start a turn
+    // between the busy check and the stop.
+    let _queue = Queue::lock(dir)?;
     let Some(meta) = read_reconciled_meta(dir) else {
         return Err("Session not found on server.".to_string());
     };
@@ -2038,6 +2058,9 @@ fn archive_session_dir(dir: &Path, owner_user_id: &str) -> Result<SessionMeta, S
                 .to_string(),
         );
     }
+    if if_idle && meta.kind == "agent" && meta.state == "working" && !meta.archived {
+        return Ok(None);
+    }
     stop_session_process(dir, &meta);
     let mut updated = read_reconciled_meta(dir).unwrap_or(meta);
     updated.archived = true;
@@ -2045,7 +2068,7 @@ fn archive_session_dir(dir: &Path, owner_user_id: &str) -> Result<SessionMeta, S
     updated.pid = None;
     updated.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(dir), &updated)?;
-    Ok(updated)
+    Ok(Some(updated))
 }
 
 fn delete_session_dir(dir: &Path, owner_user_id: &str) -> Result<(), String> {
@@ -2065,12 +2088,14 @@ fn delete_session_dir(dir: &Path, owner_user_id: &str) -> Result<(), String> {
     fs::remove_dir_all(dir).map_err(|e| format!("Failed to delete session logs: {}", e))
 }
 
-pub fn handle_session_archive(req_id: String, owner_user_id: String, id: String) {
+pub fn handle_session_archive(req_id: String, owner_user_id: String, id: String, if_idle: bool) {
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
             let dir = session_dir_for(&id)?;
-            archive_session_dir(&dir, &owner_user_id)?;
-            Ok(json!({ "ok": true, "archived": true }))
+            Ok(match archive_session_dir(&dir, &owner_user_id, if_idle)? {
+                Some(_) => json!({ "ok": true, "archived": true }),
+                None => json!({ "ok": true, "archived": false, "busy": true }),
+            })
         };
         match run() {
             Ok(result) => send(
@@ -2719,6 +2744,68 @@ mod tests {
     }
 
     #[test]
+    fn idle_only_archive_leaves_a_working_agent_running() {
+        let root = temp_session_dir("idle-archive");
+        let dir = root.join("benri-agent-busy");
+        fs::create_dir_all(&dir).unwrap();
+        let mut meta = SessionMeta {
+            id: "benri-agent-busy".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("claude".to_string()),
+            owner_user_id: Some("user-a".to_string()),
+            account_id: None,
+            title: "demo".to_string(),
+            worktree_path: "/demo/feature".to_string(),
+            command: None,
+            provider_session_id: None,
+            turn_id: None,
+            // A live pid keeps the turn "working" through reconciliation.
+            state: "working".to_string(),
+            pid: i32::try_from(std::process::id()).ok(),
+            exit_code: None,
+            last_prompt: None,
+            last_reply: None,
+            autopilot: None,
+            archived: false,
+            created_at: 1.0,
+            updated_at: unix_ts_secs(),
+        };
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+
+        let listed = list_sessions_in(&root, "user-a", false);
+        let owned = |listed: &Value| {
+            listed["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["sessionId"] == "benri-agent-busy")
+                .map(|item| item["owned"].clone())
+        };
+        assert_eq!(owned(&listed), Some(json!(true)));
+        assert_eq!(
+            owned(&list_sessions_in(&root, "user-b", false)),
+            Some(json!(false))
+        );
+        assert_eq!(
+            owned(&list_sessions_in(&root, "", false)),
+            Some(json!(false))
+        );
+
+        // The idle-only close returns before stopping anything.
+        assert!(archive_session_dir(&dir, "user-a", true).unwrap().is_none());
+        let kept = read_meta(&dir).unwrap();
+        assert_eq!(kept.state, "working");
+        assert!(!kept.archived);
+
+        meta.state = "done".to_string();
+        meta.pid = None;
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        let archived = archive_session_dir(&dir, "user-a", true).unwrap().unwrap();
+        assert!(archived.archived);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn parses_codex_jsonl_events_and_thread_id() {
         let dir = std::env::temp_dir().join(format!("benri-test-codex-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
@@ -3077,7 +3164,7 @@ mod tests {
         write_json_atomic(&meta_path(&dir), &meta).unwrap();
         fs::write(term_output_path(&dir), "kept log\n").unwrap();
 
-        let archived = archive_session_dir(&dir, "").unwrap();
+        let archived = archive_session_dir(&dir, "", false).unwrap().unwrap();
         assert!(archived.archived);
         assert!(term_output_path(&dir).exists());
 

@@ -102,3 +102,33 @@ export function projectSessions(
   }
   return { workspaceIds, rows };
 }
+
+export type TabCloseAction =
+  | { kind: 'hide' }
+  | { kind: 'terminal'; terminal: OrcaTerminalInfo }
+  | { kind: 'agent'; agent: OrcaAgentInfo };
+
+/**
+ * What closing a session tab does. Terminals and Benri chats the user started
+ * stop with the tab. Autopilot runs and their step chats, teammates' and
+ * read-only chats, archived sessions, Orca chats and sessions the project no
+ * longer lists (`listed` false, e.g. opened from History) only hide the tab.
+ */
+export function tabCloseAction(row: SessionRow, listed: boolean): TabCloseAction {
+  if (!listed) return { kind: 'hide' };
+  if (row.kind === 'terminal') {
+    return row.terminal.archived ? { kind: 'hide' } : { kind: 'terminal', terminal: row.terminal };
+  }
+  if (row.kind === 'agent') {
+    const { agent } = row;
+    const stoppable =
+      agent.source === 'benri' &&
+      agent.owned === true &&
+      !agent.readOnly &&
+      !agent.archived &&
+      !agent.autopilot &&
+      Boolean(agent.sessionId);
+    return stoppable ? { kind: 'agent', agent } : { kind: 'hide' };
+  }
+  return { kind: 'hide' };
+}

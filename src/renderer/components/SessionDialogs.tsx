@@ -1,6 +1,6 @@
 import type { Dashboard } from '../use-dashboard';
 import { rememberSkillChoice, skillChoiceKey } from '../workspace-preferences';
-import { ConfirmCloseTerminalModal } from './ConfirmCloseTerminalModal';
+import { ConfirmCloseSessionModal } from './ConfirmCloseSessionModal';
 import { ConfirmRemoveWorkspaceModal } from './ConfirmRemoveWorkspaceModal';
 import { InspectorDrawer } from './InspectorDrawer';
 import { SessionHistory } from './SessionHistory';
@@ -58,6 +58,10 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
     pendingCloseTerminal,
     setPendingCloseTerminal,
     handleConfirmCloseTerminal,
+    pendingCloseAgent,
+    setPendingCloseAgent,
+    handleConfirmCloseAgent,
+    closeTabOnly,
     pendingRemoveWorkspace,
     setPendingRemoveWorkspace,
     handleConfirmRemoveWorkspace,
@@ -85,12 +89,24 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
       )}
       <InspectorDrawer target={inspector} onClose={() => setInspector(null)} />
       {pendingCloseTerminal && selectedProject?.id === pendingCloseTerminal.projectId && (
-        <ConfirmCloseTerminalModal
+        <ConfirmCloseSessionModal
           key={`${selectedProject.id}:${pendingCloseTerminal.terminal.handle}`}
-          terminal={pendingCloseTerminal.terminal}
+          target={{ kind: 'terminal', terminal: pendingCloseTerminal.terminal }}
           workspaceName={pendingCloseTerminal.workspaceName}
           onCancel={() => setPendingCloseTerminal(null)}
           onConfirm={handleConfirmCloseTerminal}
+          onCloseTab={pendingCloseTerminal.row ? () => closeTabOnly('terminal') : undefined}
+        />
+      )}
+      {pendingCloseAgent && selectedProject?.id === pendingCloseAgent.projectId && (
+        <ConfirmCloseSessionModal
+          key={JSON.stringify([selectedProject.id, pendingCloseAgent.agent.sessionId])}
+          target={{ kind: 'agent', agent: pendingCloseAgent.agent }}
+          workspaceName={pendingCloseAgent.workspaceName}
+          initialError={pendingCloseAgent.error}
+          onCancel={() => setPendingCloseAgent(null)}
+          onConfirm={handleConfirmCloseAgent}
+          onCloseTab={() => closeTabOnly('agent')}
         />
       )}
       {pendingRemoveWorkspace && (
