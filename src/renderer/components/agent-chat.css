@@ -253,6 +253,30 @@
 .chat-running {
   color: #8bb5ff;
 }
+.chat-warn {
+  color: var(--amber);
+}
+.chat-muted {
+  color: var(--text-muted);
+}
+
+.chat-mcp li code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-mcp li small {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.chat-mcp p {
+  margin: 10px 0 0;
+  line-height: 1.55;
+}
+.chat-mcp p code {
+  background: var(--gray-soft);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
 
 .chat-trace ol {
   list-style: none;

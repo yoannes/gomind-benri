@@ -13,6 +13,7 @@ import type {
   AgentState,
   AgentTranscriptEntry,
   InspectorStreamEvent,
+  McpServerStatus,
   OrcaAgentInfo,
   OrcaTerminalInfo,
   ProviderKind,
@@ -28,6 +29,32 @@ export function isRelayMessageId(value: unknown): value is string {
 
 function stringField(value: unknown) {
   return typeof value === 'string' ? value : null;
+}
+
+const MAX_MCP_SERVERS = 200;
+const MAX_MCP_FIELD_CHARS = 200;
+
+function mcpField(value: unknown) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text ? Array.from(text).slice(0, MAX_MCP_FIELD_CHARS).join('') : null;
+}
+
+function mcpServers(value: unknown): McpServerStatus[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const servers: McpServerStatus[] = [];
+  for (const item of value) {
+    if (servers.length === MAX_MCP_SERVERS) break;
+    if (!item || typeof item !== 'object') continue;
+    const fields = item as Record<string, unknown>;
+    const name = mcpField(fields.name);
+    if (!name) continue;
+    servers.push({
+      name,
+      status: mcpField(fields.status) ?? 'unknown',
+      source: mcpField(fields.source),
+    });
+  }
+  return servers;
 }
 function timestamp(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -312,6 +339,7 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
       text: stringField(item.text),
       name: stringField(item.name),
       state: stringField(item.state),
+      servers: item.kind === 'mcp' ? mcpServers(item.servers) : undefined,
     }));
   return {
     subId: String(msg.subId ?? ''),

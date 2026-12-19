@@ -748,6 +748,16 @@ export interface AgentTranscriptEntry {
   /** Only an explicitly pending question or approval needs a response. */
   pending?: boolean;
   questions?: AgentQuestion[];
+  /** Per-server status reported by Claude for a `/mcp` turn (`kind: 'mcp'`). */
+  servers?: McpServerStatus[];
+}
+
+export interface McpServerStatus {
+  name: string;
+  /** Claude's status string, such as `connected`, `failed` or `needs-auth`. */
+  status: string;
+  /** Configuration scope reported by Claude, such as `project` or `user`. */
+  source: string | null;
 }
 
 export interface AgentQuestion {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { sendAgentMessage } from '../electron/services/orca';
 import { parseAgentDelivery, parseAgentTranscriptJson } from '../electron/services/orca-chat';
+import { relayStreamEvent } from '../electron/services/relay-events';
 import * as ssh from '../electron/services/ssh';
 import type { AgentMessageRequest, ProjectConfig } from '../src/shared/types';
 
@@ -147,5 +148,37 @@ describe('Orca chat replies', () => {
     expect((await sendAgentMessage(project, request)).ok).toBe(false);
     expect((await sendAgentMessage(project, request)).ok).toBe(false);
     expect(local).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('Benri chat MCP status', () => {
+  it('keeps valid servers from a /mcp turn and drops malformed ones', () => {
+    const event = relayStreamEvent({
+      type: 'benri_agent_state',
+      subId: 'sub',
+      state: 'done',
+      entries: [
+        { kind: 'message', role: 'assistant', text: '2 MCP servers', servers: [{ name: 'x' }] },
+        {
+          kind: 'mcp',
+          servers: [
+            { name: ' tracker ', status: 'needs-auth', source: 'project' },
+            { name: 'docs', status: 7 },
+            { status: 'failed' },
+            'bogus',
+            { name: 'n'.repeat(500), status: 'connected' },
+          ],
+        },
+        { kind: 'mcp', servers: 'bogus' },
+      ],
+    });
+    const entries = event?.entries ?? [];
+    expect(entries[0].servers).toBeUndefined();
+    expect(entries[1].servers).toEqual([
+      { name: 'tracker', status: 'needs-auth', source: 'project' },
+      { name: 'docs', status: 'unknown', source: null },
+      { name: 'n'.repeat(200), status: 'connected', source: null },
+    ]);
+    expect(entries[2].servers).toBeUndefined();
   });
 });
