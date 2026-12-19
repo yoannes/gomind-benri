@@ -12,7 +12,7 @@ import {
   type TaskWorkspaceResult,
   type WorkflowConfig,
 } from '../../shared/types';
-import { expandPattern, taskWorkspaceNames } from '../../shared/workflow';
+import { taskWorkspaceNames } from '../../shared/workflow';
 import { readSkillChoice } from '../workspace-preferences';
 import { ProviderIcon } from './ProviderIcon';
 import './skill-run.css';
@@ -106,9 +106,7 @@ export function SkillForm({
     previous ?? { name: defaults.default ?? '', agent: defaults.agent }
   );
   const { name, agent, accountId = '', runtime = 'benri' } = choice;
-  const [args, setArgs] = useState(
-    previous?.arguments ?? expandPattern(defaults.arguments, task.id)
-  );
+  const [args, setArgs] = useState(previous?.arguments ?? '');
 
   useEffect(() => {
     let cancelled = false;

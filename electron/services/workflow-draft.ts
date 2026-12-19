@@ -235,7 +235,7 @@ Use the repository's naming convention for both creation and matching. Supported
 Optional agent launch
 - workspaceCreate.skill.enabled exposes the skill picker on creation and Run skill on existing workspaces.
 - workspaceCreate.skill.default preselects a directory name from the repository's <<<SKILLS>>> list. Each entry corresponds to .agents/skills/<name>/SKILL.md. Choose only a skill documented for starting tasks. Use null if absent or unclear. Never infer a skill from the collection name alone.
-- workspaceCreate.skill.arguments supplies editable prompt text after the skill name. Use one line of up to 4096 characters, without a command or skill name. Preserve {id} unless the skill's documented invocation calls for a different format.
+- workspaceCreate.skill.arguments supplies the prompt text after the skill name when autoRun launches the skill. Run skill starts with empty arguments. Use one line of up to 4096 characters, without a command or skill name. Preserve {id} unless the skill's documented invocation calls for a different format.
 - workspaceCreate.skill.agent is the execution agent ID. Keep claude unless the repository specifies another. Git supports claude, codex and antigravity. Orca supports installed agent IDs. Accounts are selected in Benri.
 - workspaceCreate.skill.autoRun must stay false. The primary button creates a workspace without launching an agent. Users can choose Create & run skill from the menu. Setting true requires an enabled skill with a default name and makes the primary button launch it on creation.
 
