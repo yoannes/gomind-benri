@@ -582,6 +582,8 @@ impl AccountManager {
     pub fn handle_list(self: &Arc<Self>, req_id: String, owner_user_id: String) {
         let mgr = Arc::clone(self);
         thread::spawn(move || {
+            // `installed` and usage checks look for the CLI on the login PATH.
+            crate::shell_env::wait();
             let safe_owner = match sanitize_owner_id(&owner_user_id) {
                 Ok(id) => id,
                 Err(e) => {
@@ -646,6 +648,7 @@ impl AccountManager {
     ) {
         let manager = Arc::clone(self);
         thread::spawn(move || {
+            crate::shell_env::wait();
             let owner = match sanitize_owner_id(&owner_user_id) {
                 Ok(owner) => owner,
                 Err(error) => {
@@ -842,6 +845,7 @@ impl AccountManager {
     ) {
         let mgr = Arc::clone(self);
         thread::spawn(move || {
+            crate::shell_env::wait();
             let started = Instant::now();
             let safe_owner = match sanitize_owner_id(&owner_user_id) {
                 Ok(id) => id,

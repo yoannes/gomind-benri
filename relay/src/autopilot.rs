@@ -426,6 +426,8 @@ fn initial_steps(steps: &[AutopilotPlanStep]) -> Vec<AutopilotStepMeta> {
 
 pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg: Value) {
     thread::spawn(move || {
+        // CLI checks use the login PATH; read it before taking the run locks.
+        crate::shell_env::wait();
         let run = || -> Result<Value, String> {
             let run_id = format!("{}{}", AUTOPILOT_PREFIX, random_hex(8));
             let mut plan: AutopilotPlan = serde_json::from_value(json!({
@@ -712,6 +714,8 @@ pub fn handle_autopilot_resume(
     step_index: usize,
 ) {
     thread::spawn(move || {
+        // CLI checks use the login PATH; read it before taking the run locks.
+        crate::shell_env::wait();
         let run = || -> Result<Value, String> {
             let root = autopilot_root();
             ensure_dir_0700(&root)?;

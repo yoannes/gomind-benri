@@ -334,6 +334,10 @@ pub(crate) fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Re
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Agents get the login shell's PATH. Terminals start their own shell.
+    if matches!(worker_kind, "agent" | "autopilot") {
+        crate::shell_env::apply(&mut cmd);
+    }
     // SAFETY: After fork the callback only calls setsid and returns without allocating.
     unsafe {
         cmd.pre_exec(|| {
@@ -1558,6 +1562,8 @@ pub(crate) fn spawn_agent_session(
         exec_cwd,
     } = params;
     let bin_name = provider_cli_name(&provider)?;
+    // The CLI lookup and account PATH below use the login shell's PATH.
+    crate::shell_env::wait();
     if which(bin_name).is_none() {
         return Err(format!("Install `{}` on the project server.", bin_name));
     }
@@ -1688,6 +1694,8 @@ pub fn handle_agent_send(
     text: String,
 ) {
     thread::spawn(move || {
+        // Account overrides capture PATH, so read it before taking the queue lock.
+        crate::shell_env::wait();
         let run = || -> Result<Value, String> {
             if !is_benri_agent_id(&session_id) {
                 return Err("Invalid Benri agent session ID.".to_string());

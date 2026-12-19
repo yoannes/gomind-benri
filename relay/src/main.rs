@@ -6,6 +6,7 @@ mod orca;
 mod protocol;
 mod pty;
 mod sessions;
+mod shell_env;
 mod usage;
 
 use crate::accounts::AccountManager;
@@ -160,6 +161,7 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
 
+    shell_env::start();
     let docker = DockerState::new();
     let accounts = AccountManager::new();
     let mut subs = HashMap::<String, SubHandle>::new();

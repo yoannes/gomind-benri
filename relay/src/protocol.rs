@@ -88,9 +88,12 @@ pub fn is_executable(path: &Path) -> bool {
     false
 }
 
+/// PATH for commands the relay starts: the login shell's PATH when known, so
+/// tools resolve as in a terminal, then common install folders, then the
+/// relay's own PATH.
 pub fn augmented_path() -> String {
     let home = home_dir();
-    let mut parts: Vec<String> = vec![
+    let fallback = [
         home.join(".local/bin").to_string_lossy().into_owned(),
         home.join(".bun/bin").to_string_lossy().into_owned(),
         home.join(".npm-global/bin").to_string_lossy().into_owned(),
@@ -100,11 +103,22 @@ pub fn augmented_path() -> String {
         "/usr/bin".to_string(),
         "/bin".to_string(),
     ];
-    if let Ok(existing) = env::var("PATH") {
-        for p in existing.split(':') {
-            if !p.is_empty() && !parts.iter().any(|x| x == p) {
-                parts.push(p.to_string());
-            }
+    let login = crate::shell_env::login_path().unwrap_or_default();
+    let existing = env::var("PATH").unwrap_or_default();
+    join_path_dirs(
+        login
+            .split(':')
+            .chain(fallback.iter().map(String::as_str))
+            .chain(existing.split(':')),
+    )
+}
+
+/// Joins PATH folders in order, keeping the first copy of each.
+fn join_path_dirs<'a>(dirs: impl Iterator<Item = &'a str>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for dir in dirs {
+        if !dir.is_empty() && !parts.contains(&dir) {
+            parts.push(dir);
         }
     }
     parts.join(":")
@@ -368,4 +382,23 @@ pub fn unix_ts_secs() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_path_dirs;
+
+    #[test]
+    fn login_path_wins_and_duplicates_drop() {
+        let login = "/home/u/.nvm/bin::/usr/bin";
+        let fallback = ["/home/u/.local/bin", "/usr/bin"];
+        let existing = "/usr/bin:/sbin:/home/u/.nvm/bin";
+        let joined = join_path_dirs(
+            login
+                .split(':')
+                .chain(fallback.iter().copied())
+                .chain(existing.split(':')),
+        );
+        assert_eq!(joined, "/home/u/.nvm/bin:/usr/bin:/home/u/.local/bin:/sbin");
+    }
 }
