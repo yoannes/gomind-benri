@@ -1,4 +1,4 @@
-use super::TranscriptLogEvent;
+use super::{McpServerStatus, TranscriptLogEvent};
 use crate::protocol::{strip_ansi, unix_ts_secs};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -11,6 +11,8 @@ pub(super) struct ParsedStreamChunk {
     pub(super) emitted_assistant_text: bool,
     pub(super) emitted_system_text: bool,
     pub(super) had_denial_or_error: bool,
+    /// Set when the line ends a turn that ran Claude's `/mcp` command.
+    pub(super) mcp_snapshot: Option<Vec<McpServerStatus>>,
 }
 
 pub(super) struct StreamParserState {
@@ -21,6 +23,10 @@ pub(super) struct StreamParserState {
     agy_text_by_step: HashMap<String, String>,
     agy_last_flush: HashMap<String, Instant>,
     agy_flushed_text: HashMap<String, String>,
+    /// MCP servers from the turn's latest Claude `system/init` event.
+    mcp_servers: Option<Vec<McpServerStatus>>,
+    /// The turn ran `/mcp` without a subcommand, so init status answers it.
+    mcp_listed: bool,
 }
 
 impl StreamParserState {
@@ -33,6 +39,8 @@ impl StreamParserState {
             agy_text_by_step: HashMap::new(),
             agy_last_flush: HashMap::new(),
             agy_flushed_text: HashMap::new(),
+            mcp_servers: None,
+            mcp_listed: false,
         }
     }
 
@@ -160,8 +168,67 @@ pub(super) fn parse_agent_stream_line_stateful(
         return out;
     }
 
+    if provider == "claude" {
+        track_claude_mcp_status(&mut out, &v, ev_type, state);
+    }
     parse_claude_event(&mut out, &v, ev_type, state.emitted_assistant, now);
     out
+}
+
+const MAX_MCP_SERVERS: usize = 200;
+const MAX_MCP_FIELD_CHARS: usize = 200;
+
+fn clipped_str(v: Option<&Value>) -> Option<String> {
+    non_empty_str(v).map(|s| s.chars().take(MAX_MCP_FIELD_CHARS).collect())
+}
+
+fn parse_mcp_servers(v: Option<&Value>) -> Option<Vec<McpServerStatus>> {
+    let items = v?.as_array()?;
+    let servers: Vec<McpServerStatus> = items
+        .iter()
+        .filter_map(|item| {
+            Some(McpServerStatus {
+                name: clipped_str(item.get("name"))?,
+                status: clipped_str(item.get("status")).unwrap_or_else(|| "unknown".to_string()),
+                source: clipped_str(item.get("source")),
+            })
+        })
+        .take(MAX_MCP_SERVERS)
+        .collect();
+    // An unrecognized row shape must not read as "no servers".
+    (items.is_empty() || !servers.is_empty()).then_some(servers)
+}
+
+/// Claude reports MCP server status only in `system/init`, before the turn's
+/// command runs. A bare `/mcp` turn ends with a `result` whose `local_command`
+/// is `mcp`; attach that init status so the chat can show per-server details.
+/// Subcommands such as `/mcp reconnect all` change status after init, so they
+/// get no snapshot.
+fn track_claude_mcp_status(
+    out: &mut ParsedStreamChunk,
+    v: &Value,
+    ev_type: &str,
+    state: &mut StreamParserState,
+) {
+    match ev_type {
+        "system" if v.get("subtype").and_then(Value::as_str) == Some("init") => {
+            state.mcp_servers = parse_mcp_servers(v.get("mcp_servers"));
+        }
+        "assistant" => {
+            if let Some(run) = v.get("local_command_run") {
+                state.mcp_listed = run.get("command").and_then(Value::as_str) == Some("mcp")
+                    && run
+                        .get("args")
+                        .and_then(Value::as_str)
+                        .is_none_or(|args| args.trim().is_empty());
+            }
+        }
+        "result" if v.get("local_command").and_then(Value::as_str) == Some("mcp") => {
+            let listed = std::mem::take(&mut state.mcp_listed);
+            out.mcp_snapshot = state.mcp_servers.take().filter(|_| listed);
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

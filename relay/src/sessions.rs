@@ -155,6 +155,24 @@ pub struct TranscriptLogEvent {
     pub state: Option<String>,
 }
 
+/// One MCP server as reported by Claude's `system/init` stream event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerStatus {
+    pub name: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// `events.jsonl` line written when a turn ran Claude's `/mcp` command.
+/// Its `kind` is `"mcp"`, so older readers skip it as a message without text.
+#[derive(Debug, Serialize, Deserialize)]
+struct McpSnapshotEvent {
+    ts: f64,
+    kind: String,
+    servers: Vec<McpServerStatus>,
+}
+
 fn meta_path(dir: &Path) -> PathBuf {
     dir.join("meta.json")
 }
@@ -429,6 +447,12 @@ pub fn read_agent_entries(dir: &Path) -> Vec<Value> {
         let Ok(ev) = serde_json::from_str::<TranscriptLogEvent>(trimmed) else {
             continue;
         };
+        if ev.kind == "mcp" {
+            if let Ok(snapshot) = serde_json::from_str::<McpSnapshotEvent>(trimmed) {
+                entries.push(json!({ "kind": "mcp", "servers": snapshot.servers }));
+            }
+            continue;
+        }
         if ev.kind == "tool" {
             apply_tool_event(&mut entries, &mut tool_index_by_id, ev);
         } else {
@@ -617,7 +641,7 @@ fn record_agent_output(
     meta: &mut SessionMeta,
     provider: &str,
     turn_id: u64,
-    pipe: std::process::ChildStdout,
+    pipe: impl Read,
 ) -> StreamParserState {
     let mut stream_state = StreamParserState::new(turn_id);
     let reader = BufReader::new(pipe);
@@ -644,6 +668,16 @@ fn record_agent_output(
                 }
             }
             let _ = append_jsonl(&events_path(dir), &ev);
+        }
+        if let Some(servers) = parsed.mcp_snapshot {
+            let _ = append_jsonl(
+                &events_path(dir),
+                &McpSnapshotEvent {
+                    ts: unix_ts_secs(),
+                    kind: "mcp".to_string(),
+                    servers,
+                },
+            );
         }
         if meta_dirty {
             meta.updated_at = unix_ts_secs();
@@ -2492,6 +2526,111 @@ mod tests {
             json!({"kind": "message", "role": "assistant", "text": "All tests pass."})
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn record_claude_lines(dir: &Path, lines: &[&str]) -> Vec<Value> {
+        let now = unix_ts_secs();
+        let mut meta = SessionMeta {
+            id: "benri-agent-test0001".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("claude".to_string()),
+            owner_user_id: None,
+            account_id: None,
+            title: "Test agent".to_string(),
+            worktree_path: dir.to_string_lossy().into_owned(),
+            command: None,
+            provider_session_id: None,
+            turn_id: None,
+            state: "working".to_string(),
+            pid: None,
+            exit_code: None,
+            last_prompt: None,
+            last_reply: None,
+            autopilot: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let stdout = std::io::Cursor::new(lines.join("\n"));
+        record_agent_output(dir, &mut meta, "claude", 1, stdout);
+        read_agent_entries(dir)
+    }
+
+    fn mcp_turn(command_args: &str, summary: &str) -> [String; 3] {
+        [
+            r#"{"type":"system","subtype":"init","session_id":"s","mcp_servers":[{"name":"tracker","status":"needs-auth","source":"project"},{"name":"docs","status":"connected"},{"status":"failed"},{"name":"  "}]}"#.to_string(),
+            format!(
+                r#"{{"type":"assistant","local_command_run":{{"command":"mcp","args":"{command_args}"}},"message":{{"content":[{{"type":"text","text":"{summary}"}}]}}}}"#
+            ),
+            format!(
+                r#"{{"type":"result","subtype":"success","local_command":"mcp","result":"{summary}","is_error":false}}"#
+            ),
+        ]
+    }
+
+    fn temp_session_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("benri-test-{label}-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn records_mcp_server_status_for_claude_mcp_command() {
+        let dir = temp_session_dir("mcp");
+        let summary = "2 MCP servers: 1 connected, 1 not connected, 0 disabled.";
+        let lines = mcp_turn("", summary);
+        let entries = record_claude_lines(&dir, &lines.each_ref().map(String::as_str));
+
+        assert_eq!(
+            entries,
+            vec![
+                json!({"kind": "message", "role": "assistant", "text": summary}),
+                json!({"kind": "mcp", "servers": [
+                    {"name": "tracker", "status": "needs-auth", "source": "project"},
+                    {"name": "docs", "status": "connected"},
+                ]}),
+            ]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_mcp_status_unless_claude_ran_bare_mcp() {
+        let no_mcp = |entries: &[Value]| entries.iter().all(|entry| entry["kind"] != "mcp");
+
+        let dir = temp_session_dir("mcp-reconnect");
+        let reconnect = mcp_turn(
+            "reconnect all",
+            "Reconnect isn't available in this session.",
+        );
+        let entries = record_claude_lines(&dir, &reconnect.each_ref().map(String::as_str));
+        assert!(no_mcp(&entries));
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp_session_dir("mcp-other");
+        let entries = record_claude_lines(
+            &dir,
+            &[
+                r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"docs","status":"connected"}]}"#,
+                r#"{"type":"result","subtype":"success","local_command":"cost","result":"Total cost: $0","is_error":false}"#,
+                r#"{"type":"result","subtype":"success","result":"Done.","is_error":false}"#,
+            ],
+        );
+        assert!(no_mcp(&entries));
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp_session_dir("mcp-unreadable");
+        let [_, run, result] = mcp_turn("", "1 MCP server: 1 connected.");
+        let entries = record_claude_lines(
+            &dir,
+            &[
+                r#"{"type":"system","subtype":"init","mcp_servers":[{"label":"renamed"}]}"#,
+                &run,
+                &result,
+            ],
+        );
+        assert!(no_mcp(&entries));
         let _ = fs::remove_dir_all(&dir);
     }
 
