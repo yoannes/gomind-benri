@@ -21,6 +21,14 @@ import {
   resolveProjectContainerIds,
 } from './orca';
 import type { HostContainersPayload } from './relay-manager';
+import {
+  type AutopilotRunsList,
+  applyLiveSessions,
+  type BenriSessions,
+  mergeAutopilotRuns,
+  mergeSessions,
+  normPath,
+} from './session-merge';
 import { execLocal, execRemote } from './ssh';
 
 export function computeOverallHealth(params: {
@@ -299,63 +307,8 @@ ${orcaProbe}
   }
 }
 
-interface BenriSessions {
-  ok: boolean;
-  agents: OrcaAgentInfo[];
-  terminals: OrcaTerminalInfo[];
-}
-
-interface AutopilotRunsList {
-  ok: boolean;
-  runs: AutopilotRunInfo[];
-}
-
-function normPath(p: string | null | undefined): string {
-  return (p ?? '').trim().replace(/\/+$/, '');
-}
-
-function mergeAutopilotRuns(
-  workspaces: ProjectSnapshot['workspaces'],
-  listed: AutopilotRunsList
-): AutopilotRunInfo[] {
-  if (!listed.ok) return [];
-  const byPath = new Map(workspaces.map((ws) => [normPath(ws.path), ws]));
-  const projectRuns: AutopilotRunInfo[] = [];
-  for (const run of listed.runs) {
-    if (run.archived) continue;
-    const ws = byPath.get(normPath(run.worktreePath));
-    if (!ws) continue;
-    const linked: AutopilotRunInfo = { ...run, worktreeId: ws.id };
-    projectRuns.push(linked);
-    const current = ws.autopilot;
-    const preferNext =
-      !current ||
-      (linked.status === 'running' && current.status !== 'running') ||
-      (linked.status === current.status && (linked.updatedAt ?? 0) > (current.updatedAt ?? 0));
-    if (preferNext) ws.autopilot = linked;
-  }
-  return projectRuns;
-}
-
-function mergeSessions(workspaceRes: WorkspaceSnapshot, benriSessions: BenriSessions) {
-  if (!benriSessions.ok) return;
-  const byPath = new Map(workspaceRes.workspaces.map((ws) => [normPath(ws.path), ws]));
-  for (const agent of benriSessions.agents.filter((item) => !item.archived)) {
-    const ws = byPath.get(normPath(agent.worktreePath));
-    if (!ws) continue;
-    if (
-      !ws.agents.some((existing) => existing.sessionId && existing.sessionId === agent.sessionId)
-    ) {
-      ws.agents.push({ ...agent, worktreeId: ws.id });
-    }
-  }
-  for (const terminal of benriSessions.terminals.filter((item) => !item.archived)) {
-    const ws = byPath.get(normPath(terminal.worktreePath));
-    const terminals = ws?.terminals ?? workspaceRes.orphanTerminals;
-    if (terminals.some((existing) => existing.handle === terminal.handle)) continue;
-    terminals.push(ws ? { ...terminal, worktreeId: ws.id } : terminal);
-  }
-}
+/** Benri sessions and Autopilot runs are cheap relay reads, so the sidebar refreshes them between full polls. */
+const LIVE_SESSIONS_INTERVAL_MS = 2_000;
 
 export class FactoryMonitor {
   private readonly snapshots = new Map<string, ProjectSnapshot>();
@@ -378,6 +331,8 @@ export class FactoryMonitor {
   >();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly inFlight = new Map<string, Promise<ProjectSnapshot>>();
+  private liveTimer: NodeJS.Timeout | null = null;
+  private readonly liveInFlight = new Set<string>();
   private benriSessionsProvider?: (projectId: string) => Promise<BenriSessions>;
   private autopilotRunsProvider?: (projectId: string) => Promise<AutopilotRunsList>;
   private autoRefresh = true;
@@ -727,6 +682,51 @@ export class FactoryMonitor {
         this.scheduleNext(project.id);
       }
     }
+    this.liveTimer ??= setInterval(() => {
+      for (const project of this.getProjects()) {
+        if (!this.liveInFlight.has(project.id)) void this.refreshLiveSessions(project.id);
+      }
+    }, LIVE_SESSIONS_INTERVAL_MS);
+  }
+
+  private listRelaySessions(projectId: string): Promise<[BenriSessions, AutopilotRunsList]> {
+    return Promise.all([
+      this.benriSessionsProvider
+        ? this.benriSessionsProvider(projectId).catch(() => ({
+            ok: false,
+            agents: [],
+            terminals: [],
+          }))
+        : Promise.resolve({ ok: false, agents: [], terminals: [] }),
+      this.autopilotRunsProvider
+        ? this.autopilotRunsProvider(projectId).catch(() => ({ ok: false, runs: [] }))
+        : Promise.resolve({ ok: false, runs: [] }),
+    ]);
+  }
+
+  private async refreshLiveSessions(projectId: string): Promise<void> {
+    const base = this.snapshots.get(projectId);
+    if (!base?.connected || this.relayStatuses.get(projectId)?.state !== 'connected') return;
+    this.liveInFlight.add(projectId);
+    try {
+      const [sessions, runs] = await this.listRelaySessions(projectId);
+      // A poll, launch or removal replaced the snapshot meanwhile. Drop this
+      // listing rather than undo that change; the next tick reads again.
+      if (
+        !this.autoRefresh ||
+        this.snapshots.get(projectId) !== base ||
+        !this.getProjects().some((p) => p.id === projectId)
+      ) {
+        return;
+      }
+      const next = applyLiveSessions(base, sessions, runs);
+      if (!next) return;
+      this.stampWorkspaceActivity(projectId, next.workspaces);
+      this.snapshots.set(projectId, next);
+      this.onUpdate(next);
+    } finally {
+      this.liveInFlight.delete(projectId);
+    }
   }
 
   private scheduleNext(projectId: string): void {
@@ -760,6 +760,8 @@ export class FactoryMonitor {
       clearTimeout(timer);
     }
     this.timers.clear();
+    if (this.liveTimer) clearInterval(this.liveTimer);
+    this.liveTimer = null;
   }
 
   async refreshAll(): Promise<Record<string, ProjectSnapshot>> {
@@ -814,19 +816,13 @@ export class FactoryMonitor {
 
     try {
       const sessions = this.sessionsFor(project);
-      const [dockerRes, workspaceRes, benriSessions, autopilotRes] = await Promise.all([
+      // Read relay sessions after the slower SSH reads so this poll doesn't
+      // publish session state older than the live refresh already showed.
+      const [dockerRes, [workspaceRes, [benriSessions, autopilotRes]]] = await Promise.all([
         this.hostSnapshot(project),
-        fetchWorkspaceSnapshot(project, sessions.orcaRepoId),
-        this.benriSessionsProvider
-          ? this.benriSessionsProvider(project.id).catch(() => ({
-              ok: false,
-              agents: [],
-              terminals: [],
-            }))
-          : Promise.resolve({ ok: false, agents: [], terminals: [] }),
-        this.autopilotRunsProvider
-          ? this.autopilotRunsProvider(project.id).catch(() => ({ ok: false, runs: [] }))
-          : Promise.resolve({ ok: false, runs: [] }),
+        fetchWorkspaceSnapshot(project, sessions.orcaRepoId).then(
+          async (res) => [res, await this.listRelaySessions(project.id)] as const
+        ),
       ]);
 
       for (const ws of workspaceRes.workspaces) {

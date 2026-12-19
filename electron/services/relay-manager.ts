@@ -1100,7 +1100,11 @@ export class RelayManager {
     return this.relays.get(projectId)?.getStatus().state === 'connected';
   }
 
-  async listBenriSessions(projectId: string): Promise<{
+  /** `activeOnly` skips archived sessions for frequent refreshes; history needs them all. */
+  async listBenriSessions(
+    projectId: string,
+    { activeOnly = false }: { activeOnly?: boolean } = {}
+  ): Promise<{
     ok: boolean;
     agents: OrcaAgentInfo[];
     terminals: OrcaTerminalInfo[];
@@ -1118,7 +1122,7 @@ export class RelayManager {
       const res = await relay.callRpc<{
         agents?: Array<Record<string, unknown>>;
         terminals?: Array<Record<string, unknown>>;
-      }>({ type: 'benri_sessions_list', ownerUserId }, 10000);
+      }>({ type: 'benri_sessions_list', ownerUserId, activeOnly }, 10000);
       const agents = (Array.isArray(res?.agents) ? res.agents : []).map(relayAgent);
       const terminals = (Array.isArray(res?.terminals) ? res.terminals : [])
         .map(relayTerminal)

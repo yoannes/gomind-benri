@@ -980,7 +980,9 @@ function startApplication(): void {
         (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
       getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
     });
-    monitor.setBenriSessionsProvider((projectId) => relayManager.listBenriSessions(projectId));
+    monitor.setBenriSessionsProvider((projectId) =>
+      relayManager.listBenriSessions(projectId, { activeOnly: true })
+    );
     monitor.setAutopilotRunsProvider((projectId) => relayManager.listAutopilotRuns(projectId));
 
     registerIpcHandlers();

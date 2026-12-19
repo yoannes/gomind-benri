@@ -1409,81 +1409,87 @@ pub(crate) fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id:
 
 // ---------- Relay RPC handlers ----------
 
-pub fn handle_list_sessions(req_id: String, caller_owner_user_id: String) {
+pub fn handle_list_sessions(req_id: String, caller_owner_user_id: String, active_only: bool) {
     thread::spawn(move || {
-        let root = sessions_root();
-        let mut agents = Vec::new();
-        let mut terminals = Vec::new();
-
-        if let Ok(entries) = fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let Some(meta) = read_reconciled_meta(&path) else {
-                    continue;
-                };
-                if meta.kind == "agent" {
-                    let read_only = is_session_read_only_for(&meta, &caller_owner_user_id);
-                    agents.push(json!({
-                        "sessionId": meta.id,
-                        "providerSessionId": meta.provider_session_id,
-                        "kind": "chat",
-                        "source": "benri",
-                        "readOnly": read_only,
-                        "archived": meta.archived,
-                        "agentType": meta.provider,
-                        "state": meta.state,
-                        "title": meta.title,
-                        "worktreePath": meta.worktree_path,
-                        "lastPrompt": meta.last_prompt,
-                        "lastReply": meta.last_reply,
-                        "autopilot": meta.autopilot,
-                        "createdAt": meta.created_at,
-                        "updatedAt": meta.updated_at,
-                    }));
-                } else if meta.kind == "terminal" {
-                    let preview = read_terminal_preview(&path);
-                    terminals.push(json!({
-                        "handle": meta.id,
-                        "source": "benri",
-                        "archived": meta.archived,
-                        "worktreePath": meta.worktree_path,
-                        "title": meta.title,
-                        "status": meta.state,
-                        "cwd": meta.worktree_path,
-                        "command": meta.command,
-                        "preview": preview,
-                        "createdAt": meta.created_at,
-                        "updatedAt": meta.updated_at,
-                    }));
-                }
-            }
-        }
-
-        // Most recently updated first
-        agents.sort_by(|a, b| {
-            let ta = a["updatedAt"].as_f64().unwrap_or(0.0);
-            let tb = b["updatedAt"].as_f64().unwrap_or(0.0);
-            tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        terminals.sort_by(|a, b| {
-            let ta = a["updatedAt"].as_f64().unwrap_or(0.0);
-            let tb = b["updatedAt"].as_f64().unwrap_or(0.0);
-            tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
+        let result = list_sessions_in(&sessions_root(), &caller_owner_user_id, active_only);
         send(&json!({
             "type": "rpc_result",
             "reqId": req_id,
             "ok": true,
-            "result": {
-                "agents": agents,
-                "terminals": terminals,
-            },
+            "result": result,
         }));
     });
+}
+
+/// Lists session summaries, most recently updated first. `active_only` skips
+/// archived sessions so frequent sidebar refreshes don't resend old replies.
+fn list_sessions_in(root: &Path, caller_owner_user_id: &str, active_only: bool) -> Value {
+    let mut agents = Vec::new();
+    let mut terminals = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(meta) = read_reconciled_meta(&path) else {
+                continue;
+            };
+            if active_only && meta.archived {
+                continue;
+            }
+            if meta.kind == "agent" {
+                let read_only = is_session_read_only_for(&meta, caller_owner_user_id);
+                agents.push(json!({
+                    "sessionId": meta.id,
+                    "providerSessionId": meta.provider_session_id,
+                    "kind": "chat",
+                    "source": "benri",
+                    "readOnly": read_only,
+                    "archived": meta.archived,
+                    "agentType": meta.provider,
+                    "state": meta.state,
+                    "title": meta.title,
+                    "worktreePath": meta.worktree_path,
+                    "lastPrompt": meta.last_prompt,
+                    "lastReply": meta.last_reply,
+                    "autopilot": meta.autopilot,
+                    "createdAt": meta.created_at,
+                    "updatedAt": meta.updated_at,
+                }));
+            } else if meta.kind == "terminal" {
+                let preview = read_terminal_preview(&path);
+                terminals.push(json!({
+                    "handle": meta.id,
+                    "source": "benri",
+                    "archived": meta.archived,
+                    "worktreePath": meta.worktree_path,
+                    "title": meta.title,
+                    "status": meta.state,
+                    "cwd": meta.worktree_path,
+                    "command": meta.command,
+                    "preview": preview,
+                    "createdAt": meta.created_at,
+                    "updatedAt": meta.updated_at,
+                }));
+            }
+        }
+    }
+
+    // Most recently updated first
+    agents.sort_by(|a, b| {
+        let ta = a["updatedAt"].as_f64().unwrap_or(0.0);
+        let tb = b["updatedAt"].as_f64().unwrap_or(0.0);
+        tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    terminals.sort_by(|a, b| {
+        let ta = a["updatedAt"].as_f64().unwrap_or(0.0);
+        let tb = b["updatedAt"].as_f64().unwrap_or(0.0);
+        tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    json!({ "agents": agents, "terminals": terminals })
 }
 
 pub(crate) fn list_agent_metas_for_worktree(worktree_path: &str) -> Vec<SessionMeta> {
@@ -2632,6 +2638,76 @@ mod tests {
         );
         assert!(no_mcp(&entries));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_only_active_sessions_when_asked() {
+        let root = temp_session_dir("list");
+        let session = |id: &str, kind: &str, archived: bool, updated_at: f64| {
+            let dir = root.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let meta = SessionMeta {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                provider: Some("claude".to_string()),
+                owner_user_id: None,
+                account_id: None,
+                title: id.to_string(),
+                worktree_path: "/demo/feature".to_string(),
+                command: None,
+                provider_session_id: None,
+                turn_id: None,
+                state: if kind == "agent" { "done" } else { "exited" }.to_string(),
+                pid: None,
+                exit_code: None,
+                last_prompt: None,
+                last_reply: Some("long final report".to_string()),
+                autopilot: None,
+                archived,
+                created_at: 1.0,
+                updated_at,
+            };
+            write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        };
+        session("benri-agent-old", "agent", true, 3.0);
+        session("benri-agent-live", "agent", false, 2.0);
+        session("benri-agent-newer", "agent", false, 4.0);
+        session("benri-term-old", "terminal", true, 1.0);
+        session("benri-term-live", "terminal", false, 1.0);
+
+        let ids = |listed: &Value, key: &str| -> Vec<String> {
+            listed[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    item[if key == "agents" {
+                        "sessionId"
+                    } else {
+                        "handle"
+                    }]
+                    .to_string()
+                })
+                .collect()
+        };
+        let all = list_sessions_in(&root, "", false);
+        assert_eq!(
+            ids(&all, "agents"),
+            [
+                r#""benri-agent-newer""#,
+                r#""benri-agent-old""#,
+                r#""benri-agent-live""#
+            ]
+        );
+        assert_eq!(ids(&all, "terminals").len(), 2);
+
+        let active = list_sessions_in(&root, "", true);
+        assert_eq!(
+            ids(&active, "agents"),
+            [r#""benri-agent-newer""#, r#""benri-agent-live""#]
+        );
+        assert_eq!(ids(&active, "terminals"), [r#""benri-term-live""#]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -493,7 +493,11 @@ fn main() {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                handle_list_sessions(req_id, owner_user_id);
+                let active_only = msg
+                    .get("activeOnly")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                handle_list_sessions(req_id, owner_user_id, active_only);
             }
             "benri_agent_start" => {
                 let field = |key: &str| {
