@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { validSharedPath, validSharedProfile } from '../../shared/shared-relay';
 import {
   type ConnectionTestResult,
   type OrcaRepoInfo,
@@ -23,6 +24,7 @@ import {
 import { findMatchingSshHost, useProjectFields } from './project-settings-fields';
 import { DEFAULT_GOMIND_URL, useGomindSettings, useWorkflowSettings } from './use-gomind-settings';
 import { useProviderAccounts } from './use-provider-accounts';
+import { useSharedOnboarding } from './use-shared-onboarding';
 export const sections = [
   { id: 'connection', label: 'Project & server', icon: Server, group: 'Setup' },
   { id: 'workspaces', label: 'Workspaces', icon: FolderGit2, group: null },
@@ -49,6 +51,24 @@ function pendingSection(
   return workflow ? 'workflow' : null;
 }
 
+function sshConnection({
+  connectionType,
+  serverAddress,
+  sshUser,
+  sshPort,
+  sshIdentityFile,
+  useTailscaleSsh,
+}: ReturnType<typeof useProjectFields>) {
+  return {
+    connectionType,
+    serverAddress: serverAddress.trim(),
+    sshUser: sshUser.trim() || undefined,
+    sshPort: sshPort.trim() ? Number(sshPort) : undefined,
+    sshIdentityFile: sshIdentityFile.trim() || undefined,
+    useTailscaleSsh: connectionType === 'tailscale' ? useTailscaleSsh : false,
+  };
+}
+
 export function useProjectSettings({
   initial,
   initialSection,
@@ -56,7 +76,6 @@ export function useProjectSettings({
   onSave,
 }: ProjectSettingsProps) {
   const fields = useProjectFields(initial);
-  const [sharedRelay, setSharedRelay] = useState(initial?.sharedRelay);
   const {
     connectionType,
     orcaRepoPath,
@@ -80,6 +99,9 @@ export function useProjectSettings({
     orcaRepoId,
     orcaRepoName,
   } = fields;
+  const connection = sshConnection(fields);
+  const onboarding = useSharedOnboarding(initial, fields, connection);
+  const { sharedRelay, setSharedRelay } = onboarding;
   const gomind = useGomindSettings(initial, name, serverAddress);
   const {
     gomindStatus,
@@ -298,6 +320,7 @@ export function useProjectSettings({
   const handleSelectSshHost = (host: SshConfigHost) => {
     setFormError(null);
     setShowPeers(false);
+    if (sharedRelay) onboarding.discover();
     setServerAddress(host.alias);
     if (!name.trim()) setName(host.alias);
     // Clear overrides so `ssh <alias>` inherits directly from ~/.ssh/config
@@ -312,6 +335,7 @@ export function useProjectSettings({
     const preferredAddr = peer.dnsName || peer.ips[0] || peer.hostName;
     setFormError(null);
     setShowPeers(false);
+    if (sharedRelay) onboarding.discover();
     setServerAddress(preferredAddr);
     if (!name.trim()) setName(peer.hostName);
 
@@ -368,23 +392,11 @@ export function useProjectSettings({
     };
   }
 
-  function connectionFields() {
-    const parsedPort = sshPort.trim() ? Number.parseInt(sshPort.trim(), 10) : undefined;
-    return {
-      name: name.trim() || serverAddress.trim(),
-      connectionType,
-      serverAddress: serverAddress.trim(),
-      sshUser: sshUser.trim() || undefined,
-      sshPort: parsedPort && Number.isFinite(parsedPort) ? parsedPort : undefined,
-      sshIdentityFile: sshIdentityFile.trim() || undefined,
-      useTailscaleSsh: connectionType === 'tailscale' ? useTailscaleSsh : false,
-    };
-  }
-
   const buildInput = (): ProjectInput => {
     const cleanedGomindUrl = gomindMcpUrl.trim();
     return {
-      ...connectionFields(),
+      ...connection,
+      name: name.trim() || serverAddress.trim(),
       sharedRelay,
       ...workspaceFields(),
       gomind:
@@ -416,6 +428,7 @@ export function useProjectSettings({
   const connectionKey = JSON.stringify([server, workspaceSettings]);
   const values = {
     github: '',
+    target: JSON.stringify(connection),
     server: JSON.stringify(server),
     connection: JSON.stringify([name, pollIntervalText, server]),
     workspaces: JSON.stringify(workspaceSettings),
@@ -423,12 +436,18 @@ export function useProjectSettings({
     workflow: workflowYaml,
   };
   const [original] = useState(values);
-  const showRelayNotice = !initial || values.server !== original.server;
+  const serverChanged = !initial || values.server !== original.server;
+  const showRelayNotice = !sharedRelay && serverChanged;
   const changed = (id: SettingsSection) =>
     id === 'gomind'
       ? gomindMcpUrl !== gomindDefaults.url || gomindCollection !== gomindDefaults.collection
       : values[id] !== original[id];
   const dirty = sections.some(({ id }) => changed(id));
+  const needsSetup =
+    !!sharedRelay &&
+    (!initial?.sharedRelay || values.target !== original.target || changed('workspaces'));
+  const sharedPathMissing =
+    !!sharedRelay && (!validSharedPath(workspaceFields()) || onboarding.missingGrant);
   const pending = pendingSection(
     Boolean(login) || deletingAccount,
     Boolean(gomindBusy),
@@ -474,9 +493,30 @@ export function useProjectSettings({
 
   // Hidden sections stay mounted to preserve drafts, account sign-in and search state.
   // Reveal the invalid field before focusing it, even when saving from another section.
+  const validateShared = () => {
+    if (!sharedRelay) return true;
+    if (!validSharedProfile(sharedRelay)) {
+      setSection('connection');
+      setFormError('Check your Git name, commit email, editor and time zone.');
+      return false;
+    }
+    if (!sharedPathMissing) return true;
+    setSection('connection');
+    setFormError(
+      onboarding.joining
+        ? 'Select an available shared project.'
+        : 'Select a repository on the server or enter its absolute path.'
+    );
+    if (!onboarding.options.length) onboarding.setManual(true);
+    requestAnimationFrame(() =>
+      form.current?.querySelector<HTMLElement>('#shared-repository, #shared-picker')?.focus()
+    );
+    return false;
+  };
+
   const validate = () => {
     const invalid = form.current?.querySelector<HTMLInputElement>('input:invalid');
-    if (!invalid) return true;
+    if (!invalid) return validateShared();
     const panel = invalid.closest<HTMLElement>('[data-section]');
     if (panel) setSection(panel.dataset.section as SettingsSection);
     const label = invalid.labels?.[0]?.textContent;
@@ -515,24 +555,49 @@ export function useProjectSettings({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving || pending || !validate()) return;
+  function validateWorkspace() {
     if (direct && !repositoryPath.trim().startsWith('/')) {
       setSection('workspaces');
       setFormError('Enter the absolute repository path on the server or choose Orca projects.');
       requestAnimationFrame(() =>
         form.current?.querySelector<HTMLInputElement>('#repository-path')?.focus()
       );
-      return;
+      return false;
     }
+    return true;
+  }
+
+  function saveError(err: unknown) {
+    if (needsSetup)
+      return 'Could not finish saving this project. Refresh projects to check server access before retrying.';
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      saving ||
+      pending ||
+      onboarding.searching ||
+      onboarding.noAccess ||
+      !validate() ||
+      !validateWorkspace()
+    )
+      return;
     setFormError(null);
     setSaving(true);
     try {
-      await onSave(buildInput(), initial?.id, initial ? undefined : projectKeyId);
+      const input = buildInput();
+      if (needsSetup) {
+        setSection('connection');
+        const profile = await onboarding.prepare(input);
+        if (!profile) return;
+        input.sharedRelay = profile;
+      }
+      await onSave(input, initial?.id, initial ? undefined : projectKeyId);
       onClose();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      setFormError(saveError(err));
     } finally {
       setSaving(false);
     }
@@ -550,6 +615,9 @@ export function useProjectSettings({
     ...fields,
     sharedRelay,
     setSharedRelay,
+    onboarding,
+    needsSetup,
+    sharedPathMissing,
     ...gomind,
     ...accounts,
     ...workflow,

@@ -66,7 +66,7 @@ function SettingsNotice({ settings }: SettingsProps) {
   return (
     <>
       {' '}
-      {showRelayNotice && !settings.sharedRelay && (
+      {showRelayNotice && (
         <div id="relay-notice" className="settings-notice test-result">
           <Server size={16} aria-hidden="true" />
           <span>
@@ -126,6 +126,42 @@ function SettingsNotice({ settings }: SettingsProps) {
   );
 }
 
+function submitLabel({ saving, needsSetup, onboarding, initial }: SettingsProps['settings']) {
+  if (saving) return needsSetup ? 'Checking access…' : 'Saving…';
+  if (needsSetup) return onboarding.joining ? 'Join project' : 'Set up project';
+  return initial ? 'Save changes' : 'Add project';
+}
+
+function SettingsActions({ settings }: SettingsProps) {
+  const { dirty, handleTest, needsSetup, testing, showRelayNotice, saving, pending, initial } =
+    settings;
+  return (
+    <div className="topbar-right">
+      {dirty && <span className="settings-dirty">Unsaved changes</span>}
+      {!needsSetup && (
+        <button type="button" className="btn" onClick={handleTest} disabled={testing || saving}>
+          {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={15} />}
+          {testing ? 'Testing…' : 'Test connection'}
+        </button>
+      )}
+      <button
+        type="submit"
+        className="btn btn-primary"
+        disabled={
+          saving ||
+          settings.onboarding.noAccess ||
+          settings.onboarding.searching ||
+          !!pending ||
+          (!!initial?.sharedRelay && !dirty)
+        }
+        aria-describedby={showRelayNotice ? 'relay-notice' : undefined}
+      >
+        {submitLabel(settings)}
+      </button>
+    </div>
+  );
+}
+
 export function ProjectSettings(props: ProjectSettingsProps) {
   const settings = useProjectSettings(props);
   const {
@@ -139,10 +175,6 @@ export function ProjectSettings(props: ProjectSettingsProps) {
     pending,
     changed,
     initial,
-    dirty,
-    handleTest,
-    testing,
-    showRelayNotice,
     scroll,
     selectedSection,
     loadRelayAccounts,
@@ -156,7 +188,10 @@ export function ProjectSettings(props: ProjectSettingsProps) {
       ref={form}
       className="app-shell settings-page"
       onSubmit={handleSubmit}
-      onChange={() => setFormError(null)}
+      onChange={() => {
+        setFormError(null);
+        settings.onboarding.clearFailure();
+      }}
       noValidate
     >
       <aside className="sidebar">
@@ -206,27 +241,13 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             )}
             <strong>{initial ? 'Project settings' : 'New project'}</strong>
           </div>
-          <div className="topbar-right">
-            {dirty && <span className="settings-dirty">Unsaved changes</span>}
-            <button type="button" className="btn" onClick={handleTest} disabled={testing || saving}>
-              {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={15} />}
-              {testing ? 'Testing…' : 'Test connection'}
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={saving || !!pending}
-              aria-describedby={showRelayNotice ? 'relay-notice' : undefined}
-            >
-              {saving ? 'Saving…' : initial ? 'Save changes' : 'Add project'}
-            </button>
-          </div>
+          <SettingsActions settings={settings} />
         </header>
 
         <SettingsNotice settings={settings} />
 
         <div className="settings-scroll" ref={scroll}>
-          <div className="settings-content">
+          <fieldset disabled={saving} className="settings-content">
             <div className="settings-title">
               <h1 aria-live="polite">{selectedSection.label}</h1>
               {section === 'providers' && initial && (
@@ -258,7 +279,7 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             <GomindSettings settings={settings} />
 
             <WorkflowSettings settings={settings} />
-          </div>
+          </fieldset>
         </div>
       </main>
     </form>

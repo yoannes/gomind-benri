@@ -351,6 +351,21 @@
   min-width: 0;
 }
 
+.shared-access {
+  display: grid;
+  gap: inherit;
+  grid-template-columns: minmax(0, 1fr);
+  scroll-margin-block: 24px;
+}
+
+.shared-access .field-heading {
+  flex-wrap: wrap;
+}
+
+:where(.shared-access) .field-heading > .field-hint {
+  flex: 1 1 240px;
+}
+
 .settings-page .field input[aria-invalid="true"] {
   border-color: var(--red);
 }
@@ -363,4 +378,36 @@
 
 .personal-relay .field-hint {
   flex: 1 1 280px;
+}
+
+fieldset.settings-content {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+
+.shared-settings > .settings-toggle {
+  padding-top: 0;
+  border-top: none;
+}
+
+.shared-settings .settings-link {
+  flex-shrink: 0;
+}
+
+.shared-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.shared-advanced summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.shared-advanced .shared-profile,
+.shared-advanced .shared-access {
+  margin-top: 16px;
+  gap: 16px;
 }

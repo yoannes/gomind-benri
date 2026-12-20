@@ -120,8 +120,8 @@ function SharedOrcaRoot({ settings }: SettingsProps) {
         }}
       />
       <span className="field-hint">
-        Set up the shared server using Repository path first. Load the project registered for benri
-        at that same path.
+        Set up the shared server using Repository path first. Load the project registered for the
+        relay account at that same path.
       </span>
     </>
   );

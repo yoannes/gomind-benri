@@ -41,6 +41,7 @@ import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
 import { GitHubService, type GitHubTarget } from './services/github';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
+import { type ConfirmHost, hostSetup } from './services/host-setup';
 import { relaunchMacDevBundle } from './services/mac-dev-bundle';
 import { FactoryMonitor, testProjectConnection } from './services/monitor';
 import {
@@ -58,6 +59,8 @@ import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
 import { type ConfirmCheckout, repairSharedCheckout } from './services/shared-checkout';
+import { discoverSharedProjects, localGitIdentity } from './services/shared-discovery';
+import { prepareSharedProject } from './services/shared-onboarding';
 import { type ConfirmSetup, cleanupPersonalRelay, sharedSetup } from './services/shared-setup';
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
 import { ProjectFileError, ProjectStore } from './services/store';
@@ -428,6 +431,27 @@ function withPersonalUsage(project: ProjectConfig, result: SharedSetupResult): S
   return { ok: true, server: { ...result.server, personalRelay: 'required' } };
 }
 
+const confirmHost: ConfirmHost = async ({ host, server, repository, previous, members }) => {
+  const parent = mainWindow;
+  if (!parent) return false;
+  const answer = await dialog.showMessageBox(parent, {
+    type: 'warning',
+    title: 'Share a development environment',
+    message: `Allow the team to run commands as ${host.login} on ${server}?`,
+    detail: [
+      repository,
+      `All members can use ${host.login}’s files and credentials, including those outside this project. Only share a dedicated development machine with people you trust.`,
+      `Previous members  ${previous.join(', ') || 'None'}`,
+      `New members  ${members.join(', ')}`,
+      'Benri runs the relay in your SSH account. It leaves Linux accounts and checkout permissions unchanged.',
+    ].join('\n\n'),
+    buttons: ['Cancel', previous.length ? 'Apply access' : 'Share project'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return answer.response === 1 && !parent.isDestroyed();
+};
+
 const confirmSharedSetup: ConfirmSetup = async ({
   host,
   install,
@@ -481,6 +505,15 @@ const confirmCheckout: ConfirmCheckout = async (host, root, grantFiles) => {
 };
 
 async function configureShared(project: ProjectConfig, current: () => boolean, members: string[]) {
+  if (project.sharedRelay?.host) {
+    const configured = await hostSetup(project, current, {
+      action: 'configure',
+      members,
+      confirm: confirmHost,
+    });
+    if (configured.ok && current()) relayManager.restartShared(project.id);
+    return configured;
+  }
   const result = await sharedSetup(project, current, { members, confirm: confirmSharedSetup });
   if (!result.ok || !current()) return result;
   relayManager.restartShared(project.id);
@@ -491,10 +524,39 @@ async function configureShared(project: ProjectConfig, current: () => boolean, m
 function registerSharedHandlers() {
   const busy = new Set<string>();
   const unavailable = { ok: false, error: 'Save a shared project before checking this server.' };
+  ipcMain.handle('shared:git-identity', (event) =>
+    isAuthorizedFrame(event) ? localGitIdentity() : null
+  );
+  ipcMain.handle('shared:discover', async (event, connection: unknown) => {
+    if (!isAuthorizedFrame(event)) return unavailable;
+    const result = await discoverSharedProjects(connection);
+    return isAuthorizedFrame(event) ? result : unavailable;
+  });
+  let preparing = false;
+  ipcMain.handle('shared:prepare', async (event, request: unknown) => {
+    if (!isAuthorizedFrame(event) || preparing || busy.size > 0)
+      return {
+        ok: false,
+        error: 'Cannot start setup. Check for another server change in progress.',
+      };
+    preparing = true;
+    try {
+      return await prepareSharedProject(request, () => isAuthorizedFrame(event), confirmHost);
+    } catch {
+      return {
+        ok: false,
+        code: 'recheck',
+        error:
+          'Could not confirm setup. Refresh projects and check the server before trying again.',
+      };
+    } finally {
+      preparing = false;
+    }
+  });
   ipcMain.handle('shared:repair-checkout', async (event, id: unknown) => {
     const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
     if (!project?.sharedRelay || project.sharedRelay.host || !mainWindow) return unavailable;
-    if (busy.has(project.id))
+    if (preparing || busy.has(project.id))
       return { ok: false, error: 'A server change is already in progress.' };
     busy.add(project.id);
     const current = () => store.get(project.id) === project && isAuthorizedFrame(event);
@@ -515,7 +577,8 @@ function registerSharedHandlers() {
   ipcMain.handle('shared:inspect', async (event, id: unknown) => {
     const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
     if (!project?.sharedRelay) return unavailable;
-    const result = await sharedSetup(
+    const inspect = project.sharedRelay.host ? hostSetup : sharedSetup;
+    const result = await inspect(
       project,
       () => store.get(project.id) === project && isAuthorizedFrame(event)
     );
@@ -538,7 +601,7 @@ function registerSharedHandlers() {
         error:
           'Use existing Linux usernames, up to 64 including the installer. Exclude root and benri.',
       };
-    if (busy.has(project.id))
+    if (preparing || busy.has(project.id))
       return { ok: false, error: 'A server change is already in progress.' };
     busy.add(project.id);
     const current = () => store.get(project.id) === project && isAuthorizedFrame(event);
@@ -559,7 +622,7 @@ function registerSharedHandlers() {
     if (!project?.sharedRelay || project.sharedRelay.host || !mainWindow) return unavailable;
     const owner = relayManager.sharedOwner(project.id);
     if (!owner) return { ok: false, error: 'Connect to the shared relay before cleanup.' };
-    if (busy.has(project.id))
+    if (preparing || busy.has(project.id))
       return { ok: false, error: 'A server change is already in progress.' };
     const current = () =>
       isAuthorizedFrame(event) &&

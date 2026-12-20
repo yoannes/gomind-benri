@@ -17,7 +17,10 @@ import type { PullRequestStatus } from './pull-request';
 import type {
   PersonalCleanupResult,
   SharedActivity,
+  SharedConnection,
+  SharedDiscovery,
   SharedProfile,
+  SharedProjectRequest,
   SharedSetupResult,
 } from './shared-relay';
 import type { RepoSkill } from './skills';
@@ -908,6 +911,9 @@ export interface BenriApi {
   githubDisconnect: (id: string, attempt: string) => Promise<GitHubResult>;
   githubFetch: (id: string, attempt: string) => Promise<GitHubResult>;
   githubPublish: (id: string, workspaceId: string, request: GitHubPublish) => Promise<GitHubResult>;
+  localGitIdentity: () => Promise<Pick<SharedProfile, 'gitName' | 'gitEmail'> | null>;
+  discoverSharedProjects: (connection: SharedConnection) => Promise<SharedDiscovery>;
+  prepareSharedProject: (request: SharedProjectRequest) => Promise<SharedSetupResult>;
   repairSharedCheckout: (projectId: string) => Promise<SharedSetupResult>;
   inspectSharedRelay: (projectId: string) => Promise<SharedSetupResult>;
   configureSharedRelay: (projectId: string, members: string[]) => Promise<SharedSetupResult>;

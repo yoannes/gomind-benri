@@ -75,7 +75,7 @@ export function ProviderSettings({ settings }: SettingsProps) {
           </div>
           <p>
             {initial.sharedRelay
-              ? 'Accounts follow your SSH login. Trusted teammates with shell access can read files owned by benri.'
+              ? 'Accounts follow your SSH login. All members can read credentials saved under the account running the shared relay.'
               : 'Your Claude, Codex, and Antigravity accounts on this server are private to your Gomind user and separate from regular CLI logins.'}
           </p>
           {relayAccountsError && (

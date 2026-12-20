@@ -40,6 +40,14 @@ export type SharedDiscovery =
     }
   | { ok: false; error: string };
 
+export interface SharedProjectRequest {
+  connection: SharedConnection;
+  repository: string;
+  profile: SharedProfile;
+  action: 'setup' | 'join';
+  teammates: string[];
+}
+
 export interface SharedServer {
   host?: SharedHost;
   login: string;
