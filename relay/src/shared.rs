@@ -1,5 +1,5 @@
 //! Trusted-team mode. The SSH bridge authenticates with its kernel UID.
-//! Everything after the bridge, including workspace tools, runs as benri.
+//! Everything after the bridge, including workspace tools, runs as the hosting account.
 mod activity;
 pub(crate) mod github;
 mod transport;
@@ -200,6 +200,9 @@ pub fn watch_worker() {
 pub fn entry(args: &[String]) -> Option<ExitCode> {
     let result = match args.get(1).map(String::as_str) {
         Some("--serve") if args.len() == 4 => transport::serve(&args[2], &args[3]),
+        Some("--host-bridge") if (5..=6).contains(&args.len()) => {
+            transport::host_bridge(&args[2], &args[3], &args[4], args.get(5).cloned())
+        }
         Some("--bridge") if (4..=5).contains(&args.len()) => {
             transport::bridge(&args[2], &args[3], args.get(4).cloned())
         }

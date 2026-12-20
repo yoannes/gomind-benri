@@ -1,6 +1,6 @@
 //! One service accepts SSH bridges. Each attachment gets its own copy of
 //! the existing stdio dispatcher, so IDs, shutdown and subscriptions stay local.
-use super::{Context, Profile};
+use super::{members, sha256_hex, Context, Profile};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
@@ -60,7 +60,20 @@ fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
     Ok(uid)
 }
 
+// Linux removes an abstract socket when its last listener closes. Neither
+// account needs access to the other account's home or a writable shared path.
+#[cfg(target_os = "linux")]
+fn address(name: &str) -> io::Result<std::os::unix::net::SocketAddr> {
+    use std::os::linux::net::SocketAddrExt;
+    std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+}
+
 fn listener(path: &str) -> io::Result<UnixListener> {
+    #[cfg(target_os = "linux")]
+    if let Some(name) = path.strip_prefix('@') {
+        return UnixListener::bind_addr(&address(name)?);
+    }
+
     if std::env::var("LISTEN_PID").ok().as_deref() != Some(&std::process::id().to_string()) {
         return UnixListener::bind(path);
     }
@@ -106,10 +119,39 @@ pub(super) fn serve(path: &str, policy: &str) -> io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+// A discovery request has an empty opening frame and cannot run a command.
+// Only disclose grants for the kernel-authenticated SSH peer.
+fn projects(policy: &Path, uid: u32) -> io::Result<Vec<String>> {
+    let mut roots = Vec::new();
+    for entry in std::fs::read_dir(policy)? {
+        let file = entry?.path();
+        let record = std::fs::read_to_string(&file)?;
+        let Some(root) = record.lines().next() else {
+            continue;
+        };
+        let key = sha256_hex(root.as_bytes());
+        if file == policy.join(key)
+            && members(&file, root).is_some_and(|users| users.iter().any(|(id, _)| *id == uid))
+        {
+            roots.push(root.to_owned());
+        }
+        if roots.len() > 512 {
+            return Err(io::Error::other("Too many shared projects."));
+        }
+    }
+    Ok(roots)
+}
+
 fn attach(stream: &mut UnixStream, policy: &str) -> io::Result<u8> {
     let uid = peer_uid(stream)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let open: Open = serde_json::from_slice(&read_bytes(stream, MAX_HEADER)?)?;
+    let header = read_bytes(stream, MAX_HEADER)?;
+    if header.is_empty() {
+        let roots = projects(Path::new(policy), uid)?;
+        write_bytes(stream, &serde_json::to_vec(&roots)?)?;
+        return Ok(0);
+    }
+    let open: Open = serde_json::from_slice(&header)?;
     stream.set_read_timeout(None)?;
     let Some(context) = Context::authorize(policy, uid, &open.profile) else {
         frame(stream, ERR, b"Shared project access denied. Ask the Benri server administrator to grant your SSH user access.\n")?;
@@ -235,7 +277,32 @@ fn read_bytes(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 pub(super) fn bridge(path: &str, profile: &str, script: Option<String>) -> io::Result<ExitCode> {
-    let mut stream = UnixStream::connect(path)?;
+    forward(UnixStream::connect(path)?, profile, script)
+}
+
+pub(super) fn host_bridge(
+    path: &str,
+    uid: &str,
+    profile: &str,
+    script: Option<String>,
+) -> io::Result<ExitCode> {
+    let expected: u32 = uid.parse().map_err(io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    let stream = match path.strip_prefix('@') {
+        Some(name) => UnixStream::connect_addr(&address(name)?)?,
+        None => UnixStream::connect(path)?,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let stream = UnixStream::connect(path)?;
+    // Authenticate the listener before sending even the project path. Another
+    // VM user could have claimed the socket while the host was offline.
+    if expected == 0 || peer_uid(&stream)? != expected {
+        return Ok(ExitCode::from(77));
+    }
+    forward(stream, profile, script)
+}
+
+fn forward(mut stream: UnixStream, profile: &str, script: Option<String>) -> io::Result<ExitCode> {
     let request = Open {
         profile: serde_json::from_str(profile)?,
         script,
@@ -260,5 +327,50 @@ pub(super) fn bridge(path: &str, profile: &str, script: Option<String>) -> io::R
             EXIT if bytes.len() == 1 => return Ok(ExitCode::from(bytes[0])),
             _ => return Err(io::Error::other("Invalid shared relay response.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_rejects_a_different_host_before_sending_data() {
+        let name = format!("benri-bridge-{}", crate::protocol::random_hex(10));
+        #[cfg(target_os = "linux")]
+        let path = format!("@{name}");
+        #[cfg(target_os = "macos")]
+        let path = format!("/tmp/{name}");
+        let server = listener(&path).unwrap();
+        let (a, _) = UnixStream::pair().unwrap();
+        let wrong_uid = if peer_uid(&a).unwrap() == 1001 {
+            "1002"
+        } else {
+            "1001"
+        };
+        let result = host_bridge(&path, wrong_uid, "invalid", None).unwrap();
+        assert_eq!(result, ExitCode::from(77));
+        let (mut stream, _) = server.accept().unwrap();
+        assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+        #[cfg(target_os = "macos")]
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn discovery_only_lists_matching_grants_for_the_peer() {
+        let dir =
+            std::env::temp_dir().join(format!("benri-list-{}", crate::protocol::random_hex(10)));
+        std::fs::create_dir(&dir).unwrap();
+        for (key, contents) in [
+            ("/one", "/one\n1001 a\n1002 b\n"),
+            ("/two", "/two\n1002 b\n"),
+            ("/other", "/wrong\n1001 a\n"),
+        ] {
+            std::fs::write(dir.join(sha256_hex(key.as_bytes())), contents).unwrap();
+        }
+        assert_eq!(projects(&dir, 1001).unwrap(), ["/one"]);
+        assert_eq!(projects(&dir, 1002).unwrap().len(), 2);
+        assert!(projects(&dir, 1003).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
