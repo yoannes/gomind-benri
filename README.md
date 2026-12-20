@@ -12,7 +12,7 @@ Today, you can [share a workspace](docs/shared-relay.md) and [coordinate agents 
 
 ## How design and engineering work together
 
-Several teams can use one server. Give independent tasks separate workspaces. When design and engineering are working on the same issue, share one workspace and start with a task that explains the problem, the desired behavior and how to check it.
+Use one dedicated VM for a trusted team. Give independent tasks separate workspaces. When design and engineering are working on the same issue, share one workspace and start with a task that explains the problem, the desired behavior and how to check it.
 
 > **Keep the search query when a request fails.** Today a timeout looks like an empty result. Show “Try again” and keep the query. Retrying should run the same search. Show “No results” only when a successful search returns zero matches.
 
@@ -20,7 +20,7 @@ Several teams can use one server. Give independent tasks separate workspaces. Wh
 2. An **engineer** opens the same workspace in a separate session, sees the designer's uncommitted changes, fixes the API error handling and runs the tests.
 3. The **designer** triggers a timeout in the same preview, tries the button and adjusts the wording. Neither teammate needs to push, pull or start a second preview to try the other's changes.
 
-Each person connects with their own SSH login and Git identity. The [shared relay](docs/shared-relay.md#hand-off-work) runs their sessions as `benri` in one Git worktree. Check **Team activity** before taking over. Everyone shares one staging area, so take turns committing and use **Review staged changes** to see what will go into each commit.
+Each person connects with their own SSH login and Git identity. The [shared relay](docs/shared-relay.md#hand-off-work) runs their sessions under the SSH account that shared the project. Check **Team activity** before taking over. Everyone shares one staging area, so take turns committing and use **Review staged changes** to see what will go into each commit.
 
 When the branch is ready, [publish with the Benri GitHub App](docs/shared-relay.md#connect-github). Git keeps each person's commit authorship. You can also approve a single agent turn to push its branch after you close your laptop.
 
@@ -61,7 +61,7 @@ For development, use `bun run dev` in place of `bun start` for renderer hot relo
 > [!IMPORTANT]
 > **Test connection** checks access without installing the relay. By default, **Add project** connects to the server and installs or updates `benri-relay` under `~/.local/share/benri/` on the remote account. Only add a host you have permission to manage. Read the [security notes](SECURITY.md#before-connecting-a-project) first.
 
-To share one worktree and preview with trusted teammates, follow the [shared Linux relay setup](docs/shared-relay.md). Enable shared mode before saving the project. Each teammate uses their own SSH login and Git identity. Everyone with a shared shell can access files and credentials available to the `benri` account.
+To share one worktree and preview with trusted teammates, follow the [shared Linux relay setup](docs/shared-relay.md). Choose your server and enable **Share or join a Linux project**. The host picks the repository, adds teammates by SSH username and clicks **Set up project**. Setup needs no sudo or permission changes. Teammates select the shared project and click **Join project** using their own SSH login and Git identity. **Every member can use the host’s files and credentials, even outside the project.** Use a dedicated development VM with trusted teammates.
 
 1. Click **Add Your First Project**. Under **Project & server**, choose **SSH** or **Tailscale** and enter the connection details. You can use an SSH config alias or select a Tailscale peer.
 2. Under **Workspaces**, choose **Repository path** and enter the absolute path of the checkout on the server.
@@ -80,9 +80,7 @@ Benri runs `git worktree list --porcelain -z` on each refresh. If you use Orca, 
 
 ## Remove the remote relay
 
-After switching to shared mode, use [Clean up personal relay](docs/shared-relay.md#clean-up-a-personal-relay)
-in Project settings. Each SSH user can remove their own idle installation.
-The manual steps below also apply only to a personal relay.
+These steps apply only to the personal relay. [Shared projects](docs/shared-relay.md#manage-access) use a separate installation.
 
 Saved projects reconnect when Benri opens and can reinstall the relay. Deleting a project disconnects it but leaves remote files and detached sessions in place.
 
