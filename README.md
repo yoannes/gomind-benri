@@ -221,6 +221,10 @@ Set `workspaceCreate.skill.default` to the skill directory name to preselect it 
 
 If startup fails, **Retry skill** targets the existing checkout. If prompt delivery is uncertain, inspect the workspace before sending another request. Benri never automatically repeats a launch.
 
+## Retry a Claude turn after a usage limit
+
+When Claude reports a reset time in a Benri chat, the project relay retries the interrupted turn once in the same workspace and Claude profile. The composer shows the scheduled time and a **Cancel retry** button. Switching tabs or quitting the desktop app leaves the server timer running. For regular chats with a reset time in the error message, choose **Retry at reset**, or choose **Retry now** to try immediately. If an Autopilot step ends before it can retry, its **Retry step** action is available in the run view.
+
 ## Sign in to an MCP server in Claude
 
 In a Benri Claude chat, including an Autopilot step, enter `/mcp` or choose **MCP** in the composer to open the floating panel. Choose **Sign in** beside the server that needs access. Check the site shown in the confirmation, choose **Open browser** and approve access. Return to the panel and choose **Refresh** to check the connection. The chat keeps your unsent draft when you use the panel.

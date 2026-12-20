@@ -623,6 +623,7 @@ fn run(mcp_only: bool) {
                     field("queueId"),
                 );
             }
+            "benri_agent_retry" => sessions::rate_limit::handle(msg),
             "benri_agent_stop" => {
                 let req_id = msg
                     .get("reqId")

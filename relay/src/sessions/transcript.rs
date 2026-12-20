@@ -1,4 +1,4 @@
-use super::{McpServerStatus, TranscriptLogEvent};
+use super::{rate_limit, McpServerStatus, TranscriptLogEvent};
 use crate::protocol::{strip_ansi, unix_ts_secs};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -20,6 +20,8 @@ pub(super) struct StreamParserState {
     pub(super) emitted_assistant: bool,
     pub(super) emitted_system: bool,
     pub(super) had_denial_or_error: bool,
+    pub(super) claude_limit: Option<rate_limit::Rejection>,
+    pub(super) used_tools: bool,
     agy_text_by_step: HashMap<String, String>,
     agy_last_flush: HashMap<String, Instant>,
     agy_flushed_text: HashMap<String, String>,
@@ -36,6 +38,8 @@ impl StreamParserState {
             emitted_assistant: false,
             emitted_system: false,
             had_denial_or_error: false,
+            claude_limit: None,
+            used_tools: false,
             agy_text_by_step: HashMap::new(),
             agy_last_flush: HashMap::new(),
             agy_flushed_text: HashMap::new(),
@@ -169,6 +173,7 @@ pub(super) fn parse_agent_stream_line_stateful(
     }
 
     if provider == "claude" {
+        rate_limit::track(&mut state.claude_limit, &v, ev_type);
         track_claude_mcp_status(&mut out, &v, ev_type, state);
     }
     parse_claude_event(&mut out, &v, ev_type, state.emitted_assistant, now);
@@ -534,6 +539,7 @@ fn parse_claude_event(
         }
         "result" => {
             let is_err = v.get("is_error").and_then(|b| b.as_bool()).unwrap_or(false);
+            out.had_denial_or_error |= is_err;
             let res_text = non_empty_str(v.get("result"))
                 .or_else(|| non_empty_str(v.get("text")))
                 .or_else(|| non_empty_str(v.get("error")));

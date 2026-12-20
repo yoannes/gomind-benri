@@ -74,6 +74,7 @@ const api: BenriApi = {
     return () => ipcRenderer.removeListener('benri:mcp-output', listener);
   },
   steerBenriAgent: (request) => ipcRenderer.invoke('benri:agent-steer', request),
+  retryBenriAgent: (request) => ipcRenderer.invoke('benri:agent-retry', request),
   stopBenriAgent: (projectId: string, sessionId: string) =>
     ipcRenderer.invoke('benri:agent-stop', projectId, sessionId),
   listBenriSessions: (projectId: string) => ipcRenderer.invoke('benri:sessions-list', projectId),

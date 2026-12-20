@@ -14,6 +14,7 @@ import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
   AgentMessageRequest,
+  AgentRetryRequest,
   AgentSteerRequest,
   BenriTerminalCreateRequest,
   GomindAuthStatus,
@@ -776,6 +777,13 @@ function claudeWorkspace(projectId: string, sessionId: string) {
     : null;
 }
 
+function validRetryAction(request: AgentRetryRequest): boolean {
+  if (request.action === 'schedule') {
+    return Number.isSafeInteger(request.resetAtMs) && request.resetAtMs > 0;
+  }
+  return request.action === 'retry' || request.action === 'cancel';
+}
+
 function validMcpRequest(request: McpLoginRequest) {
   return (
     typeof request?.projectId === 'string' &&
@@ -1017,6 +1025,33 @@ function registerIpcHandlers(): void {
       return { ok: false, error: 'This chat is no longer writable in the selected project.' };
     }
     return relayManager.steerBenriAgent(request);
+  });
+
+  ipcMain.handle('benri:agent-retry', (event, request: AgentRetryRequest) => {
+    const unavailable = { ok: false, error: 'This Claude chat is unavailable for retry.' };
+    if (
+      !isAuthorizedFrame(event) ||
+      typeof request?.projectId !== 'string' ||
+      request.projectId.length > 256 ||
+      typeof request.sessionId !== 'string' ||
+      !/^benri-agent-[a-zA-Z0-9_-]{1,64}$/.test(request.sessionId) ||
+      !isRelayMessageId(request.limitId) ||
+      !validRetryAction(request)
+    )
+      return unavailable;
+
+    const { projectId, sessionId } = request;
+    const project = store.get(projectId);
+    const worktreePath = claudeWorkspace(projectId, sessionId);
+    if (!project || !worktreePath) return unavailable;
+    return relayManager.retryBenriAgent(
+      request,
+      worktreePath,
+      () =>
+        isAuthorizedFrame(event) &&
+        store.get(projectId) === project &&
+        claudeWorkspace(projectId, sessionId) === worktreePath
+    );
   });
 
   ipcMain.handle('benri:job-stop', (event, request: StopJobRequest) => {

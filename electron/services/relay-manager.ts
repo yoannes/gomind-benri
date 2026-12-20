@@ -9,6 +9,8 @@ import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
   AgentMessageResult,
+  AgentRetryRequest,
+  AgentRetryResult,
   AgentSteerRequest,
   AgentSteerResult,
   ContainerInfo,
@@ -1552,6 +1554,43 @@ export class RelayManager {
     return {
       ok: false,
       error: 'Could not confirm the interruption. Check the conversation and queue.',
+    };
+  }
+
+  async retryBenriAgent(
+    request: AgentRetryRequest,
+    worktreePath: string,
+    current: () => boolean
+  ): Promise<AgentRetryResult> {
+    const { projectId, sessionId, limitId, action } = request;
+    const relay = this.relays.get(projectId);
+    const ownerUserId = this.callbacks.getOwnerUserIdSync?.(projectId) ?? '';
+    if (relay?.getStatus().state !== 'connected' || !current()) {
+      return { ok: false, error: 'This Claude chat is unavailable for retry.' };
+    }
+    try {
+      const response = await relay.callRpc<{ accepted?: unknown; error?: unknown }>(
+        {
+          type: 'benri_agent_retry',
+          ownerUserId,
+          sessionId,
+          limitId,
+          action,
+          worktreePath,
+          resetAt: request.action === 'schedule' ? Math.floor(request.resetAtMs / 1000) : undefined,
+        },
+        20000
+      );
+      if (response?.accepted === true) return { ok: true };
+      if (response?.accepted === false && typeof response.error === 'string') {
+        return { ok: false, error: response.error };
+      }
+    } catch {
+      // The request may have taken effect even if its acknowledgement was lost.
+    }
+    return {
+      ok: false,
+      error: 'Could not confirm the retry request. Check the chat before trying again.',
     };
   }
 

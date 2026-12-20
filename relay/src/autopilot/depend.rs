@@ -533,6 +533,7 @@ mod tests {
             archived: false,
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             created_at: updated - 10.0,
             updated_at: updated,

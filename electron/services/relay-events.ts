@@ -12,6 +12,7 @@ import type {
   AccountLoginEvent,
   AgentState,
   AgentTranscriptEntry,
+  ClaudeUsageLimit,
   InspectorStreamEvent,
   McpServerStatus,
   OrcaAgentInfo,
@@ -20,6 +21,7 @@ import type {
   RelayAccountInfo,
   TerminalStatus,
 } from '../../src/shared/types';
+import { claudeLimitReset } from './claude-limit-reset';
 import { parseAgentTranscriptJson, parseTerminalScreenJson } from './orca';
 
 import { relayJobs, relayProgress } from './relay-jobs';
@@ -60,6 +62,26 @@ function mcpServers(value: unknown): McpServerStatus[] | undefined {
 }
 function timestamp(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function epochMs(value: unknown) {
+  const seconds = timestamp(value);
+  return seconds && seconds > 0 && seconds < 1e10 ? seconds * 1000 : null;
+}
+
+function agentUsageLimit(value: unknown): ClaudeUsageLimit | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const limit = value as Message;
+  if (!isRelayMessageId(limit.id)) return null;
+  const hitAt = epochMs(limit.hitAt);
+  const message = stringField(limit.message);
+  return {
+    id: limit.id,
+    resetAtMs:
+      epochMs(limit.resetAt) ?? (hitAt && message ? claudeLimitReset(message, hitAt) : null),
+    retryAtMs: epochMs(limit.retryAt),
+    error: stringField(limit.error),
+  };
 }
 function normalizeBenriAgentState(raw: unknown): AgentState {
   const s = typeof raw === 'string' ? raw.toLowerCase() : '';
@@ -352,6 +374,7 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
     reset: true,
     entries,
     agentState: normalizeBenriAgentState(msg.state),
+    claudeUsageLimit: agentUsageLimit(msg.rateLimit),
     turnId: isRelayMessageId(msg.turnId) ? msg.turnId : undefined,
     providerSessionId: stringField(msg.providerSessionId),
     readOnly: Boolean(msg.readOnly),

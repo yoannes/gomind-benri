@@ -23,6 +23,12 @@ pub const FEATURES: [&str; 3] = ["context", "jobs", "autopilotProgress"];
 pub(crate) const DISPATCH: &str = "--cli-dispatch";
 type Result<T> = std::result::Result<T, Error>;
 
+pub(crate) fn current_agent_step(meta: &crate::sessions::SessionMeta) -> bool {
+    meta.autopilot
+        .as_ref()
+        .is_none_or(|tag| Scope::managed(meta).current_run(tag).is_ok())
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Error {
     Invalid,

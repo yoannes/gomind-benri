@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { BenriJob } from '../../shared/jobs';
-import type { AgentState, AgentTranscriptEntry } from '../../shared/types';
+import type { AgentState, AgentTranscriptEntry, ClaudeUsageLimit } from '../../shared/types';
 import type { AgentRow } from '../workspace-sessions';
 import { AgentChat } from './AgentChat';
 import type { ChatAction, ChatDraft } from './chat-draft';
@@ -27,6 +27,7 @@ export function AgentSession({
   const [entries, setEntries] = useState<AgentTranscriptEntry[]>([]);
   const [agentLiveState, setAgentLiveState] = useState<AgentState | null>(null);
   const [turnId, setTurnId] = useState<string>();
+  const [usageLimit, setUsageLimit] = useState<ClaudeUsageLimit | null>(null);
   const [providerSessionId, setProviderSessionId] = useState<string | null>(null);
   const [agentReadOnly, setAgentReadOnly] = useState<boolean | undefined>(undefined);
   const [limited, setLimited] = useState(false);
@@ -49,6 +50,7 @@ export function AgentSession({
         onDraft({ type: 'transcript', entries: ev.entries });
       }
       if (ev.agentState) setAgentLiveState(ev.agentState);
+      if (ev.claudeUsageLimit !== undefined) setUsageLimit(ev.claudeUsageLimit);
       setTurnId(ev.turnId);
       if (ev.providerSessionId !== undefined) setProviderSessionId(ev.providerSessionId);
       if (typeof ev.readOnly === 'boolean') setAgentReadOnly(ev.readOnly);
@@ -71,6 +73,7 @@ export function AgentSession({
         actionsHost={actionsHost}
         state={agentLiveState ?? agent.state}
         turnId={turnId}
+        usageLimit={usageLimit}
         providerSessionId={providerSessionId ?? agent.providerSessionId}
         readOnly={agent.readOnly || agentReadOnly}
         entries={entries}

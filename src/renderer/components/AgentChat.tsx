@@ -13,9 +13,15 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentState, AgentTranscriptEntry, OrcaAgentInfo } from '../../shared/types';
+import type {
+  AgentState,
+  AgentTranscriptEntry,
+  ClaudeUsageLimit,
+  OrcaAgentInfo,
+} from '../../shared/types';
 import { ChatRequests } from './ChatRequests';
 import { ChatTranscript, CopyButton } from './ChatTranscript';
+import { ClaudeLimitNotice } from './ClaudeLimitNotice';
 import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
 import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';
 import { McpPanel, type McpPanelHandle } from './McpPanel';
@@ -29,6 +35,7 @@ interface Props {
   actionsHost: HTMLElement | null;
   state: AgentState;
   turnId?: string;
+  usageLimit?: ClaudeUsageLimit | null;
   providerSessionId?: string | null;
   readOnly?: boolean;
   entries: AgentTranscriptEntry[];
@@ -98,6 +105,7 @@ export function AgentChat({
   actionsHost,
   state,
   turnId,
+  usageLimit,
   providerSessionId,
   readOnly,
   entries,
@@ -128,6 +136,7 @@ export function AgentChat({
   const pending = entries.filter((entry) => entry.pending);
   const waiting = pending.length > 0;
   const working = !waiting && state === 'working';
+  const waitingForRetry = usageLimit?.retryAtMs != null;
   const queue = waiting || (working && !sendNow);
   const sendLabel = queue ? 'Queue message' : 'Send message';
   const writable =
@@ -277,7 +286,9 @@ export function AgentChat({
         ) : (
           <span className="chat-state">
             {name}
-            {stateLabels[state] && ` · ${stateLabels[state]}`}
+            {waitingForRetry
+              ? ' · Waiting to retry'
+              : stateLabels[state] && ` · ${stateLabels[state]}`}
             {isBenri && working ? ' · Messages queue after turn' : ''}
           </span>
         )}
@@ -333,6 +344,20 @@ export function AgentChat({
     );
   }
 
+  function renderLimitNotice() {
+    if (!usageLimit || !sessionId || isPrivateReadOnly || agent.archived) return null;
+    return (
+      <ClaudeLimitNotice
+        key={JSON.stringify([projectId, sessionId, usageLimit.id])}
+        projectId={projectId}
+        sessionId={sessionId}
+        limit={usageLimit}
+        autopilotStep={agent.autopilot?.role === 'step'}
+        available={active && live && !loading && !error && !draft.sending && !turn.busy}
+      />
+    );
+  }
+
   function renderFooter() {
     const canSteer = connected && isBenri && working && !agent.archived && !!turnId;
     return (
@@ -359,6 +384,7 @@ export function AgentChat({
             <Play size={13} /> Resume live updates
           </button>
         )}
+        {renderLimitNotice()}
         {!writable ? (
           <div className="chat-readonly">
             {readOnlyReason()} · Read only
@@ -382,7 +408,7 @@ export function AgentChat({
           source={source}
           updatedAt={updatedAt}
         />
-        {isBenri && working && sessionId && !isPrivateReadOnly && (
+        {isBenri && working && !waitingForRetry && sessionId && !isPrivateReadOnly && (
           <button
             type="button"
             className="chat-icon"
@@ -428,7 +454,7 @@ export function AgentChat({
             </div>
           )}
           <ChatTranscript entries={history} live={live && !error} />
-          {working && live && !loading && !error && !mcp?.mcpTurn && (
+          {working && !waitingForRetry && live && !loading && !error && !mcp?.mcpTurn && (
             <div className="chat-progress" role="status">
               <LoaderCircle size={14} className="spin" />
               <span>{name} is working</span>

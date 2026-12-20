@@ -1,5 +1,6 @@
 pub(crate) mod mcp_login;
 mod queue;
+pub(crate) mod rate_limit;
 mod transcript;
 use crate::accounts::AccountManager;
 use crate::protocol::{
@@ -113,6 +114,8 @@ pub struct SessionMeta {
     pub exit_code: Option<i32>,
     pub last_prompt: Option<String>,
     pub last_reply: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rate_limit: Option<rate_limit::UsageLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autopilot: Option<AgentAutopilotTag>,
     #[serde(default)]
@@ -690,6 +693,7 @@ fn record_agent_output(
         stream_state.emitted_system |= parsed.emitted_system_text;
         stream_state.had_denial_or_error |= parsed.had_denial_or_error;
         for ev in parsed.events {
+            stream_state.used_tools |= ev.kind == "tool";
             if ev.kind == "message"
                 && matches!(ev.role.as_deref(), Some("assistant") | Some("system"))
             {
@@ -769,6 +773,7 @@ fn finish_turn(
     exit_code: i32,
     stderr: &str,
     stream: &mut StreamParserState,
+    retried: bool,
 ) -> Result<bool, String> {
     let queue = Queue::lock(dir)?;
     let Some(turn) = meta.turn_id.take() else {
@@ -781,7 +786,7 @@ fn finish_turn(
         return Ok(false);
     }
     let selected = queue::selected(dir, &turn)?;
-    let turn_ok = exit_code == 0 && !stream.had_denial_or_error;
+    let turn_ok = exit_code == 0 && !stream.had_denial_or_error && stream.claude_limit.is_none();
     if selected.is_none() {
         maybe_record_turn_error(dir, meta, &spec.provider, exit_code, stderr, stream);
     } else {
@@ -816,33 +821,42 @@ fn finish_turn(
 
     meta.state = if turn_ok { "done" } else { "exited" }.to_string();
     meta.exit_code = Some(exit_code);
-    meta.pid = None;
+    meta.rate_limit = stream.claude_limit.take().and_then(|rejection| {
+        (selected.is_none())
+            .then(|| rate_limit::record(meta, turn, rejection, stream.used_tools, retried))
+            .flatten()
+    });
+    if rate_limit::scheduled(meta) {
+        meta.state = "working".into();
+    } else {
+        meta.pid = None;
+    }
     meta.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(dir), meta)?;
     Ok(false)
 }
 
-fn run_agent_worker(dir: &Path) {
+fn load_agent_turn(dir: &Path) -> Option<(SessionMeta, AgentTurnSpec, bool)> {
     // Wait until the spawning relay has recorded this worker's PID.
-    let Ok(startup) = Queue::lock(dir) else {
-        return;
-    };
-    let Some(mut meta) = read_meta(dir) else {
-        return;
-    };
+    let startup = Queue::lock(dir).ok()?;
+    let meta = read_meta(dir)?;
     if meta.pid != i32::try_from(std::process::id()).ok() || meta.state != "working" {
-        return;
+        return None;
     }
-    let spec_raw = match fs::read_to_string(turn_spec_path(dir)) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
+    if rate_limit::scheduled(&meta) {
+        drop(startup);
+        return rate_limit::wait(dir).map(|(meta, spec)| (meta, spec, true));
+    }
+    let spec_raw = fs::read_to_string(turn_spec_path(dir)).ok()?;
     let _ = fs::remove_file(turn_spec_path(dir));
-    let Ok(mut spec) = serde_json::from_str::<AgentTurnSpec>(&spec_raw) else {
+    let spec = serde_json::from_str::<AgentTurnSpec>(&spec_raw).ok()?;
+    Some((meta, spec, false))
+}
+
+fn run_agent_worker(dir: &Path) {
+    let Some((mut meta, mut spec, mut retried)) = load_agent_turn(dir) else {
         return;
     };
-
-    drop(startup);
 
     let mut turn_counter: u64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -952,12 +966,21 @@ fn run_agent_worker(dir: &Path) {
             status.code().unwrap_or(1),
             &stderr_tail,
             &mut stream_state,
+            retried,
         );
         if finished.is_ok() {
             crate::shared::github::finish(dir, &meta, &turn);
         }
         match finished {
-            Ok(true) => continue,
+            Ok(true) => retried = false,
+            Ok(false) if rate_limit::scheduled(&meta) => {
+                let Some((next, turn)) = rate_limit::wait(dir) else {
+                    break;
+                };
+                meta = next;
+                spec = turn;
+                retried = true;
+            }
             Ok(false) => break,
             Err(message) => {
                 record_worker_failure(dir, &mut meta, &message, 1);
@@ -1685,6 +1708,7 @@ pub(crate) fn spawn_agent_session(
         exit_code: None,
         last_prompt: Some(prompt.clone()),
         last_reply: None,
+        rate_limit: None,
         autopilot,
         archived: false,
         created_at: now,
@@ -1843,6 +1867,8 @@ pub fn handle_agent_send(
             meta.state = "working".to_string();
             meta.turn_id = Some(random_hex(16));
             meta.last_prompt = Some(text);
+            meta.rate_limit = None;
+            meta.exit_code = None;
             meta.updated_at = now;
             write_json_atomic(&meta_path(&dir), &meta)?;
 
@@ -1927,6 +1953,7 @@ pub(crate) fn force_stop_agent_session(
     }
     meta.pid = None;
     meta.turn_id = None;
+    rate_limit::clear_schedule(&mut meta);
     meta.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(&dir), &meta)?;
     Ok(())
@@ -1950,6 +1977,7 @@ pub fn handle_agent_stop(req_id: String, owner_user_id: String, session_id: Stri
             meta.state = "exited".to_string();
             meta.pid = None;
             meta.turn_id = None;
+            rate_limit::clear_schedule(&mut meta);
             meta.updated_at = unix_ts_secs();
             write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "ok": true }))
@@ -2013,6 +2041,7 @@ pub fn handle_terminal_create(
                 exit_code: None,
                 last_prompt: None,
                 last_reply: None,
+                rate_limit: None,
                 autopilot: None,
                 archived: false,
                 created_at: now,
@@ -2049,6 +2078,11 @@ pub fn handle_terminal_create(
 
 fn stop_session_process(dir: &Path, meta: &SessionMeta) {
     let _ = crate::cli::jobs::stop_session_jobs(&meta.id);
+    // A waiting worker observes the state change under the queue lock.
+    // Avoid signaling a PID that can have been reused after a reboot.
+    if rate_limit::scheduled(meta) {
+        return;
+    }
     if meta.kind == "terminal" {
         let sock = term_socket_path(dir);
         if let Ok(mut stream) = UnixStream::connect(&sock) {
@@ -2138,6 +2172,7 @@ fn archive_session_dir(
     updated.archived = true;
     updated.state = "exited".to_string();
     updated.pid = None;
+    rate_limit::clear_schedule(&mut updated);
     updated.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(dir), &updated)?;
     Ok(Some(updated))
@@ -2147,6 +2182,7 @@ fn delete_session_dir(dir: &Path, owner_user_id: &str) -> Result<(), String> {
     if !dir.exists() {
         return Ok(());
     }
+    let _queue = Queue::lock(dir)?;
     if let Some(meta) = read_reconciled_meta(dir) {
         if is_session_read_only_for(&meta, owner_user_id) {
             return Err(
@@ -2279,6 +2315,7 @@ pub fn start_benri_agent_sub(
             };
             let payload = json!({
                 "turnId": turn,
+                "rateLimit": rate_limit::snapshot(&meta, read_only),
                 "state": meta.state,
                 "providerSessionId": meta.provider_session_id,
                 "readOnly": read_only,
@@ -2290,6 +2327,7 @@ pub fn start_benri_agent_sub(
                 send(&json!({
                     "type": "benri_agent_state",
                     "turnId": turn,
+                    "rateLimit": payload["rateLimit"],
                     "subId": sub_id,
                     "sessionId": session_id,
                     "providerSessionId": meta.provider_session_id,
@@ -2659,6 +2697,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             archived: false,
             created_at: now,
@@ -2768,6 +2807,7 @@ mod tests {
                 exit_code: None,
                 last_prompt: None,
                 last_reply: Some("long final report".to_string()),
+                rate_limit: None,
                 autopilot: None,
                 archived,
                 created_at: 1.0,
@@ -2838,6 +2878,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             archived: false,
             created_at: 1.0,
@@ -2939,6 +2980,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             archived: false,
             created_at: now,
@@ -3057,6 +3099,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             archived: false,
             created_at: now,
@@ -3138,6 +3181,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             archived: false,
             created_at: now,
@@ -3229,6 +3273,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            rate_limit: None,
             autopilot: None,
             archived: false,
             created_at: now,

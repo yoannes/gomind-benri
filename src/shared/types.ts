@@ -847,6 +847,21 @@ export interface AgentSteerRequest {
 
 export type AgentSteerResult = { ok: true } | { ok: false; error: string };
 
+export interface ClaudeUsageLimit {
+  id: string;
+  resetAtMs: number | null;
+  retryAtMs: number | null;
+  error: string | null;
+}
+
+export type AgentRetryRequest = {
+  projectId: string;
+  sessionId: string;
+  limitId: string;
+} & ({ action: 'retry' | 'cancel' } | { action: 'schedule'; resetAtMs: number });
+
+export type AgentRetryResult = { ok: true } | { ok: false; error: string };
+
 export type InspectorSubscribeRequest =
   | {
       subId?: string;
@@ -886,6 +901,7 @@ export interface InspectorStreamEvent {
   entries?: AgentTranscriptEntry[];
   terminalStatus?: TerminalStatus;
   agentState?: AgentState;
+  claudeUsageLimit?: ClaudeUsageLimit | null;
   /** Present only for a running, writable Benri turn that can be resumed. */
   turnId?: string;
   providerSessionId?: string | null;
@@ -986,6 +1002,7 @@ export interface BenriApi {
   ) => Promise<TerminalInputResult>;
   onMcpTerminalOutput: (callback: (event: McpTerminalOutput) => void) => () => void;
   steerBenriAgent: (request: AgentSteerRequest) => Promise<AgentSteerResult>;
+  retryBenriAgent: (request: AgentRetryRequest) => Promise<AgentRetryResult>;
   stopBenriAgent: (
     projectId: string,
     sessionId: string

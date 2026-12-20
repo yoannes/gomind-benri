@@ -299,6 +299,61 @@
   flex: none;
 }
 
+.chat-limit {
+  margin-block-end: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+  font-size: 12px;
+}
+
+.chat-limit-row,
+.chat-limit-status,
+.chat-limit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 10px;
+}
+
+.chat-limit-row {
+  justify-content: space-between;
+}
+
+.chat-limit-status {
+  color: var(--text-secondary);
+}
+
+.chat-limit-status svg {
+  color: var(--amber);
+}
+
+.chat-limit-status strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.chat-panel .chat-limit button {
+  min-height: 26px;
+  padding-inline: 7px;
+  color: var(--accent);
+}
+
+.chat-panel .chat-limit button:hover:not(:disabled) {
+  background: var(--gray-soft);
+}
+
+.chat-panel .chat-limit button:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.chat-limit-error {
+  margin-block-start: 5px;
+  color: var(--red);
+}
+
 .chat-composer,
 .chat-readonly {
   anchor-name: --chat-composer;

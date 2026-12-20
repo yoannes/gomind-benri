@@ -30,6 +30,7 @@ import {
   resolveProjectContainerIds,
 } from '../electron/services/orca';
 import { parsePersonalRelay } from '../electron/services/personal-relay';
+import { relayStreamEvent } from '../electron/services/relay-events';
 import { relayJobs, relayProgress } from '../electron/services/relay-jobs';
 import {
   getRelayServerKey,
@@ -53,6 +54,39 @@ import {
 } from '../electron/services/tailscale';
 import { githubStatus, validPublish } from '../src/shared/github';
 import { validSharedProfile } from '../src/shared/shared-relay';
+
+describe('Claude usage limit events', () => {
+  const hitAt = Date.parse('2026-12-20T13:45:00Z') / 1000;
+  const id = 'a'.repeat(32);
+  const read = (limit: Record<string, unknown>) =>
+    relayStreamEvent({ type: 'benri_agent_state', rateLimit: { hitAt, id, ...limit } })
+      ?.claudeUsageLimit;
+
+  it('uses the provider timestamp even when a legacy reset message is present', () => {
+    const resetAt = hitAt + 120;
+    expect(read({ resetAt, retryAt: resetAt, message: 'resets 3am (UTC)' })).toEqual({
+      id,
+      error: null,
+      resetAtMs: resetAt * 1000,
+      retryAtMs: resetAt * 1000,
+    });
+  });
+
+  it('resolves legacy reset times relative to the failure in the provider time zone', () => {
+    for (const [clock, expected] of [
+      ['11:50pm (Asia/Tokyo)', '2026-12-20T14:50:00Z'],
+      ['12:10am (Asia/Tokyo)', '2026-12-20T15:10:00Z'],
+      ['Dec 21, 2am (Asia/Tokyo)', '2026-12-20T17:00:00Z'],
+      ['Mon 2am (Asia/Tokyo)', '2026-12-20T17:00:00Z'],
+    ]) {
+      const message = `You've hit your 5-hour limit · resets ${clock} · out of usage credits`;
+      expect(read({ message })?.resetAtMs).toBe(Date.parse(expected));
+    }
+    expect(read({ message: 'limit · resets 12:70am (UTC)' })?.resetAtMs).toBeNull();
+    expect(read({ message: 'limit · resets 1am (Unknown/Zone)' })?.resetAtMs).toBeNull();
+    expect(read({ id: 'another-session' })).toBeNull();
+  });
+});
 
 describe('shared setup boundaries', () => {
   const input = { connectionType: 'ssh', serverAddress: 'demo.invalid', sshUser: 'member' };
