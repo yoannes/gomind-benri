@@ -2,7 +2,7 @@
 //! Everything after the bridge, including workspace tools, runs as the hosting account.
 mod activity;
 pub(crate) mod github;
-mod transport;
+pub(crate) mod transport;
 
 use crate::protocol::{home_dir, random_hex, send, sha256_hex};
 use serde::{Deserialize, Serialize};
@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
 
-const CONTEXT: &str = "BENRI_SHARED_CONTEXT";
+pub(crate) const CONTEXT: &str = "BENRI_SHARED_CONTEXT";
 static MEMBER: OnceLock<Context> = OnceLock::new();
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Profile {
-    repository: String,
+pub(crate) struct Profile {
+    pub(crate) repository: String,
     git_name: String,
     git_email: String,
     editor: String,
@@ -155,6 +155,10 @@ impl Context {
         crate::autopilot::preflight::verify_worktree_belongs_to_repo(root, path)
             .map_err(|_| "Workspace is outside the shared project.".to_owned())
     }
+}
+
+pub fn repository() -> Option<&'static str> {
+    MEMBER.get().map(|c| c.repository.as_str())
 }
 
 pub fn owner() -> Option<String> {

@@ -59,6 +59,7 @@ const actions: Record<SharedEvent['action'], string> = {
 
 function describe(state: WorkspacePresence, path?: string) {
   const entries = [];
+  if (path ? state.jobs?.includes(path) : state.jobs?.length) entries.push('job running');
   if (path && state.viewing.includes(path)) entries.push('viewing');
   if (path ? state.agents.includes(path) : state.agents.length) entries.push('agent running');
   if (path ? state.terminals.includes(path) : state.terminals.length) entries.push('terminal open');

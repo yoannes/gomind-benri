@@ -6,6 +6,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
+import { type StopJobRequest, validJobId } from '../src/shared/jobs';
 import { type SharedSetupResult, validMembers } from '../src/shared/shared-relay';
 import { isSkillName } from '../src/shared/skills';
 import type {
@@ -893,6 +894,25 @@ function registerIpcHandlers(): void {
       return { ok: false, error: 'This chat is no longer writable in the selected project.' };
     }
     return relayManager.steerBenriAgent(request);
+  });
+
+  ipcMain.handle('benri:job-stop', (event, request: StopJobRequest) => {
+    const invalid = { ok: false, error: 'Job unavailable in this workspace.' };
+    if (
+      !isAuthorizedFrame(event) ||
+      !request ||
+      typeof request.projectId !== 'string' ||
+      request.projectId.length > 256 ||
+      !validJobId(request.jobId) ||
+      typeof request.sessionId !== 'string' ||
+      !/^benri-(agent|term)-[a-zA-Z0-9_-]{1,64}$/.test(request.sessionId)
+    )
+      return invalid;
+    const project = store.get(request.projectId);
+    const snapshot = project && monitor.getAllSnapshots()[project.id];
+    const workspace = snapshot?.workspaces.find((w) => w.path && w.path === request.worktreePath);
+    if (!project || !snapshot?.connected || !workspace?.path) return invalid;
+    return relayManager.stopJob(project, workspace.path, request.sessionId, request.jobId);
   });
 
   ipcMain.handle('benri:agent-stop', async (_event, projectId: string, sessionId: string) => {

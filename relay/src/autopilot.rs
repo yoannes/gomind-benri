@@ -263,6 +263,14 @@ pub(super) fn read_reconciled_run_meta(dir: &Path) -> Option<AutopilotRunMeta> {
 }
 
 pub(super) fn run_to_wire(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> Value {
+    let mut wire = run_summary(meta, caller_owner_user_id);
+    crate::cli::progress::enrich(meta, caller_owner_user_id, &mut wire);
+    wire
+}
+
+// The project list refreshes every run. Load job and progress details only
+// for the selected run, including the first snapshot after reconnecting.
+fn run_summary(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> Value {
     json!({
         "runId": meta.run_id,
         "flowId": meta.flow_id,
@@ -520,7 +528,7 @@ pub fn handle_autopilot_list(req_id: String, caller_owner_user_id: String) {
                     continue;
                 }
                 if let Some(meta) = read_reconciled_run_meta(&path) {
-                    runs.push((meta.updated_at, run_to_wire(&meta, &caller_owner_user_id)));
+                    runs.push((meta.updated_at, run_summary(&meta, &caller_owner_user_id)));
                 }
             }
         }

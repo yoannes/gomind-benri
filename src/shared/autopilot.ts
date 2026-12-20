@@ -1,5 +1,6 @@
 import YAML from 'yaml';
 import { hasControlCharacters } from './control-characters';
+import type { BenriJob, StageProgress } from './jobs';
 import { isSkillName, type RepoSkill, validSkillArguments } from './skills';
 import { PROVIDER_KINDS, type ProviderKind } from './types';
 
@@ -75,6 +76,8 @@ export interface AutopilotStepAttempt {
 }
 
 export interface AutopilotStepRun {
+  progress?: StageProgress[] | null;
+  jobs?: BenriJob[] | null;
   index: number;
   stepType: 'skill' | 'depend_on';
   harness: ProviderKind;

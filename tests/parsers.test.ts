@@ -30,6 +30,7 @@ import {
   resolveProjectContainerIds,
 } from '../electron/services/orca';
 import { parsePersonalRelay } from '../electron/services/personal-relay';
+import { relayJobs, relayProgress } from '../electron/services/relay-jobs';
 import {
   getRelayServerKey,
   loadRelayBinary,
@@ -1221,5 +1222,40 @@ describe('shared GitHub boundaries', () => {
     }
     expect(validPublish({ ...ref, action: 'pull', title: 'Title', base: ref.branch })).toBe(false);
     expect(validPublish({ ...ref, action: 'approve', session: '../other', turn: 'x' })).toBe(false);
+  });
+});
+
+describe('managed jobs and Autopilot progress', () => {
+  it('rejects mismatched sessions and keeps only public job fields', () => {
+    const session = 'benri-agent-first';
+    const job = {
+      jobId: `benri-job-${'a'.repeat(32)}`,
+      sessionId: session,
+      title: 'Review',
+      status: 'running',
+      worktreePath: '/workspace',
+      startedAt: 1,
+      internal: 'ignored',
+    };
+    expect(relayJobs([job], 'benri-agent-other')).toBeNull();
+    expect(relayJobs([{ ...job, jobId: '../invalid' }], session)).toBeNull();
+    expect(relayJobs([job], session)?.[0]?.title).toBe('Review');
+    expect(relayJobs([job], session)?.[0]).not.toHaveProperty('internal');
+  });
+
+  it('rejects malformed stage counts and unbounded snapshots', () => {
+    const stage = {
+      sequence: 1,
+      updatedAt: 1,
+      stage: 'Tests',
+      completed: 2,
+      total: 3,
+      message: '',
+    };
+    expect(relayProgress([stage])).toEqual([stage]);
+    expect(relayProgress([{ ...stage, completed: 4 }])).toBeNull();
+    expect(relayProgress([{ ...stage, completed: -1 }])).toBeNull();
+    expect(relayProgress([{ ...stage, total: 0 }])).toBeNull();
+    expect(relayProgress(new Array(33).fill(stage))).toBeNull();
   });
 });

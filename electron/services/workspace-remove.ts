@@ -75,6 +75,7 @@ type MonitorDeps = Pick<FactoryMonitor, 'pollProject' | 'removeWorkspace'>;
 type RelayDeps = Partial<
   Pick<
     RelayManager,
+    | 'jobsBusy'
     | 'sharedEvent'
     | 'isConnected'
     | 'listBenriSessions'
@@ -159,12 +160,26 @@ export class WorkspaceRemoveService {
         error: 'The main repository checkout cannot be removed.',
       };
     }
-    const autopilotRunning =
+    return this.removeCheckedWorkspace(project, snapshot, { ...ws, path: ws.path }, request);
+  }
+
+  private async removeCheckedWorkspace(
+    project: ProjectConfig,
+    snapshot: ProjectSnapshot,
+    ws: OrcaWorkspaceInfo & { path: string },
+    request: WorkspaceRemoveRequest
+  ): Promise<WorkspaceRemoveResult> {
+    if (this.relay?.jobsBusy && (await this.relay.jobsBusy(project, ws.path))) {
+      return {
+        ok: false,
+        code: 'busy',
+        error: 'Confirm all Benri jobs have stopped before removing this workspace.',
+      };
+    }
+    if (
       ws.autopilot?.status === 'running' ||
-      (Boolean(this.relay?.listAutopilotRuns) &&
-        this.relay?.isConnected?.(project.id) !== false &&
-        (await this.hasRunningAutopilot(project, ws)));
-    if (autopilotRunning) {
+      (this.relay?.listAutopilotRuns && (await this.hasRunningAutopilot(project, ws)))
+    ) {
       return {
         ok: false,
         code: 'busy',

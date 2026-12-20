@@ -14,19 +14,21 @@ use std::thread;
 use std::time::Duration;
 
 const MAX_HEADER: usize = 256 * 1024;
-const BLOCK: usize = 16 * 1024;
-const OUT: u8 = 1;
-const ERR: u8 = 2;
-const EXIT: u8 = 3;
+pub(crate) const BLOCK: usize = 16 * 1024;
+pub(crate) const OUT: u8 = 1;
+pub(crate) const ERR: u8 = 2;
+pub(crate) const EXIT: u8 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Open {
     profile: Profile,
     script: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cli_workspace: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
-fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
+pub(crate) fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
     let mut peer = libc::ucred {
         pid: 0,
         uid: 0,
@@ -51,7 +53,7 @@ fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
 }
 
 #[cfg(target_os = "macos")]
-fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
+pub(crate) fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: both output pointers are valid until getpeereid returns.
     if unsafe { libc::getpeereid(socket.as_raw_fd(), &raw mut uid, &raw mut gid) } != 0 {
@@ -157,6 +159,22 @@ fn attach(stream: &mut UnixStream, policy: &str) -> io::Result<u8> {
         frame(stream, ERR, b"Shared project access denied. Ask the Benri server administrator to grant your SSH user access.\n")?;
         return Ok(77);
     };
+    if let Some(workspace) = open.cli_workspace {
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.env(super::CONTEXT, serde_json::to_string(&context)?)
+            .env("BENRI_MEMBER", &context.name)
+            .env_remove("LISTEN_PID")
+            .env_remove("LISTEN_FDS");
+        open.profile.apply(&mut cmd);
+        crate::cli::serve_shell(
+            stream,
+            cmd,
+            &context.repository,
+            &workspace,
+            context.owner(),
+        )?;
+        return Ok(0);
+    }
     let mut cmd = if let Some(script) = open.script {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", &script]);
@@ -174,8 +192,8 @@ fn attach(stream: &mut UnixStream, policy: &str) -> io::Result<u8> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    let socket = Mutex::new(stream.try_clone()?);
     let mut child = cmd.spawn()?;
-    let socket = Mutex::new(stream);
     thread::scope(|scope| {
         let out = child
             .stdout
@@ -209,7 +227,7 @@ fn attach(stream: &mut UnixStream, policy: &str) -> io::Result<u8> {
     })
 }
 
-fn disconnected(socket: &Mutex<&mut UnixStream>) -> bool {
+fn disconnected(socket: &Mutex<UnixStream>) -> bool {
     let Ok(stream) = socket.try_lock() else {
         return false;
     };
@@ -234,7 +252,7 @@ fn terminate(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn pump(mut reader: impl Read, socket: &Mutex<&mut UnixStream>, kind: u8) -> io::Result<()> {
+pub(crate) fn pump(mut reader: impl Read, socket: &Mutex<UnixStream>, kind: u8) -> io::Result<()> {
     let mut bytes = [0; BLOCK];
     loop {
         let size = reader.read(&mut bytes)?;
@@ -253,18 +271,18 @@ fn pump(mut reader: impl Read, socket: &Mutex<&mut UnixStream>, kind: u8) -> io:
 
 // Multiplex stdout, stderr and the exit code. Git worktree listings include
 // NULs and the workflow writer sends arbitrary UTF-8 over stdin.
-fn frame(stream: &mut UnixStream, kind: u8, data: &[u8]) -> io::Result<()> {
+pub(crate) fn frame(stream: &mut UnixStream, kind: u8, data: &[u8]) -> io::Result<()> {
     stream.write_all(&[kind])?;
     write_bytes(stream, data)
 }
 
-fn write_bytes(stream: &mut UnixStream, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_bytes(stream: &mut UnixStream, data: &[u8]) -> io::Result<()> {
     let size = u32::try_from(data.len()).map_err(io::Error::other)?;
     stream.write_all(&size.to_be_bytes())?;
     stream.write_all(data)
 }
 
-fn read_bytes(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bytes(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8>> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let count = usize::try_from(u32::from_be_bytes(size)).map_err(io::Error::other)?;
@@ -287,6 +305,14 @@ pub(super) fn host_bridge(
     script: Option<String>,
 ) -> io::Result<ExitCode> {
     let expected: u32 = uid.parse().map_err(io::Error::other)?;
+    let stream = connect_host(path)?;
+    if expected == 0 || peer_uid(&stream)? != expected {
+        return Ok(ExitCode::from(77));
+    }
+    forward(stream, profile, script)
+}
+
+fn connect_host(path: &str) -> io::Result<UnixStream> {
     #[cfg(target_os = "linux")]
     let stream = match path.strip_prefix('@') {
         Some(name) => UnixStream::connect_addr(&address(name)?)?,
@@ -294,18 +320,36 @@ pub(super) fn host_bridge(
     };
     #[cfg(not(target_os = "linux"))]
     let stream = UnixStream::connect(path)?;
-    // Authenticate the listener before sending even the project path. Another
-    // VM user could have claimed the socket while the host was offline.
+    Ok(stream)
+}
+
+pub(crate) fn cli_connection(
+    profile: Profile,
+    expected: u32,
+    workspace: String,
+) -> io::Result<UnixStream> {
+    let mut stream = connect_host("@benri-host-v1")?;
+    // A pinned kernel UID is required before disclosing the project path.
     if expected == 0 || peer_uid(&stream)? != expected {
-        return Ok(ExitCode::from(77));
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    forward(stream, profile, script)
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    write_bytes(
+        &mut stream,
+        &serde_json::to_vec(&Open {
+            profile,
+            script: None,
+            cli_workspace: Some(workspace),
+        })?,
+    )?;
+    Ok(stream)
 }
 
 fn forward(mut stream: UnixStream, profile: &str, script: Option<String>) -> io::Result<ExitCode> {
     let request = Open {
         profile: serde_json::from_str(profile)?,
         script,
+        cli_workspace: None,
     };
     write_bytes(&mut stream, &serde_json::to_vec(&request)?)?;
     let mut input = stream.try_clone()?;

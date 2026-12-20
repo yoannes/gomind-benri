@@ -110,6 +110,7 @@ async function apply(
       login: state.login,
       approved,
       hash: binary.sha256,
+      profile: project.sharedRelay,
     }),
     binary.buffer,
     60000

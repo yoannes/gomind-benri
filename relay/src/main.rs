@@ -1,6 +1,7 @@
 mod accounts;
 mod autopilot;
 mod claude_usage;
+mod cli;
 mod docker;
 mod orca;
 mod protocol;
@@ -146,10 +147,16 @@ fn parse_command(raw: &str) -> Option<Value> {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(exit) = cli::entry(&args) {
+        return exit;
+    }
     if let Some(exit) = shared::entry(&args) {
         return exit;
     }
 
+    if args.get(1).is_some_and(|s| s == cli::DISPATCH) {
+        return cli::dispatch();
+    }
     if args.len() >= 4 && args[1] == "--worker" {
         // SAFETY: SIG_IGN is the system-provided disposition for the worker’s SIGPIPE.
         unsafe {
@@ -179,6 +186,7 @@ fn run() {
         "type": "hello",
         "version": RELAY_VERSION,
         "runtime": "rust",
+        "cliFeatures": cli::FEATURES,
         "sharedOwner": shared::owner(),
         "githubApp": shared::owner().is_some(),
         "arch": std::env::consts::ARCH,
@@ -292,6 +300,12 @@ fn run() {
                 }
                 let stop = Arc::new(AtomicBool::new(false));
                 let terminal = if is_benri_terminal_handle(&handle) {
+                    cli::jobs::subscribe(
+                        sub_id.clone(),
+                        handle.clone(),
+                        str_field(&msg, "ownerUserId"),
+                        Arc::clone(&stop),
+                    );
                     let reader = start_benri_terminal_sub(
                         sub_id.clone(),
                         handle.clone(),
@@ -368,6 +382,12 @@ fn run() {
                     },
                 );
                 if is_benri_agent_id(&session_id) {
+                    cli::jobs::subscribe(
+                        sub_id.clone(),
+                        session_id.clone(),
+                        owner_user_id.clone(),
+                        Arc::clone(&stop),
+                    );
                     start_benri_agent_sub(sub_id, session_id, owner_user_id, stop);
                 } else {
                     start_agent_sub(sub_id, session_id, binary_path, interval_ms, stop);
@@ -498,6 +518,8 @@ fn run() {
                 let login_id = msg.get("loginId").and_then(|v| v.as_str()).unwrap_or("");
                 accounts.cancel_login(owner_user_id, login_id);
             }
+            "benri_jobs_busy" => cli::jobs::busy(&msg),
+            "benri_jobs_list" | "benri_job_status" | "benri_job_stop" => cli::jobs::handle(&msg),
             "benri_sessions_list" => {
                 let req_id = msg
                     .get("reqId")

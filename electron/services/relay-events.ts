@@ -22,6 +22,8 @@ import type {
 } from '../../src/shared/types';
 import { parseAgentTranscriptJson, parseTerminalScreenJson } from './orca';
 
+import { relayJobs, relayProgress } from './relay-jobs';
+
 type Message = Record<string, unknown>;
 export function isRelayMessageId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
@@ -208,6 +210,8 @@ function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepR
     startedAt: timestamp(obj.startedAt),
     finishedAt: timestamp(obj.finishedAt),
     attempts,
+    jobs: obj.jobs === undefined ? undefined : relayJobs(obj.jobs, obj.stepSessionId),
+    progress: obj.progress === undefined ? undefined : relayProgress(obj.progress),
   };
 }
 
@@ -372,6 +376,16 @@ function agentRawEvent(msg: Message): InspectorStreamEvent {
   };
 }
 
+function jobsEvent(msg: Message): InspectorStreamEvent | null {
+  if (msg.kind !== 'terminal' && msg.kind !== 'agent') return null;
+  return {
+    subId: String(msg.subId ?? ''),
+    kind: msg.kind,
+    jobs: relayJobs(msg.jobs, msg.sessionId),
+    error: null,
+  };
+}
+
 export function relayStreamEvent(msg: Message): InspectorStreamEvent | null {
   switch (msg.type) {
     case 'logs_chunk':
@@ -382,6 +396,8 @@ export function relayStreamEvent(msg: Message): InspectorStreamEvent | null {
         kind: 'container',
         error: String(msg.error ?? 'Log stream failed'),
       };
+    case 'benri_jobs_state':
+      return jobsEvent(msg);
     case 'terminal_data':
       return terminalDataEvent(msg);
     case 'terminal_raw':

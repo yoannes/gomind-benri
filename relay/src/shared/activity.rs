@@ -43,6 +43,7 @@ struct Presence {
     viewing: BTreeSet<String>,
     terminals: BTreeSet<String>,
     agents: BTreeSet<String>,
+    jobs: BTreeSet<String>,
 }
 
 fn visit_file(c: &Context) -> PathBuf {
@@ -130,9 +131,10 @@ pub(super) fn event(c: &Context, msg: &Value) -> Result<Value, String> {
         let visits = c.root().join("visits");
         ensure_dir_0700(&visits)?;
         if presence(c, &visits)?.iter().any(|(name, p)| {
-            name != &c.name && (p.agents.contains(path) || p.terminals.contains(path))
+            p.jobs.contains(path)
+                || (name != &c.name && (p.agents.contains(path) || p.terminals.contains(path)))
         }) {
-            return Err("A teammate has a running session here.".into());
+            return Err("A job or teammate session is running here.".into());
         }
     }
     if !c.allowed() {
@@ -229,6 +231,9 @@ fn update_heads(journal: &mut Journal, heads: Option<BTreeMap<String, String>>) 
 }
 
 fn running_sessions(scope: &Path, entry: &mut Presence) -> Result<(), String> {
+    entry
+        .jobs
+        .extend(crate::cli::jobs::active_paths(&scope.join("jobs"))?);
     if let Ok(runs) = fs::read_dir(scope.join("autopilot")) {
         for run in runs.flatten() {
             if let Some(meta) = crate::autopilot::read_reconciled_run_meta(&run.path()) {

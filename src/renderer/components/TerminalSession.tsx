@@ -1,7 +1,9 @@
 import { Archive, Copy, ExternalLink, GitBranch, Pause, Play, Square, Trash2 } from 'lucide-react';
 import { lazy, useEffect, useMemo, useRef, useState } from 'react';
+import type { BenriJob } from '../../shared/jobs';
 import type { OrcaTerminalInfo, TerminalStatus } from '../../shared/types';
 import type { TerminalRow } from '../workspace-sessions';
+import { JobList } from './JobList';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
 import { TerminalInputBar } from './TerminalInputBar';
 import { useInspectorStream, useOutputLines } from './use-inspector-stream';
@@ -163,6 +165,7 @@ export function TerminalSession({
   const benri = terminal.source === 'benri' || handle.startsWith('benri-term-');
   const primary = benri ? 'pty' : 'screen';
   const [mode, setMode] = useState<Mode>(primary);
+  const [jobs, setJobs] = useState<BenriJob[] | null>();
   const [live, setLive] = useState(true);
   const [liveStatus, setLiveStatus] = useState<TerminalStatus | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -185,6 +188,10 @@ export function TerminalSession({
     request,
     live && active,
     (ev) => {
+      if (ev.jobs !== undefined) {
+        setJobs(ev.jobs);
+        return;
+      }
       if (ev.terminalStatus) setLiveStatus(ev.terminalStatus);
       if (mode === 'pty') {
         xtermRef.current?.write(ev.raw ?? ev.lines?.join('\r\n') ?? '', Boolean(ev.reset));
@@ -311,6 +318,13 @@ export function TerminalSession({
   return (
     <>
       {renderToolbar()}
+      <JobList
+        key={handle}
+        compact
+        jobs={jobs?.filter((job) => job.sessionId === handle) ?? jobs}
+        projectId={projectId}
+        readOnly={!live || !!error}
+      />
       {problem && (
         <div className="terminal-input-error" role="alert">
           {problem}

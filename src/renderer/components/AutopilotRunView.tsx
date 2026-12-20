@@ -22,7 +22,9 @@ import type { AutopilotRunInfo, AutopilotStepRun } from '../../shared/autopilot'
 import { type OrcaAgentInfo, type OrcaWorkspaceInfo, providerLabel } from '../../shared/types';
 import { formatTime } from '../format-time';
 import type { AutopilotRow } from '../workspace-sessions';
+import { JobList } from './JobList';
 import { ProviderIcon } from './ProviderIcon';
+import { StepProgress } from './StepProgress';
 import './autopilot.css';
 
 interface Props {
@@ -125,6 +127,7 @@ function makeAgentSessionRef(
 }
 
 interface StepCardProps {
+  projectId: string;
   step: AutopilotStepRun;
   run: AutopilotRunInfo;
   busy: boolean;
@@ -293,6 +296,7 @@ function StepAttemptsDetails({
 }
 
 function StepCard({
+  projectId,
   step,
   run,
   busy,
@@ -397,6 +401,12 @@ function StepCard({
         </div>
       )}
 
+      <StepProgress updates={step.progress} attempt={step.attempts.length + 1} />
+      <JobList
+        projectId={projectId}
+        jobs={step.jobs}
+        readOnly={busy || run.readOnly || step.state !== 'running'}
+      />
       <StepVerdictBox step={step} />
 
       {canRecover && (
@@ -444,35 +454,27 @@ export function AutopilotRunView({
   const runId = row.run.runId;
 
   useEffect(() => {
+    const subId = crypto.randomUUID();
     let active = true;
-    let subId: string | null = null;
+    setLiveRun(null);
+    setStreamError(null);
     const unsubscribe = window.benri.onInspectorStream((event) => {
-      if (!active || event.kind !== 'autopilot' || !subId || event.subId !== subId) return;
-      if (event.error) {
-        setStreamError(event.error);
-      } else if (event.autopilotRun) {
+      if (!active || event.kind !== 'autopilot' || event.subId !== subId) return;
+      if (event.error) setStreamError(event.error);
+      else if (event.autopilotRun?.runId === runId) {
         setStreamError(null);
         setLiveRun({ ...event.autopilotRun, worktreeId: row.workspaceId });
       }
     });
-
     void window.benri
-      .subscribeInspector({ kind: 'autopilot', projectId, runId })
-      .then((res) => {
-        if (!active) {
-          void window.benri.unsubscribeInspector(res.subId);
-          return;
-        }
-        subId = res.subId;
-      })
-      .catch((err: unknown) => {
-        if (active) setStreamError(err instanceof Error ? err.message : String(err));
+      .subscribeInspector({ kind: 'autopilot', projectId, runId, subId })
+      .catch(() => {
+        if (active) setStreamError('Could not connect to the live Autopilot run.');
       });
-
     return () => {
       active = false;
       unsubscribe();
-      if (subId) void window.benri.unsubscribeInspector(subId);
+      void window.benri.unsubscribeInspector(subId);
     };
   }, [projectId, runId, row.workspaceId]);
 
@@ -556,7 +558,9 @@ export function AutopilotRunView({
               onClick={() => void handleStop()}
             >
               {actionBusy ? <Loader2 size={14} className="spin" /> : <Square size={13} />}
-              Stop &amp; Kill Agents
+              {run.steps.some((step) => step.jobs?.some((job) => job.status === 'running'))
+                ? 'Stop agents and jobs'
+                : 'Stop & Kill Agents'}
             </button>
           )}
           {run.status !== 'running' && !run.readOnly && (
@@ -603,7 +607,8 @@ export function AutopilotRunView({
       <div className="autopilot-timeline">
         {run.steps.map((step) => (
           <StepCard
-            key={step.index}
+            key={`${run.runId}-${step.index}-${step.attempts.length}`}
+            projectId={projectId}
             step={step}
             run={run}
             busy={actionBusy}

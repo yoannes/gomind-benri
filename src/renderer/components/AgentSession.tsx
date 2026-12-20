@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
+import type { BenriJob } from '../../shared/jobs';
 import type { AgentState, AgentTranscriptEntry } from '../../shared/types';
 import type { AgentRow } from '../workspace-sessions';
 import { AgentChat } from './AgentChat';
 import type { ChatAction, ChatDraft } from './chat-draft';
+import { JobList } from './JobList';
 import { useInspectorStream } from './use-inspector-stream';
 
 export function AgentSession({
@@ -20,6 +22,7 @@ export function AgentSession({
   draft: ChatDraft;
   onDraft: (action: ChatAction) => void;
 }) {
+  const [jobs, setJobs] = useState<BenriJob[] | null>();
   const [live, setLive] = useState(true);
   const [entries, setEntries] = useState<AgentTranscriptEntry[]>([]);
   const [agentLiveState, setAgentLiveState] = useState<AgentState | null>(null);
@@ -37,6 +40,10 @@ export function AgentSession({
     request,
     active && live,
     (ev) => {
+      if (ev.jobs !== undefined) {
+        setJobs(ev.jobs);
+        return;
+      }
       if (ev.entries) {
         setEntries(ev.entries);
         onDraft({ type: 'transcript', entries: ev.entries });
@@ -50,25 +57,33 @@ export function AgentSession({
   );
 
   return (
-    <AgentChat
-      projectId={projectId}
-      agent={agent}
-      active={active}
-      actionsHost={actionsHost}
-      state={agentLiveState ?? agent.state}
-      turnId={turnId}
-      providerSessionId={providerSessionId ?? agent.providerSessionId}
-      readOnly={agent.readOnly || agentReadOnly}
-      entries={entries}
-      loading={loading || (live && !subId && !error)}
-      limited={limited}
-      live={live}
-      onToggleLive={() => setLive((prev) => !prev)}
-      error={error}
-      updatedAt={updatedAt}
-      source={source}
-      draft={draft}
-      onDraft={onDraft}
-    />
+    <>
+      <JobList
+        compact
+        jobs={jobs?.filter((job) => job.sessionId === agent.sessionId) ?? jobs}
+        projectId={projectId}
+        readOnly={agent.readOnly || agentReadOnly || !live || !!error}
+      />
+      <AgentChat
+        projectId={projectId}
+        agent={agent}
+        active={active}
+        actionsHost={actionsHost}
+        state={agentLiveState ?? agent.state}
+        turnId={turnId}
+        providerSessionId={providerSessionId ?? agent.providerSessionId}
+        readOnly={agent.readOnly || agentReadOnly}
+        entries={entries}
+        loading={loading || (live && !subId && !error)}
+        limited={limited}
+        live={live}
+        onToggleLive={() => setLive((prev) => !prev)}
+        error={error}
+        updatedAt={updatedAt}
+        source={source}
+        draft={draft}
+        onDraft={onDraft}
+      />
+    </>
   );
 }

@@ -63,6 +63,10 @@ export function useInspectorStream(
 
     const unsubscribe = window.benri.onInspectorStream((event) => {
       if (cancelled || event.subId !== subId || event.kind !== request.kind) return;
+      if (event.jobs !== undefined) {
+        onData(event);
+        return;
+      }
       setLoading(false);
       setUpdatedAt(
         new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })

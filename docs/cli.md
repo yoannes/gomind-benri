@@ -1,0 +1,142 @@
+# Track Autopilot work with the Benri CLI
+
+Run `benri` on the project server. The desktop continues to use its relay
+connection. Both clients use the same Rust executable and read the same
+job records and Autopilot snapshots. A running skill can report progress
+while the desktop is closed.
+
+## Identify a run
+
+Inside a Benri step or one of its jobs, run the following commands.
+
+```sh
+benri context --json
+benri autopilot status --json
+```
+
+Use **`result.autopilot.runId`** to follow a run across steps, reconnects
+and retries. Use **`runId`, `stepIndex`, `attempt`** together to identify
+one execution of a step. The index starts at zero and attempts start at
+one. Each new attempt gets its own session and starts with empty progress.
+
+An example of the `result.autopilot` field follows.
+
+```json
+{
+  "runId": "benri-auto-0123456789abcdef",
+  "flowId": "review",
+  "flowName": "Review",
+  "stepIndex": 0,
+  "skill": "review-checks",
+  "attempt": 2,
+  "role": "step"
+}
+```
+
+Context also returns the project, worktree path, branch, session ID, shared
+member ID, provider, job ID and supported features. Fields without a value
+are null. An ordinary terminal has no bound Autopilot, even if a run is
+active in the same workspace. Find the run explicitly to inspect it.
+
+```sh
+benri autopilot list --json
+benri autopilot status "$run_id" --json
+benri job list --run-id "$run_id" --json
+```
+
+The list includes up to 100 recent unarchived runs in your workspace.
+An active step can inspect its own run and its own attempt's jobs.
+A terminal can inspect your retained jobs across attempts in that workspace.
+
+## Run a foreground command
+
+```sh
+benri job run --title "Dashboard checks" --request-id "$request_id" -- bun run check
+benri job status --request-id "$request_id" --json
+benri job list --json
+benri job status "$job_id" --json
+benri job stop "$job_id"
+```
+
+Choose a unique request ID per intended launch. Use up to 80 ASCII letters,
+digits, dots, underscores or hyphens. If the reply is lost, look up that ID
+before deciding what to do. Reusing an ID while its record exists returns
+`already_started` or `request_conflict`. Benri never retries a launch.
+The relay limits each job registry to 64 active jobs and 320 records in all.
+Deleting a parent session removes its job history.
+
+The command after `--` runs directly in the verified worktree with the
+relay's environment and the parent agent's selected provider settings.
+Shell aliases and local exports from the calling script are unavailable.
+Use stdin for input. The CLI preserves stdout, stderr and the command's
+exit status. It uses 125 for CLI errors, 126 or 127 for launch failures
+and 130 for cancellation. A command can also return these codes itself.
+Use job status for the recorded outcome, signal and cancellation reason.
+
+Use foreground processes that stay in their process group. The supervisor
+stops the group if the caller disconnects, the session ends, the run is
+cancelled or access is revoked. Closing a desktop view only unsubscribes
+it. Benri shows jobs under their parent terminal, agent or Autopilot step.
+You can stop an individual job there. Standalone SSH jobs have no parent
+tab. Use the CLI to inspect or stop them. Shared activity shows which
+workspaces have running jobs.
+
+## Report progress
+
+Only the current step and its managed children can send updates.
+
+```sh
+benri autopilot progress --stage verification --completed 9 --total 11 \
+  --message "Checking dashboard build" --json
+```
+
+The relay checks the live session, member, run and attempt. A progress
+command cannot select a run. The latest report for each stage appears in
+the desktop with a timestamp and count. Use up to 32 stage names of 64
+bytes each, messages of up to 320 bytes and nonnegative counts with
+`completed <= total` and `total > 0`. Keep secrets out of titles and
+messages. Job history stores metadata and a digest for duplicate detection.
+The job registry does not save command arguments or output.
+
+Progress is informational. A report of 100% cannot advance a step.
+The normal exit checks and evaluator still decide the outcome. If a
+report fails, handle it separately from the underlying work. Existing
+scripts must call these commands to display stages and managed jobs.
+
+## Connect from a script or SSH
+
+New Benri terminals and agent turns receive `benri` on their initial
+`PATH`. Use `"$BENRI_CLI_COMMAND"` if a shell startup script changes it.
+The relay also sets `BENRI_SESSION_ID`, `BENRI_WORKTREE_PATH` and, where
+applicable, `BENRI_AUTOPILOT_RUN_ID`, `BENRI_AUTOPILOT_STEP_INDEX`,
+`BENRI_AUTOPILOT_ATTEMPT` and `BENRI_JOB_ID`. Treat these as hints.
+Use the verified context for decisions. Keep the session environment
+private. Stale connections fail closed. Evaluators have no CLI access.
+
+[Shared project setup and join](shared-relay.md) save the approved host
+identity and Git profile under each login and create `~/.local/bin/benri`
+when the name is free. If the name is already taken, use
+`~/.local/share/benri-host/benri`. No shell startup file is changed.
+Use the checkout path visible to the host. With multiple saved projects
+supply `--project`. The workspace defaults to that checkout.
+
+```sh
+benri --version
+benri --project /srv/demo --workspace /srv/worktrees/feature context --json
+```
+
+The host verifies the SSH member through the existing local socket. Shared
+commands still run as the host account. Only invite people you trust with
+that account's files and credentials.
+
+On an existing installation, the host can apply team access with the
+current member list to stage the new relay. A running listener keeps its
+current binary. Once all work is idle and the old listener has stopped,
+reopening the project as the host activates the staged binary and saves
+the previous version as `relay.previous`. Guests can join with the updated
+desktop to install their CLI profile. Start fresh terminals or agent turns
+after the upgrade. Check `context --json` for server capabilities.
+
+With `--json`, queries and progress return a single object with `version`
+set to 1, `ok` and either `result` or `code` and `error`. For `job run`,
+place any output-format flags after `--` so the child handles them.

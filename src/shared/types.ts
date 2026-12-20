@@ -13,6 +13,7 @@ import type {
   AutopilotStartResult,
 } from './autopilot';
 import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
+import type { BenriJob, StopJobRequest, StopJobResult } from './jobs';
 import type { PullRequestStatus } from './pull-request';
 import type {
   PersonalCleanupResult,
@@ -700,6 +701,7 @@ type RelayConnectionState =
   | 'error';
 
 export interface RelayStatus {
+  jobs?: boolean;
   githubApp?: boolean;
   sharedOwner?: string;
   state: RelayConnectionState;
@@ -863,6 +865,7 @@ export interface InspectorStreamEvent {
   turnId?: string;
   providerSessionId?: string | null;
   autopilotRun?: AutopilotRunInfo;
+  jobs?: BenriJob[] | null;
   readOnly?: boolean;
   limited?: boolean;
   source?: string | null;
@@ -1062,6 +1065,7 @@ export interface BenriApi {
     workspaceId: string
   ) => Promise<AutopilotDependencyLookupResult>;
   startAutopilot: (request: AutopilotStartRequest) => Promise<AutopilotStartResult>;
+  stopBenriJob: (request: StopJobRequest) => Promise<StopJobResult>;
   stopAutopilot: (projectId: string, runId: string) => Promise<AutopilotActionResult>;
   resumeAutopilot: (request: AutopilotResumeRequest) => Promise<AutopilotActionResult>;
   archiveAutopilotRun: (projectId: string, runId: string) => Promise<AutopilotActionResult>;

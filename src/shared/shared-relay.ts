@@ -69,6 +69,7 @@ export type PersonalCleanupResult = { ok: true; removed: boolean } | { ok: false
 export interface WorkspacePresence {
   online: boolean;
   viewing: string[];
+  jobs?: string[];
   terminals: string[];
   agents: string[];
 }
@@ -183,6 +184,7 @@ function person(value: unknown): value is WorkspacePresence {
     object(value) &&
     typeof value.online === 'boolean' &&
     paths(value.viewing) &&
+    (value.jobs === undefined || paths(value.jobs)) &&
     paths(value.terminals) &&
     paths(value.agents)
   );

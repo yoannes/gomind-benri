@@ -1,4 +1,4 @@
-import type { SharedHost } from '../../src/shared/shared-relay';
+import type { SharedHost, SharedProfile } from '../../src/shared/shared-relay';
 import { hostSocket, shellQuote } from './ssh';
 
 // Run in the connecting SSH account. Discovery must work before the bridge
@@ -97,6 +97,32 @@ def replace(path, data, mode):
             if os.path.exists(f.name):
                 os.unlink(f.name)
 
+def setup_cli(executable):
+    profile = request['profile']
+    saved = dict(host=expected, profile=dict(repository=root, **{
+        key: profile[key] for key in ('gitName', 'gitEmail', 'editor', 'timezone')
+    }))
+    profiles = base / 'profiles'
+    profiles.mkdir(mode=0o700, exist_ok=True)
+    if profiles.is_symlink() or profiles.stat().st_uid != uid or profiles.stat().st_mode & 0o077:
+        sys.exit(78)
+    replace(profiles / policy.name, json.dumps(saved).encode(), 0o600)
+    # Keep the CLI usable for --help and --version even when an older
+    # listener is still serving active sessions. The client checks the
+    # running host's protocol before sending commands.
+    cli = base / 'benri'
+    if not cli.exists() or not cli.samefile(executable):
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            link = Path(tmp) / 'benri'
+            os.link(executable, link)
+            os.replace(link, cli)
+    folder = Path(user.pw_dir) / '.local/bin'
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        (folder / 'benri').symlink_to(cli)
+    except FileExistsError:
+        pass  # Never overwrite a command installed by the user.
+
 def start():
     env = dict(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name,
                SHELL=user.pw_shell, PATH=os.environ['PATH'], LANG='C.UTF-8')
@@ -148,17 +174,31 @@ with (base / 'lock').open('a') as lock:
             sys.exit(74)
         # A running relay launches children from its own executable. Keep it
         # in place across desktop upgrades, including during revocation.
-        if not (admin and host):
-            if not binary.exists() or hashlib.sha256(binary.read_bytes()).hexdigest() != request['hash']:
+        executable = binary
+        if not binary.exists() or hashlib.sha256(binary.read_bytes()).hexdigest() != request['hash']:
+            if admin and host:
+                executable = base / 'relay.next'
+                replace(executable, data, 0o700)
+            else:
+                if binary.is_file():
+                    replace(base / 'relay.previous', binary.read_bytes(), 0o700)
                 replace(binary, data, 0o700)
+        if executable == binary:
+            (base / 'relay.next').unlink(missing_ok=True)
     if admin:
         projects.mkdir(mode=0o700, exist_ok=True)
         if not resume:
             replace(base / 'admin', str(uid).encode(), 0o600)
         if not host:
+            staged = base / 'relay.next'
+            if resume and staged.is_file() and not staged.is_symlink():
+                replace(base / 'relay.previous', binary.read_bytes(), 0o700)
+                os.replace(staged, binary)
             start()
         if not resume:
             replace(policy, ('\n'.join([root] + rows) + '\n').encode(), 0o600)
+    if not resume:
+        setup_cli(executable)
 `;
 
 type Options = {
@@ -169,6 +209,7 @@ type Options = {
   previous?: string[];
   approved?: string[];
   hash?: string;
+  profile?: SharedProfile;
   resume?: boolean;
 };
 

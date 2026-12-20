@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AutopilotDependencyTarget, AutopilotRunInfo } from '../../src/shared/autopilot';
+import type { StopJobResult } from '../../src/shared/jobs';
 import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
   AccountLoginEvent,
@@ -686,6 +687,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.setStatus({
       state: 'connected',
       sharedOwner,
+      jobs: Array.isArray(msg.cliFeatures) && msg.cliFeatures.includes('jobs'),
       githubApp: Boolean(sharedOwner && msg.githubApp === true),
       version: typeof msg.version === 'string' ? msg.version : this.status.version,
       installAction,
@@ -1595,6 +1597,48 @@ export class RelayManager {
     }
   }
 
+  async jobsBusy(project: ProjectConfig, worktreePath: string) {
+    const relay = this.relays.get(project.id);
+    if (!relay?.getStatus().jobs) return false;
+    if (relay.getProject() !== project) return true;
+    const res = await relay
+      .callRpc<{ busy?: unknown }>({ type: 'benri_jobs_busy', worktreePath }, 5000)
+      .catch(() => null);
+    return res?.busy !== false;
+  }
+
+  async stopJob(
+    project: ProjectConfig,
+    worktreePath: string,
+    sessionId: string,
+    jobId: string
+  ): Promise<StopJobResult> {
+    const relay = this.relays.get(project.id);
+    if (
+      relay?.getProject() !== project ||
+      !relay.getStatus().jobs ||
+      relay.getStatus().state !== 'connected'
+    ) {
+      return { ok: false, error: 'Reconnect to a relay with job support.' };
+    }
+    const ownerUserId = this.callbacks.getOwnerUserIdSync?.(project.id) ?? '';
+    try {
+      const result = await relay.callRpc<{ job?: { jobId?: unknown; sessionId?: unknown } }>(
+        { type: 'benri_job_stop', worktreePath, sessionId, jobId, ownerUserId },
+        10000
+      );
+      if (
+        result?.job?.jobId === jobId &&
+        result.job.sessionId === sessionId &&
+        relay.getProject() === project
+      )
+        return { ok: true };
+    } catch {
+      // A dropped acknowledgement can follow a successful stop.
+    }
+    return { ok: false, error: 'Stop unconfirmed. Check the current job status.' };
+  }
+
   async stopAutopilot(
     projectId: string,
     runId: string
@@ -1800,6 +1844,7 @@ export class RelayManager {
       return { subId };
     }
     this.remoteSubOwner.set(subId, project.id);
+    const ownerUserId = this.callbacks.getOwnerUserIdSync?.(project.id) ?? '';
     if (req.kind === 'container') {
       relay.subscribeRemote(subId, {
         type: 'subscribe_logs',
@@ -1810,6 +1855,7 @@ export class RelayManager {
     } else if (req.kind === 'terminal') {
       relay.subscribeRemote(subId, {
         type: 'subscribe_terminal',
+        ownerUserId,
         subId,
         handle: req.handle,
         mode: req.mode ?? (isBenriTerminalHandle(req.handle) ? 'pty' : 'screen'),
@@ -1817,7 +1863,6 @@ export class RelayManager {
         intervalMs: 800,
       });
     } else if (req.kind === 'autopilot') {
-      const ownerUserId = this.callbacks.getOwnerUserIdSync?.(project.id) ?? '';
       relay.subscribeRemote(subId, {
         type: 'subscribe_autopilot',
         subId,
@@ -1825,14 +1870,11 @@ export class RelayManager {
         ownerUserId,
       });
     } else {
-      const ownerUserId = isBenriAgentId(req.sessionId)
-        ? (this.callbacks.getOwnerUserIdSync?.(project.id) ?? '')
-        : '';
       relay.subscribeRemote(subId, {
         type: 'subscribe_agent',
         subId,
         sessionId: req.sessionId,
-        ownerUserId,
+        ownerUserId: isBenriAgentId(req.sessionId) ? ownerUserId : '',
         orcaBinaryPath: project.orcaBinaryPath ?? '',
         intervalMs: 1000,
       });

@@ -195,6 +195,10 @@ runs a detached relay. It authenticates each SSH login by its Linux user
 ID over a local Unix socket. The desktop remembers the host’s login and
 user ID and checks them on reconnection. No network port is opened.
 
+Use the [Benri CLI](cli.md) from a terminal or skill to identify the
+current Autopilot attempt, manage foreground jobs and report progress.
+The guide also covers ordinary SSH shells and upgrading a running host.
+
 ### Earlier installations
 
 Projects saved with the system service continue to use the separate

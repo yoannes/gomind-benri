@@ -1,0 +1,81 @@
+.benri-jobs,
+.benri-stages {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.benri-jobs.compact {
+  padding: 6px 12px;
+  background: var(--bg-input);
+  flex: none;
+}
+.benri-jobs summary {
+  cursor: pointer;
+}
+.benri-jobs ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 260px;
+  overflow: auto;
+}
+.benri-jobs.compact ul {
+  max-height: 22vh;
+}
+.benri-job,
+.benri-stages-meta,
+.benri-stage {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding: 5px 0;
+}
+.benri-job[data-nested="true"] {
+  padding-left: 18px;
+}
+.benri-job-name {
+  flex: 1 1 8rem;
+  color: var(--text-primary);
+}
+.benri-job time,
+.benri-stages time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.benri-job > svg {
+  color: var(--amber);
+}
+.benri-job[data-status="running"] > svg {
+  color: var(--accent-hover);
+}
+.benri-job[data-status="succeeded"] > svg {
+  color: var(--green);
+}
+.benri-job[data-status="failed"] > svg,
+.benri-job [role="alert"] {
+  color: var(--red);
+}
+.benri-job [role="alert"] {
+  flex-basis: 100%;
+}
+.benri-stage {
+  font-variant-numeric: tabular-nums;
+}
+.benri-stage progress {
+  appearance: none;
+  flex: 1 1 6rem;
+  min-width: 3rem;
+  height: 6px;
+}
+.benri-stage progress::-webkit-progress-bar {
+  background: var(--border);
+  border-radius: 3px;
+}
+.benri-stage progress::-webkit-progress-value {
+  background: var(--accent-hover);
+  border-radius: 3px;
+}
+.benri-stage-message {
+  width: 100%;
+}

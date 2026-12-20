@@ -202,7 +202,7 @@ fn term_output_path(dir: &Path) -> PathBuf {
     dir.join("output.log")
 }
 
-fn term_socket_dir() -> PathBuf {
+pub(crate) fn term_socket_dir() -> PathBuf {
     // SAFETY: geteuid only queries the process and takes no pointers.
     let uid = unsafe { libc::geteuid() };
     PathBuf::from(format!("/tmp/benri-{}", uid))
@@ -219,23 +219,21 @@ fn term_socket_path(dir: &Path) -> PathBuf {
     term_socket_dir().join(format!("{}.sock", name))
 }
 
-fn ensure_socket_dir() -> Result<(), String> {
+pub(crate) fn ensure_socket_dir() -> Result<(), String> {
     let dir = term_socket_dir();
     // SAFETY: geteuid only queries the process and takes no pointers.
     let uid = unsafe { libc::geteuid() };
-    if let Ok(md) = fs::symlink_metadata(&dir) {
-        if md.file_type().is_symlink() || !md.is_dir() {
-            return Err("Unsafe terminal socket directory.".to_string());
-        }
-        use std::os::unix::fs::MetadataExt;
-        if md.uid() != uid {
-            return Err("Terminal socket directory owned by another user.".to_string());
-        }
-    } else {
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.to_string()),
     }
-    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    Ok(())
+    let md = fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    if !md.is_dir() || md.uid() != uid {
+        return Err("Unsafe terminal socket directory.".to_string());
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
 }
 
 pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
@@ -258,7 +256,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     result
 }
 
-fn read_meta(dir: &Path) -> Option<SessionMeta> {
+pub(crate) fn read_meta(dir: &Path) -> Option<SessionMeta> {
     let raw = fs::read_to_string(meta_path(dir)).ok()?;
     serde_json::from_str::<SessionMeta>(&raw).ok()
 }
@@ -651,7 +649,12 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
     } else {
         configure_work_command(&mut cmd, spec)?
     };
-    for (k, v) in &spec.env_overrides {
+    apply_account_env(&mut cmd, &spec.env_overrides);
+    Ok((cmd, send_prompt_stdin))
+}
+
+pub(crate) fn apply_account_env(cmd: &mut Command, env: &HashMap<String, Option<String>>) {
+    for (k, v) in env {
         match v {
             Some(val) => {
                 cmd.env(k, val);
@@ -661,7 +664,6 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
             }
         }
     }
-    Ok((cmd, send_prompt_stdin))
 }
 
 fn record_agent_output(
@@ -873,6 +875,13 @@ fn run_agent_worker(dir: &Path) {
             }
         };
 
+        let endpoint = match crate::cli::bind_agent(&mut cmd, &meta, spec.eval_only) {
+            Ok(endpoint) => endpoint,
+            Err(_) => {
+                record_worker_failure(dir, &mut meta, "Could not prepare the Benri CLI.", 1);
+                return;
+            }
+        };
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -927,6 +936,7 @@ fn run_agent_worker(dir: &Path) {
             );
             (stream, wait.join().ok().and_then(Result::ok))
         });
+        drop(endpoint);
         let stderr_tail = stderr_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
@@ -983,6 +993,7 @@ fn spawn_terminal_pty(
     cwd: &str,
     cols: u16,
     rows: u16,
+    mut env_map: HashMap<String, String>,
 ) -> Result<(libc::c_int, libc::pid_t), String> {
     let ws = libc::winsize {
         ws_row: rows.max(10),
@@ -1001,8 +1012,6 @@ fn spawn_terminal_pty(
     let mut argv_ptrs: Vec<*const libc::c_char> = c_argv.iter().map(|s| s.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
 
-    let mut env_map: HashMap<String, String> = std::env::vars().collect();
-    env_map.insert("PATH".to_string(), augmented_path());
     env_map.insert("TERM".to_string(), "xterm-256color".to_string());
     env_map.insert("COLORTERM".to_string(), "truecolor".to_string());
     env_map.insert("COLUMNS".to_string(), cols.max(20).to_string());
@@ -1182,22 +1191,37 @@ fn run_terminal_worker(dir: &Path) {
 
     let (exec_bin, argv, display_cmd, mut pending_startup_cmd) = terminal_command(&spec);
 
-    let (master_fd, child_pid) =
-        match spawn_terminal_pty(&exec_bin, &argv, &spec.worktree_path, spec.cols, spec.rows) {
-            Ok(pair) => pair,
-            Err(e) => {
-                meta.state = "exited".to_string();
-                meta.exit_code = Some(1);
-                meta.pid = None;
-                let _ = fs::write(
-                    term_output_path(dir),
-                    format!("Failed to start terminal: {}\n", e),
-                );
-                let _ = write_json_atomic(&meta_path(dir), &meta);
-                let _ = fs::remove_file(&sock_path);
-                return;
-            }
-        };
+    let Ok((_cli, env)) = crate::cli::bind_terminal(&meta) else {
+        meta.state = "exited".into();
+        meta.exit_code = Some(1);
+        meta.pid = None;
+        let _ = fs::write(term_output_path(dir), "Could not prepare the Benri CLI.");
+        let _ = write_json_atomic(&meta_path(dir), &meta);
+        let _ = fs::remove_file(&sock_path);
+        return;
+    };
+    let (master_fd, child_pid) = match spawn_terminal_pty(
+        &exec_bin,
+        &argv,
+        &spec.worktree_path,
+        spec.cols,
+        spec.rows,
+        env,
+    ) {
+        Ok(pair) => pair,
+        Err(e) => {
+            meta.state = "exited".to_string();
+            meta.exit_code = Some(1);
+            meta.pid = None;
+            let _ = fs::write(
+                term_output_path(dir),
+                format!("Failed to start terminal: {}\n", e),
+            );
+            let _ = write_json_atomic(&meta_path(dir), &meta);
+            let _ = fs::remove_file(&sock_path);
+            return;
+        }
+    };
 
     // Set master_fd non-blocking
     // SAFETY: master_fd remains open and F_SETFL takes the integer flags read by F_GETFL.
@@ -2023,6 +2047,7 @@ pub fn handle_terminal_create(
 }
 
 fn stop_session_process(dir: &Path, meta: &SessionMeta) {
+    let _ = crate::cli::jobs::stop_session_jobs(&meta.id);
     if meta.kind == "terminal" {
         let sock = term_socket_path(dir);
         if let Ok(mut stream) = UnixStream::connect(&sock) {
@@ -2060,6 +2085,7 @@ pub fn handle_terminal_kill(req_id: String, handle: String) {
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
             let dir = session_dir_for(&handle)?;
+            let _ = crate::cli::jobs::stop_session_jobs(&handle);
             let sock = term_socket_path(&dir);
             if let Ok(mut stream) = UnixStream::connect(&sock) {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -2158,6 +2184,7 @@ pub fn handle_session_delete(req_id: String, owner_user_id: String, id: String) 
         let run = || -> Result<Value, String> {
             let dir = session_dir_for(&id)?;
             delete_session_dir(&dir, &owner_user_id)?;
+            crate::cli::jobs::clear_session(&id)?;
             Ok(json!({ "ok": true, "deleted": true }))
         };
         match run() {

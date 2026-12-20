@@ -193,6 +193,7 @@ const api: BenriApi = {
   resolveAutopilotDependencies: (projectId, workspaceId) =>
     ipcRenderer.invoke('autopilot:resolve-dependencies', projectId, workspaceId),
   startAutopilot: (request) => ipcRenderer.invoke('autopilot:start', request),
+  stopBenriJob: (request) => ipcRenderer.invoke('benri:job-stop', request),
   stopAutopilot: (projectId, runId) => ipcRenderer.invoke('autopilot:stop', projectId, runId),
   resumeAutopilot: (request) => ipcRenderer.invoke('autopilot:resume', request),
   archiveAutopilotRun: (projectId, runId) =>
