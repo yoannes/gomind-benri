@@ -227,7 +227,8 @@ Autopilot runs a sequence of skills in an existing workspace. Today you choose t
 
 1. Open **Autopilot → New flow** in the project. Choose the agent and repository skill for each step. For example, have one agent implement the retry behavior and another run the regression tests.
 2. Give each step a concrete expected output. For the test step, ask for the results of the timeout, retry and empty search cases. Choose an evaluator agent and save the flow.
-3. On the workspace card, choose **Autopilot** and select the flow. Add the task and any relevant decisions under **Initial prompt / context**, then click **Start Autopilot**.
+3. On the workspace card, choose **Autopilot** and select the flow. Check the account shown for each provider. In personal mode, choose **Server default** to use the same MCP configuration as a Server default chat in that workspace. A named Benri account has its own sign-ins. Shared projects require named accounts.
+4. Add the task and any relevant decisions under **Initial prompt / context**, then click **Start Autopilot**. Account choices apply to this run, including the evaluator and retries. They leave project settings unchanged.
 
 The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the evaluator checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If a step fails or needs input, inspect its output before deciding whether to retry or continue.
 

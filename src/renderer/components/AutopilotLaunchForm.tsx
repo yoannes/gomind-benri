@@ -6,6 +6,7 @@ import {
   type AutopilotFlow,
   type AutopilotRunInfo,
   type AutopilotStep,
+  autopilotProviders,
   effectiveEvaluatorHarness,
   expandAutopilotArguments,
   hasTaskPlaceholders,
@@ -19,6 +20,7 @@ import {
   providerLabel,
 } from '../../shared/types';
 import { matchTaskToWorkspace } from '../../shared/workflow';
+import { AutopilotAccountPicker } from './AutopilotAccountPicker';
 import { ProviderIcon } from './ProviderIcon';
 import './autopilot.css';
 
@@ -288,7 +290,7 @@ function DependOnLaunchItem({
 function LaunchStepItem({
   step,
   displayNumber,
-  project,
+  accountLabel,
   taskId,
   depBranch,
   override,
@@ -304,7 +306,7 @@ function LaunchStepItem({
 }: {
   step: AutopilotStep;
   displayNumber: number;
-  project: ProjectConfig;
+  accountLabel: (provider: ProviderKind) => string;
   taskId: string | null;
   depBranch: string | null;
   override: string | undefined;
@@ -347,7 +349,7 @@ function LaunchStepItem({
         {!needsOverride && expanded.trim() && (
           <span className="badge badge-gray mono">{expanded}</span>
         )}
-        <span className="autopilot-account-pill">{accountDisplay(project, step.harness)}</span>
+        <span className="autopilot-account-pill">{accountLabel(step.harness)}</span>
       </div>
       {step.expectedOutput && (
         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -451,6 +453,7 @@ function buildLaunchStartRequest(params: {
   projectId: string;
   workspaceId: string;
   flowId: string;
+  serverDefaultProviders: ProviderKind[];
   context: string;
   overrides: Record<number, string>;
   hasExplicitDependOn: boolean;
@@ -461,6 +464,7 @@ function buildLaunchStartRequest(params: {
     projectId: params.projectId,
     workspaceId: params.workspaceId,
     flowId: params.flowId,
+    serverDefaultProviders: params.serverDefaultProviders,
     context: params.context.trim() || undefined,
     argumentOverrides: Object.keys(params.overrides).length > 0 ? params.overrides : undefined,
     stepDependencies: params.hasExplicitDependOn ? params.stepDeps : undefined,
@@ -549,7 +553,7 @@ function isAutoDependStepVisible(
 
 function LaunchSequenceList({
   selectedFlow,
-  project,
+  accountLabel,
   taskId,
   showPreWaitRow,
   manualDependOnOpen,
@@ -571,7 +575,7 @@ function LaunchSequenceList({
   onDepsChange,
 }: {
   selectedFlow: AutopilotFlow;
-  project: ProjectConfig;
+  accountLabel: (provider: ProviderKind) => string;
   taskId: string | null;
   showPreWaitRow: boolean;
   manualDependOnOpen: boolean;
@@ -634,7 +638,7 @@ function LaunchSequenceList({
             key={`${selectedFlow.id}:${sig}:${count}`}
             step={step}
             displayNumber={visibleNum}
-            project={project}
+            accountLabel={accountLabel}
             taskId={taskId}
             depBranch={runningDepBranch}
             override={overrides[stepIdx]}
@@ -657,9 +661,7 @@ function LaunchSequenceList({
             <strong>Judge after each skill step:</strong>
             <ProviderIcon provider={evaluatorHarness} />
             <span>{providerLabel(evaluatorHarness)}</span>
-            <span className="autopilot-account-pill">
-              {accountDisplay(project, evaluatorHarness)}
-            </span>
+            <span className="autopilot-account-pill">{accountLabel(evaluatorHarness)}</span>
           </div>
         </div>
       )}
@@ -839,6 +841,7 @@ export function AutopilotLaunchForm({
   const userEditedDeps = useRef(false);
 
   const [flowId, setFlowId] = useState(flows[0]?.id ?? '');
+  const [serverDefaults, setServerDefaults] = useState<ProviderKind[]>([]);
   const [context, setContext] = useState('');
   const [overrides, setOverrides] = useState<Record<number, string>>({});
   const [stepDeps, setStepDeps] = useState<Record<number, string[]>>(() =>
@@ -874,6 +877,16 @@ export function AutopilotLaunchForm({
   }
 
   const evaluatorHarness = effectiveEvaluatorHarness(config, selectedFlow);
+  const accountChoices = autopilotProviders(selectedFlow, evaluatorHarness)
+    .filter((provider) => !project.sharedRelay && project[`${provider}AccountId`])
+    .map((provider) => ({ provider, label: accountDisplay(project, provider) }));
+  const serverDefaultProviders = serverDefaults.filter((provider) =>
+    accountChoices.some((choice) => choice.provider === provider)
+  );
+  const accountLabel = (provider: ProviderKind) =>
+    serverDefaultProviders.includes(provider)
+      ? 'Server default'
+      : accountDisplay(project, provider);
   const taskId = task?.id ?? null;
   const { hasExplicitDependOn, hasSkillSteps, showAddDependBar, hasMissingTaskArgs } =
     computeFlowLaunchFlags(
@@ -896,6 +909,7 @@ export function AutopilotLaunchForm({
         projectId: project.id,
         workspaceId: workspace.id,
         flowId: selectedFlow.id,
+        serverDefaultProviders,
         context,
         overrides,
         hasExplicitDependOn,
@@ -925,6 +939,7 @@ export function AutopilotLaunchForm({
             userEditedDeps.current = false;
             setManualDependOnOpen(false);
             setFlowId(e.target.value);
+            setServerDefaults([]);
             setOverrides({});
             setStepDeps(initialStepDepsForFlow(nextFlow, liveDeps.workspaceIds, candidates));
             setError(null);
@@ -938,11 +953,21 @@ export function AutopilotLaunchForm({
         </select>
       </div>
 
+      <AutopilotAccountPicker
+        choices={accountChoices}
+        serverDefaults={serverDefaultProviders}
+        disabled={submitting}
+        onChange={(providers) => {
+          setServerDefaults(providers);
+          setError(null);
+        }}
+      />
+
       <div className="field">
         <span className="field-label">Execution sequence (server-side relay)</span>
         <LaunchSequenceList
           selectedFlow={selectedFlow}
-          project={project}
+          accountLabel={accountLabel}
           taskId={taskId}
           showPreWaitRow={!hasExplicitDependOn && preWaitOpen}
           manualDependOnOpen={manualDependOnOpen}

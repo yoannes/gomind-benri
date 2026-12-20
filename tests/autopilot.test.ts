@@ -3,10 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { AutopilotService } from '../electron/services/autopilot';
+import { resolveAutopilotAccounts } from '../electron/services/autopilot-accounts';
 import { ProjectStore } from '../electron/services/store';
 import {
   type AutopilotConfig,
   autopilotConfigsEqual,
+  autopilotProviders,
   effectiveEvaluatorHarness,
   expandAutopilotArguments,
   hasTaskPlaceholders,
@@ -14,6 +16,7 @@ import {
   slugifyFlowId,
   updateAutopilotInYaml,
 } from '../src/shared/autopilot';
+import type { ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
 import { parseWorkflowYaml } from '../src/shared/workflow';
 
 const sampleConfig = (skill: string): AutopilotConfig => ({
@@ -64,6 +67,77 @@ function createTestService(store: ProjectStore) {
     },
   });
 }
+
+describe('Autopilot account isolation', () => {
+  const project: ProjectConfig = {
+    id: 'demo',
+    name: 'Demo',
+    serverAddress: 'localhost',
+    connectionType: 'ssh',
+    pollIntervalSec: 10,
+    createdAt: '',
+    updatedAt: '',
+    claudeAccountId: 'private-claude',
+    codexAccountId: 'private-codex',
+  };
+  const cli = { installed: true, binary: null, version: null };
+  const relay = {
+    async listAccounts(): Promise<RelayAccountsListResult> {
+      return {
+        ok: true,
+        ownerUserId: 'owner',
+        providers: { claude: cli, codex: cli, antigravity: cli },
+        accounts: [
+          {
+            provider: 'codex',
+            id: 'private-codex',
+            ownerUserId: 'owner',
+            loggedIn: true,
+            configDir: '/fixture/codex',
+            label: 'Fixture',
+            authMode: 'device',
+            createdAt: null,
+            email: null,
+            plan: null,
+            authMethod: null,
+            statusText: '',
+          },
+        ],
+        error: null,
+      };
+    },
+  };
+
+  it('uses the server profile only for the requested provider and validates the evaluator', async () => {
+    const flow = sampleConfig('review').flows[0];
+    const providers = autopilotProviders(flow, 'codex');
+    expect(await resolveAutopilotAccounts(project, providers, relay, ['claude'])).toEqual({
+      codex: 'private-codex',
+    });
+    // An unavailable named account must never silently fall back to the server profile.
+    await expect(resolveAutopilotAccounts(project, providers, relay)).rejects.toThrow(
+      'unavailable'
+    );
+    const otherOwner = {
+      listAccounts: async () => ({ ...(await relay.listAccounts()), ownerUserId: 'someone-else' }),
+    };
+    await expect(
+      resolveAutopilotAccounts(project, providers, otherOwner, ['claude'])
+    ).rejects.toThrow('unavailable');
+  });
+
+  it('rejects shared, malformed and out-of-flow server account requests', async () => {
+    const sharedRelay = { gitName: 'Demo', gitEmail: 'demo@example.org', editor: '', timezone: '' };
+    await expect(
+      resolveAutopilotAccounts({ ...project, sharedRelay }, ['claude'], relay, ['claude'])
+    ).rejects.toThrow('shared mode');
+    for (const invalid of ['claude', null, ['claude', 'claude'], ['antigravity'], [42]]) {
+      await expect(
+        resolveAutopilotAccounts(project, ['claude', 'codex'], relay, invalid)
+      ).rejects.toThrow('Invalid Autopilot account selection');
+    }
+  });
+});
 
 describe('Autopilot benri.yaml parsing and AST updates', () => {
   it('parses an Autopilot-only benri.yaml without requiring gomind', () => {

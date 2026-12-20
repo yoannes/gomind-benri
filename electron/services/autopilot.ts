@@ -15,6 +15,7 @@ import {
   type AutopilotStartResult,
   type AutopilotStep,
   autopilotConfigsEqual,
+  autopilotProviders,
   effectiveEvaluatorHarness,
   expandAutopilotArguments,
   hasTaskPlaceholders,
@@ -32,10 +33,11 @@ import type {
   WorkflowConfig,
 } from '../../src/shared/types';
 import { matchTaskToWorkspace } from '../../src/shared/workflow';
+import { resolveAutopilotAccounts } from './autopilot-accounts';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import type { RelayManager } from './relay-manager';
-import { accountEnvironment, installedCliAgents, isCliAgent } from './skill-agents';
+import { installedCliAgents, isCliAgent } from './skill-agents';
 import { listProjectSkills, resolveProjectRoot } from './skills';
 import { hashWorkflowYaml, readRepoWorkflow, writeRepoWorkflow } from './workflow-file';
 
@@ -494,27 +496,6 @@ export class AutopilotService {
     };
   }
 
-  private async resolveStepAccounts(
-    project: ProjectConfig,
-    harnesses: ProviderKind[]
-  ): Promise<Partial<Record<ProviderKind, string>>> {
-    const accounts: Partial<Record<ProviderKind, string>> = {};
-    const seen = new Set<ProviderKind>();
-    for (const harness of harnesses) {
-      if (seen.has(harness)) continue;
-      seen.add(harness);
-      const accountId = project[`${harness}AccountId`]?.trim();
-      if (!accountId && !project.sharedRelay) continue;
-      await accountEnvironment(
-        project,
-        { name: 'autopilot', arguments: '', agent: harness, accountId },
-        this.relay
-      );
-      if (accountId) accounts[harness] = accountId;
-    }
-    return accounts;
-  }
-
   private linkedTaskId(
     project: ProjectConfig,
     workspace: { name: string; branch: string | null; path: string; issueRef: string | null }
@@ -834,14 +815,14 @@ export class AutopilotService {
     }
 
     const evaluatorHarness = effectiveEvaluatorHarness(configSnap.config, flow);
-    const skillSteps = flow.steps.filter(
-      (step): step is Extract<AutopilotStep, { type: 'skill' }> => step.type === 'skill'
-    );
-    const neededHarnesses =
-      skillSteps.length > 0 ? [...skillSteps.map((s) => s.harness), evaluatorHarness] : [];
     let accounts: Partial<Record<ProviderKind, string>>;
     try {
-      accounts = await this.resolveStepAccounts(project, neededHarnesses);
+      accounts = await resolveAutopilotAccounts(
+        project,
+        autopilotProviders(flow, evaluatorHarness),
+        this.relay,
+        request.serverDefaultProviders
+      );
     } catch (err) {
       return { ok: false, error: errMessage(err) };
     }

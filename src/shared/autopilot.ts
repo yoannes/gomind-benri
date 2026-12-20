@@ -170,6 +170,8 @@ export interface AutopilotStartRequest {
   projectId: string;
   workspaceId: string;
   flowId: string;
+  /** Personal runs only. Other providers keep the account selected in project settings. */
+  serverDefaultProviders?: ProviderKind[];
   context?: string;
   argumentOverrides?: Record<number, string>;
   stepDependencies?: Record<number, string[]>;
@@ -276,6 +278,15 @@ export function effectiveEvaluatorHarness(
   flow: Pick<AutopilotFlow, 'evaluator'>
 ): ProviderKind {
   return flow.evaluator?.harness ?? config.evaluator.harness;
+}
+
+export function autopilotProviders(flow: AutopilotFlow, evaluator: ProviderKind): ProviderKind[] {
+  const providers = new Set<ProviderKind>();
+  for (const step of flow.steps) {
+    if (step.type === 'skill') providers.add(step.harness);
+  }
+  if (providers.size > 0) providers.add(evaluator);
+  return [...providers];
 }
 
 function asObject(value: unknown, path: string): Record<string, unknown> {
