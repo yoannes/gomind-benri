@@ -30,6 +30,7 @@ import type {
 import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
 import { resolveProjectDiskPath } from './docker';
+import { hostCommand } from './host-command';
 import {
   fetchAgentTranscript,
   fetchTerminalScreen,
@@ -53,6 +54,7 @@ import {
   getAugmentedEnv,
   sharedBinary,
   sharedBridge,
+  sharedRepository,
   sharedSocket,
   shellQuote,
 } from './ssh';
@@ -93,7 +95,9 @@ export function getRelayServerKey(
     project.sshPort ?? 22,
     (project.sshIdentityFile ?? '').trim(),
     Boolean(project.useTailscaleSsh),
-    project.sharedRelay ? [project.repositoryPath, project.orcaRepoPath] : null,
+    project.sharedRelay
+      ? [project.repositoryPath, project.orcaRepoPath, project.sharedRelay.host]
+      : null,
   ]);
 }
 
@@ -398,9 +402,12 @@ class ProjectRelayConnection {
   }
 
   private async probeShared() {
+    const host = this.project.sharedRelay?.host;
     const probe = await execRemote(
       { ...this.project, sharedRelay: undefined },
-      `test -x ${sharedBinary} && test -S ${sharedSocket}`,
+      host
+        ? hostCommand({ host, repository: sharedRepository(this.project), resume: true })
+        : `test -x ${sharedBinary} && test -S ${sharedSocket}`,
       12000
     );
     return {

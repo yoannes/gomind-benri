@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { validSharedHost } from '../../src/shared/shared-relay';
 import type { ProjectInput } from '../../src/shared/types';
 import { type ExecResult, execLocal, getAugmentedEnv } from './local-command';
 import { ensureRunningTailscaleBinary, getResolvedTailscaleBinary } from './tailscale';
@@ -22,6 +23,8 @@ type Connection = Pick<
   | 'sharedRelay'
 >;
 
+export const hostSocket = '@benri-host-v1';
+const hostBinary = '$HOME/.local/share/benri-host/relay';
 export const sharedBinary = '/usr/local/libexec/benri-shared';
 export const sharedSocket = '/run/benri-shared.sock';
 
@@ -33,8 +36,13 @@ export function sharedRepository(project: Connection) {
 }
 
 export function sharedBridge(project: Connection, script?: string) {
-  const profile = JSON.stringify({ ...project.sharedRelay, repository: sharedRepository(project) });
-  return `exec ${sharedBinary} --bridge ${sharedSocket} ${shellQuote(profile)}${script === undefined ? '' : ` ${shellQuote(script)}`}`;
+  const { host, ...identity } = project.sharedRelay ?? {};
+  const profile = JSON.stringify({ ...identity, repository: sharedRepository(project) });
+  const args = `${shellQuote(profile)}${script === undefined ? '' : ` ${shellQuote(script)}`}`;
+  if (host === undefined) return `exec ${sharedBinary} --bridge ${sharedSocket} ${args}`;
+  if (!validSharedHost(host)) throw new Error('Invalid project host.');
+  return `[ "$(id -u -- ${shellQuote(host.login)})" = ${host.uid} ] || exit 77
+exec "${hostBinary}" --host-bridge ${hostSocket} ${host.uid} ${args}`;
 }
 
 function remoteCommandFor(project: Connection, script: string) {

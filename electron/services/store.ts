@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasControlCharacters } from '../../src/shared/control-characters';
-import { validSharedProfile } from '../../src/shared/shared-relay';
+import { validSharedPath, validSharedProfile } from '../../src/shared/shared-relay';
 import type { ProjectConfig, ProjectInput } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
 
@@ -113,21 +113,6 @@ function assertProjects(value: unknown): asserts value is ProjectConfig[] {
   if (new Set(value.map((project) => project.id)).size !== value.length) {
     throw new ProjectFileError('Duplicate project ID in projects.json.');
   }
-}
-
-function validSharedPath(input: Partial<ProjectInput>) {
-  const root = input.repositoryPath || input.orcaRepoPath;
-  if (typeof root !== 'string' || input.orcaMode === 'local-environment') return false;
-  const path = root.trim().replace(/\/+$/, '');
-  return (
-    path.startsWith('/') &&
-    new TextEncoder().encode(path).length <= 4096 &&
-    !hasControlCharacters(path) &&
-    path
-      .split('/')
-      .slice(1)
-      .every((part) => part && part !== '.' && part !== '..')
-  );
 }
 
 function isProject(value: unknown): value is ProjectConfig {

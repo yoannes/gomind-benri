@@ -1,11 +1,44 @@
 import { hasControlCharacters } from './control-characters';
 
+export interface SharedHost {
+  login: string;
+  uid: number;
+}
+
 export interface SharedProfile {
+  // An absent host identifies projects saved with the legacy system service.
+  host?: SharedHost;
   gitName: string;
   gitEmail: string;
   editor: string;
   timezone: string;
 }
+
+export interface SharedConnection {
+  connectionType: 'ssh' | 'tailscale';
+  serverAddress: string;
+  sshUser?: string;
+  sshPort?: number;
+  sshIdentityFile?: string;
+  useTailscaleSsh?: boolean;
+}
+
+export interface SharedRepositoryOption {
+  path: string;
+  name: string;
+  source: 'shared' | 'git' | 'orca';
+}
+
+export type SharedDiscovery =
+  | {
+      ok: true;
+      login: string;
+      host: SharedHost;
+      canManage: boolean;
+      repositories: SharedRepositoryOption[];
+      partial: boolean;
+    }
+  | { ok: false; error: string };
 
 export interface SharedServer {
   installed: boolean;
@@ -71,8 +104,52 @@ function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const loginPattern = /^[a-z_][a-z0-9_.-]{0,31}$/;
+export function validMembers(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 64 &&
+    value.every(
+      (v) => typeof v === 'string' && loginPattern.test(v) && v !== 'root' && v !== 'benri'
+    )
+  );
+}
+
+export function validSharedPath(input: {
+  repositoryPath?: string;
+  orcaRepoPath?: string;
+  orcaMode?: string;
+}) {
+  const root = input.repositoryPath || input.orcaRepoPath;
+  if (typeof root !== 'string' || input.orcaMode === 'local-environment') return false;
+  const path = root.trim().replace(/\/+$/, '');
+  return (
+    path.startsWith('/') &&
+    new TextEncoder().encode(path).length <= 4096 &&
+    !hasControlCharacters(path) &&
+    path
+      .split('/')
+      .slice(1)
+      .every((part) => part && part !== '.' && part !== '..')
+  );
+}
+
+export function validSharedHost(value: unknown): value is SharedHost {
+  return (
+    object(value) &&
+    Object.keys(value).length === 2 &&
+    validMembers([value.login]) &&
+    typeof value.uid === 'number' &&
+    Number.isInteger(value.uid) &&
+    value.uid > 0 &&
+    value.uid < 4294967295
+  );
+}
+
 export function validSharedProfile(value: unknown): value is SharedProfile {
-  if (!object(value) || Object.keys(value).length !== 4) return false;
+  if (!object(value)) return false;
+  if ('host' in value && !validSharedHost(value.host)) return false;
+  if (Object.keys(value).length !== ('host' in value ? 5 : 4)) return false;
   const { gitName, gitEmail, editor, timezone } = value;
   return (
     text(gitName) &&

@@ -31,12 +31,115 @@ import {
   loadRelayBinary,
   mapRemotePlatformToArtifact,
 } from '../electron/services/relay-manager';
-import { buildSshInvocation, getAugmentedEnv } from '../electron/services/ssh';
+import { parseSharedRegistry, sharedConnection } from '../electron/services/shared-discovery';
+import { buildSshInvocation, getAugmentedEnv, sharedBridge } from '../electron/services/ssh';
 import {
   formatTailscaleOutputError,
   parseTailscaleStatusJson,
 } from '../electron/services/tailscale';
 import { githubStatus, validPublish } from '../src/shared/github';
+import { validSharedProfile } from '../src/shared/shared-relay';
+
+describe('shared setup boundaries', () => {
+  const input = { connectionType: 'ssh', serverAddress: 'demo.invalid', sshUser: 'member' };
+  it('only accepts a personal SSH target and discards execution overrides', () => {
+    const target = sharedConnection({
+      ...input,
+      orcaMode: 'local-environment',
+      orcaBinaryPath: 'fake',
+      sharedRelay: {},
+      repositoryPath: '/ignored',
+    });
+    expect(target).toMatchObject(input);
+    for (const key of ['orcaBinaryPath', 'orcaMode', 'sharedRelay', 'repositoryPath'])
+      expect(target).not.toHaveProperty(key);
+    for (const invalid of [
+      { sshPort: -1 },
+      { sshPort: 1.1 },
+      { sshPort: 65536 },
+      { sshUser: 'root' },
+      { sshUser: 'benri' },
+      { sshUser: '-F' },
+      { serverAddress: '-oProxyCommand=bad' },
+      { serverAddress: 'host\nsecond' },
+      { sshIdentityFile: '../unexpected' },
+    ]) {
+      expect(sharedConnection({ ...input, ...invalid })).toBeNull();
+    }
+  });
+  const host = { login: 'owner', uid: 1001 };
+  const identity = {
+    gitEmail: 'member@example.invalid',
+    gitName: 'Member',
+    editor: '',
+    timezone: '',
+  };
+
+  it('pins a validated host separately from the member profile and bridge payload', () => {
+    const profile = { ...identity, host };
+    expect(validSharedProfile(identity)).toBe(true);
+    expect(validSharedProfile(profile)).toBe(true);
+    for (const invalid of [
+      null,
+      {},
+      { ...host, uid: 0 },
+      { ...host, uid: '123' },
+      { ...host, uid: 1.5 },
+      { ...host, login: 'root' },
+      { ...host, login: 'user;echo' },
+      { ...host, path: '/run/private' },
+    ]) {
+      expect(validSharedProfile({ ...identity, host: invalid })).toBe(false);
+    }
+    const project = {
+      ...input,
+      connectionType: 'ssh' as const,
+      repositoryPath: "/team's repo",
+      sharedRelay: profile,
+    };
+    const script = sharedBridge(project);
+    expect(script).toContain('--host-bridge @benri-host-v1 1001 ');
+    expect(script).toContain('"gitName":"Member"');
+    expect(script).not.toContain('"host"');
+    expect(sharedBridge({ ...project, sharedRelay: identity })).toContain(
+      '--bridge /run/benri-shared.sock'
+    );
+    expect(getRelayServerKey(project)).not.toEqual(
+      getRelayServerKey({ ...project, sharedRelay: identity })
+    );
+  });
+
+  it('requires a complete registry with verified identities and unambiguous absolute paths', () => {
+    const record = {
+      login: 'member',
+      host,
+      paths: ["/srv/a team's project"],
+      ready: true,
+      arch: 'x86_64',
+      members: [],
+      requested: [],
+    };
+    expect(parseSharedRegistry(JSON.stringify(record))).toEqual({ ...record, canManage: false });
+    expect(parseSharedRegistry(JSON.stringify({ ...record, login: 'owner' }))?.canManage).toBe(
+      true
+    );
+    expect(parseSharedRegistry('{')).toBeNull();
+    for (const invalid of [
+      { paths: ['/../srv'] },
+      { paths: ['relative'] },
+      { paths: ['/srv\n/other'] },
+      { login: 'root' },
+      { login: 'benri' },
+      { host: { uid: 0, login: 'root' } },
+      { host: null },
+      { ready: 1 },
+      { members: ['1001 guest extra'] },
+      { requested: ['0 root'] },
+      { members: ['1002 user\n1001 owner'] },
+    ])
+      expect(parseSharedRegistry(JSON.stringify({ ...record, ...invalid }))).toBeNull();
+  });
+});
 
 describe('personal relay cleanup probe', () => {
   const digest = 'a'.repeat(64);
