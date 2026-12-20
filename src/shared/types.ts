@@ -780,6 +780,31 @@ export interface McpServerStatus {
   source: string | null;
 }
 
+export interface McpLoginRequest {
+  projectId: string;
+  sessionId: string;
+  server: string;
+  attemptId: string;
+  mode?: 'terminal';
+}
+
+export type McpLoginResult =
+  | { ok: true }
+  | {
+      ok: false;
+      code: 'canceled' | 'unavailable' | 'failed' | 'relay-update' | 'open-terminal';
+      error: string;
+    };
+
+export interface McpTerminalOutput {
+  attemptId: string;
+  data: string;
+}
+
+export type McpRelayUpdateResult =
+  | { ok: true; state: 'reconnecting' | 'ready' }
+  | { ok: false; error: string };
+
 export interface AgentQuestion {
   question: string;
   options: { label: string; description?: string }[];
@@ -946,6 +971,20 @@ export interface BenriApi {
   unsubscribeInspector: (subId: string) => Promise<{ ok: boolean }>;
   getPendingChat: (projectId: string, sessionId: string) => Promise<OrcaPendingChat | null>;
   sendAgentMessage: (request: AgentMessageRequest) => Promise<AgentMessageResult>;
+  startMcpLogin: (request: McpLoginRequest) => Promise<McpLoginResult>;
+  cancelMcpLogin: (projectId: string, attemptId: string) => Promise<void>;
+  updateMcpRelay: (projectId: string) => Promise<McpRelayUpdateResult>;
+  sendMcpTerminalInput: (
+    projectId: string,
+    attemptId: string,
+    input: TerminalInput
+  ) => Promise<TerminalInputResult>;
+  openMcpTerminalLink: (
+    projectId: string,
+    attemptId: string,
+    url: string
+  ) => Promise<TerminalInputResult>;
+  onMcpTerminalOutput: (callback: (event: McpTerminalOutput) => void) => () => void;
   steerBenriAgent: (request: AgentSteerRequest) => Promise<AgentSteerResult>;
   stopBenriAgent: (
     projectId: string,

@@ -11,12 +11,14 @@ import {
   Play,
   Square,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentState, AgentTranscriptEntry, OrcaAgentInfo } from '../../shared/types';
 import { ChatRequests } from './ChatRequests';
 import { ChatTranscript, CopyButton } from './ChatTranscript';
 import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
+import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';
+import { McpPanel, type McpPanelHandle } from './McpPanel';
 import { useAgentTurn } from './use-agent-turn';
 import './agent-chat.css';
 
@@ -76,6 +78,20 @@ function LiveToggle({
   );
 }
 
+function mcpTarget(agent: OrcaAgentInfo, available: boolean) {
+  return available &&
+    agent.source === 'benri' &&
+    agent.agentType === 'claude' &&
+    !agent.archived &&
+    agent.autopilot?.role !== 'evaluator'
+    ? agent.sessionId
+    : null;
+}
+
+function providerName(provider: string | undefined) {
+  return provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent';
+}
+
 export function AgentChat({
   projectId,
   agent,
@@ -98,6 +114,7 @@ export function AgentChat({
 }: Props) {
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const mcpPanel = useRef<McpPanelHandle>(null);
   const following = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const [sendNow, setSendNow] = useState(false);
@@ -107,7 +124,7 @@ export function AgentChat({
   const isPrivateReadOnly = Boolean(readOnly ?? agent.readOnly);
   const resumeId = providerSessionId ?? agent.providerSessionId ?? null;
   const provider = agent.agentType?.toLowerCase();
-  const name = provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent';
+  const name = providerName(provider);
   const pending = entries.filter((entry) => entry.pending);
   const waiting = pending.length > 0;
   const working = !waiting && state === 'working';
@@ -120,6 +137,14 @@ export function AgentChat({
     (isBenri ? working || Boolean(resumeId) : state !== 'exited');
   const connected = active && writable && !error && live && !loading;
   const ready = connected && !draft.sending && !turn.busy && !!draft.text.trim();
+  const mcp = useMemo(
+    () =>
+      isBenri && provider === 'claude' && agent.kind === 'chat' ? splitMcpHistory(entries) : null,
+    [agent.kind, entries, isBenri, provider]
+  );
+  const history = mcp?.history ?? entries;
+  const mcpSessionId = mcpTarget(agent, writable);
+  const opensMcp = !!mcpSessionId && draft.text.trim() === MCP_COMMAND;
 
   useLayoutEffect(() => {
     if (active && writable) input.current?.focus();
@@ -153,6 +178,11 @@ export function AgentChat({
 
   const submit = async () => {
     if (!ready || !sessionId) return;
+    if (opensMcp) {
+      onDraft({ type: 'edit', text: '' });
+      mcpPanel.current?.open();
+      return;
+    }
     const text = draft.text;
     const id = crypto.randomUUID();
     onDraft({ type: 'send', id, text, entries });
@@ -256,17 +286,19 @@ export function AgentChat({
   }
 
   function renderControls() {
+    const actionLabel = opensMcp ? 'Open MCP servers' : sendLabel;
     return (
       <div className="chat-controls">
         {renderDelivery()}
         <span className="chat-hint" role="status">
           {draft.sending ? 'Sending…' : 'Shift + Enter for a new line'}
         </span>
+        {renderMcpPanel()}
         <button
           type="submit"
           className="chat-send"
-          aria-label={sendLabel}
-          title={`${sendLabel} (Enter)`}
+          aria-label={actionLabel}
+          title={`${actionLabel} (Enter)`}
           disabled={!ready}
         >
           {draft.sending ? (
@@ -283,6 +315,22 @@ export function AgentChat({
     if (agent.kind === 'terminal') return 'Terminal transcript';
     if (isPrivateReadOnly) return "Another user's private account";
     return isBenri ? 'No resumable session ID reported' : 'Session unavailable';
+  }
+
+  function renderMcpPanel() {
+    if (!active || !mcp || (!mcpSessionId && !mcp.status.latest)) return null;
+    return (
+      <McpPanel
+        key={JSON.stringify([projectId, sessionId, mcpSessionId])}
+        ref={mcpPanel}
+        projectId={projectId}
+        sessionId={mcpSessionId}
+        status={mcp.status}
+        available={connected && !working && !waiting && !draft.sending && !turn.busy}
+        connected={connected}
+        working={working}
+      />
+    );
   }
 
   function renderFooter() {
@@ -312,7 +360,10 @@ export function AgentChat({
           </button>
         )}
         {!writable ? (
-          <div className="chat-readonly">{readOnlyReason()} · Read only</div>
+          <div className="chat-readonly">
+            {readOnlyReason()} · Read only
+            {renderMcpPanel()}
+          </div>
         ) : (
           renderComposer()
         )}
@@ -364,9 +415,9 @@ export function AgentChat({
           }}
         >
           {limited && (
-            <div className="chat-limited">Showing the latest {entries.length} entries</div>
+            <div className="chat-limited">Showing the latest {history.length} entries</div>
           )}
-          {!entries.length && (
+          {!history.length && (
             <div className="chat-empty">
               {loading && live ? <LoaderCircle className="spin" /> : <MessageSquareText />}
               {loading && live
@@ -376,8 +427,8 @@ export function AgentChat({
                 : 'No messages yet'}
             </div>
           )}
-          <ChatTranscript entries={entries} live={live && !error} />
-          {working && live && !loading && !error && (
+          <ChatTranscript entries={history} live={live && !error} />
+          {working && live && !loading && !error && !mcp?.mcpTurn && (
             <div className="chat-progress" role="status">
               <LoaderCircle size={14} className="spin" />
               <span>{name} is working</span>

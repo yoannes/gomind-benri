@@ -7,6 +7,7 @@ import type {
   GomindAuthStatus,
   InspectorStreamEvent,
   InspectorSubscribeRequest,
+  McpTerminalOutput,
   ProjectInput,
   ProjectSnapshot,
   ProjectTasksSnapshot,
@@ -59,6 +60,19 @@ const api: BenriApi = {
   getPendingChat: (projectId, sessionId) =>
     ipcRenderer.invoke('orca:pending-chat', projectId, sessionId),
   sendAgentMessage: (request) => ipcRenderer.invoke('orca:agent-send', request),
+  startMcpLogin: (request) => ipcRenderer.invoke('benri:mcp-login', request),
+  cancelMcpLogin: (projectId, attemptId) =>
+    ipcRenderer.invoke('benri:mcp-cancel', projectId, attemptId),
+  updateMcpRelay: (projectId) => ipcRenderer.invoke('benri:mcp-update-relay', projectId),
+  sendMcpTerminalInput: (projectId, attemptId, input) =>
+    ipcRenderer.invoke('benri:mcp-input', projectId, attemptId, input),
+  openMcpTerminalLink: (projectId, attemptId, url) =>
+    ipcRenderer.invoke('benri:mcp-link', projectId, attemptId, url),
+  onMcpTerminalOutput: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, data: McpTerminalOutput) => callback(data);
+    ipcRenderer.on('benri:mcp-output', listener);
+    return () => ipcRenderer.removeListener('benri:mcp-output', listener);
+  },
   steerBenriAgent: (request) => ipcRenderer.invoke('benri:agent-steer', request),
   stopBenriAgent: (projectId: string, sessionId: string) =>
     ipcRenderer.invoke('benri:agent-stop', projectId, sessionId),

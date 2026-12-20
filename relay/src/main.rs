@@ -145,8 +145,31 @@ fn parse_command(raw: &str) -> Option<Value> {
     }
 }
 
+fn relay_command(raw: &str, mcp_only: bool) -> Option<Value> {
+    let mut message = parse_command(raw)?;
+    if mcp_only
+        && !matches!(
+            message["type"].as_str(),
+            Some("mcp_login_start" | "mcp_login_input" | "mcp_login_cancel" | "shutdown")
+        )
+    {
+        return None;
+    }
+    (!shared::handle(&mut message)).then_some(message)
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--shared-mcp-login") {
+        let [_, _, repository, installation] = args.as_slice() else {
+            return std::process::ExitCode::from(77);
+        };
+        if shared::authorize_mcp_bridge(repository, installation).is_none() {
+            return std::process::ExitCode::from(77);
+        }
+        run(true);
+        return std::process::ExitCode::SUCCESS;
+    }
     if let Some(exit) = cli::entry(&args) {
         return exit;
     }
@@ -164,12 +187,12 @@ fn main() -> std::process::ExitCode {
         }
         run_worker(&args[2], &args[3]);
     } else {
-        run();
+        run(false);
     }
     std::process::ExitCode::SUCCESS
 }
 
-fn run() {
+fn run(mcp_only: bool) {
     // SAFETY: on_signal has the C signal ABI and only stores an atomic flag. SIG_IGN is the SIGPIPE disposition.
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
@@ -180,6 +203,7 @@ fn run() {
     shell_env::start();
     let docker = DockerState::new();
     let accounts = AccountManager::new();
+    let mut mcp_login = sessions::mcp_login::Logins::default();
     let mut subs = HashMap::<String, SubHandle>::new();
 
     send(&json!({
@@ -189,6 +213,8 @@ fn run() {
         "cliFeatures": cli::FEATURES,
         "sharedOwner": shared::owner(),
         "githubApp": shared::owner().is_some(),
+        "mcpLogin": true,
+        "mcpLoginTerminal": true,
         "arch": std::env::consts::ARCH,
         "hostname": get_hostname(),
         "os": os_name(),
@@ -202,13 +228,10 @@ fn run() {
         if SHUTDOWN.load(Ordering::SeqCst) {
             break;
         }
-        let Some(mut msg) = parse_command(&raw) else {
+        let Some(msg) = relay_command(&raw, mcp_only) else {
             continue;
         };
 
-        if shared::handle(&mut msg) {
-            continue;
-        }
         let Some(cmd_type) = msg.get("type").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -537,6 +560,8 @@ fn run() {
                     .unwrap_or(false);
                 handle_list_sessions(req_id, owner_user_id, active_only);
             }
+            "mcp_login_start" => mcp_login.start(&msg, Arc::clone(&accounts)),
+            "mcp_login_input" | "mcp_login_cancel" => mcp_login.control(&msg),
             "benri_agent_start" => {
                 let field = |key: &str| {
                     msg.get(key)
@@ -710,6 +735,7 @@ fn run() {
     }
 
     SHUTDOWN.store(true, Ordering::SeqCst);
+    mcp_login.shutdown();
     for (_, sub) in subs.drain() {
         sub.cancel();
     }

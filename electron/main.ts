@@ -6,6 +6,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
+import { hasControlCharacters } from '../src/shared/control-characters';
 import { type StopJobRequest, validJobId } from '../src/shared/jobs';
 import { type SharedSetupResult, validMembers } from '../src/shared/shared-relay';
 import { isSkillName } from '../src/shared/skills';
@@ -18,6 +19,9 @@ import type {
   GomindAuthStatus,
   InspectorStreamEvent,
   InspectorSubscribeRequest,
+  McpLoginRequest,
+  McpLoginResult,
+  McpRelayUpdateResult,
   OrcaAgentInfo,
   ProjectConfig,
   ProjectInput,
@@ -27,6 +31,7 @@ import type {
   TaskCommentAddRequest,
   TaskStatusUpdateRequest,
   TaskWorkspaceRequest,
+  TerminalInput,
   TerminalInputRequest,
   WorkspaceAgentCreateRequest,
   WorkspaceAgentCreateResult,
@@ -59,6 +64,7 @@ import { usesPersonalRelay } from './services/personal-relay';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
+import { normPath } from './services/session-merge';
 import { type ConfirmCheckout, repairSharedCheckout } from './services/shared-checkout';
 import { discoverSharedProjects, localGitIdentity } from './services/shared-discovery';
 import { prepareSharedProject } from './services/shared-onboarding';
@@ -754,7 +760,124 @@ function registerGitHubHandlers() {
   });
 }
 
+function claudeWorkspace(projectId: string, sessionId: string) {
+  const chat = projectChat(projectId, sessionId);
+  if (
+    chat?.source !== 'benri' ||
+    chat.agentType !== 'claude' ||
+    !chat.worktreeId ||
+    !chat.worktreePath ||
+    chat.autopilot?.role === 'evaluator'
+  )
+    return null;
+  const selected = resolveWorkspace(projectId, chat.worktreeId);
+  return selected && normPath(selected.workspace.path) === normPath(chat.worktreePath)
+    ? chat.worktreePath
+    : null;
+}
+
+function validMcpRequest(request: McpLoginRequest) {
+  return (
+    typeof request?.projectId === 'string' &&
+    request.projectId.length <= 256 &&
+    typeof request.sessionId === 'string' &&
+    /^benri-agent-[a-zA-Z0-9_-]{1,64}$/.test(request.sessionId) &&
+    isRelayMessageId(request.attemptId) &&
+    (request.mode === undefined || request.mode === 'terminal') &&
+    typeof request.server === 'string' &&
+    request.server.length <= 400 &&
+    !!request.server.trim() &&
+    !hasControlCharacters(request.server) &&
+    !/[\u2028-\u202e\u2066-\u2069]/u.test(request.server)
+  );
+}
+
+function currentMcpAttempt(
+  event: Electron.IpcMainInvokeEvent,
+  projectId: string,
+  attemptId: string
+) {
+  return (
+    isAuthorizedFrame(event) &&
+    typeof projectId === 'string' &&
+    projectId.length <= 256 &&
+    isRelayMessageId(attemptId)
+  );
+}
+
+function registerMcpHandlers() {
+  const unavailable: McpLoginResult = {
+    ok: false,
+    code: 'unavailable',
+    error: 'Open a writable Claude chat in this project to sign in.',
+  };
+  ipcMain.handle('benri:mcp-login', (event, request: McpLoginRequest) => {
+    if (!isAuthorizedFrame(event) || !validMcpRequest(request)) return unavailable;
+    const { projectId, sessionId, attemptId, server, mode } = request;
+    const project = store.get(projectId);
+    const worktreePath = claudeWorkspace(projectId, sessionId);
+    if (!project || !worktreePath) return unavailable;
+    const current = () =>
+      isAuthorizedFrame(event) &&
+      store.get(projectId) === project &&
+      claudeWorkspace(projectId, sessionId) === worktreePath;
+    return relayManager.startMcpLogin({
+      projectId,
+      sessionId,
+      server,
+      attemptId,
+      mode,
+      worktreePath,
+      current,
+      output: (data) => {
+        if (current()) event.senderFrame?.send('benri:mcp-output', { attemptId, data });
+      },
+      confirm: async (origin) => {
+        if (!mainWindow || !current()) return false;
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: 'question',
+          title: 'Benri · MCP',
+          message: mode === 'terminal' ? 'Open Claude’s sign-in link?' : `Sign in to ${server}?`,
+          detail: `Open ${origin} in your browser? Only continue if you trust this site. Claude will save the sign-in with this chat’s profile on the project server.`,
+          buttons: ['Cancel', 'Open browser'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        return result.response === 1 && current();
+      },
+      open: (url) => shell.openExternal(url),
+    });
+  });
+  ipcMain.handle('benri:mcp-cancel', (event, projectId: string, attemptId: string) => {
+    if (currentMcpAttempt(event, projectId, attemptId))
+      relayManager.cancelMcpLogin(projectId, attemptId);
+  });
+  ipcMain.handle(
+    'benri:mcp-input',
+    (event, projectId: string, attemptId: string, input: TerminalInput) =>
+      currentMcpAttempt(event, projectId, attemptId)
+        ? relayManager.sendMcpTerminalInput(projectId, attemptId, input)
+        : unavailable
+  );
+  ipcMain.handle('benri:mcp-link', (event, projectId: string, attemptId: string, url: unknown) =>
+    currentMcpAttempt(event, projectId, attemptId)
+      ? relayManager.openMcpTerminalLink(projectId, attemptId, url)
+      : unavailable
+  );
+  ipcMain.handle('benri:mcp-update-relay', (event, projectId: unknown): McpRelayUpdateResult => {
+    const project =
+      isAuthorizedFrame(event) && typeof projectId === 'string' && projectId.length <= 256
+        ? store.get(projectId)
+        : null;
+    if (!project || project.sharedRelay) {
+      return { ok: false, error: 'Open a personal project to update its relay.' };
+    }
+    return relayManager.updateMcpRelay(project);
+  });
+}
+
 function registerIpcHandlers(): void {
+  registerMcpHandlers();
   registerGitHubHandlers();
   registerSharedHandlers();
   ipcMain.handle('projects:list', () => store.list());

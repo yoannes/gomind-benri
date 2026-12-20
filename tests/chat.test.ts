@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { mcpAuthorization } from '../electron/services/mcp-login';
 import { sendAgentMessage } from '../electron/services/orca';
 import { parseAgentDelivery, parseAgentTranscriptJson } from '../electron/services/orca-chat';
 import { relayStreamEvent } from '../electron/services/relay-events';
 import * as ssh from '../electron/services/ssh';
+import { splitMcpHistory } from '../src/renderer/components/chat-mcp';
 import type { AgentMessageRequest, ProjectConfig } from '../src/shared/types';
 
 const project: ProjectConfig = {
@@ -180,5 +182,77 @@ describe('Benri chat MCP status', () => {
       { name: 'n'.repeat(200), status: 'connected', source: null },
     ]);
     expect(entries[2].servers).toBeUndefined();
+  });
+
+  it('keeps saved bare MCP checks out of the conversation and preserves the latest status', () => {
+    const original = { kind: 'message', role: 'assistant', text: 'The review is complete.' };
+    const check = { kind: 'message', role: 'user', text: ' /mcp ' };
+    const summary = { kind: 'message', role: 'assistant', text: '1 MCP server: 1 connected.' };
+    const followUp = { kind: 'message', role: 'user', text: '/mcp reconnect tracker' };
+    const reply = { kind: 'message', role: 'assistant', text: 'Reconnected.' };
+    const unavailable = { kind: 'message', role: 'system', text: 'Could not check MCP.' };
+    const servers = [{ name: 'tracker', status: 'connected', source: 'project' }];
+    const snapshot = { kind: 'mcp', servers };
+    const data = splitMcpHistory([
+      original,
+      check,
+      summary,
+      snapshot,
+      followUp,
+      reply,
+      check,
+      unavailable,
+    ]);
+    expect(data.history).toEqual([original, followUp, reply]);
+    expect(data.status).toEqual({
+      entryCount: 8,
+      latest: { index: 3, servers },
+      command: { index: 6, replied: true },
+    });
+    expect(data.mcpTurn).toBe(true);
+    expect(splitMcpHistory([check, snapshot, followUp]).mcpTurn).toBe(false);
+    expect(splitMcpHistory([check, { kind: 'mcp', servers: [] }]).status.latest?.servers).toEqual(
+      []
+    );
+  });
+});
+
+describe('Claude MCP browser authorization', () => {
+  const params = new URLSearchParams({
+    client_id: 'example',
+    state: 's'.repeat(43),
+    response_type: 'code',
+    redirect_uri: 'http://localhost:55305/callback',
+    code_challenge: 'a'.repeat(43),
+    code_challenge_method: 'S256',
+  });
+  const link = `https://example.test/authorize?${params.toString()}`;
+
+  it('only accepts a single PKCE challenge with a loopback callback and state', () => {
+    expect(mcpAuthorization(link)?.callback?.port).toBe(55305);
+    expect(mcpAuthorization(link.replace('localhost', '127.0.0.1'))?.callback?.hostname).toBe(
+      '127.0.0.1'
+    );
+    for (const bad of [
+      link.replace('https:', 'file:'),
+      link.replace('example.test', 'admin@example.test'),
+      link.replace('localhost', 'localhost.example.test'),
+      link.replace('55305', '22'),
+      link.replace('55305', '65536'),
+      link.replace('callback', 'admin'),
+      link.replace('S256', 'plain'),
+      link.replace('state=', 'other='),
+      `${link}&state=other`,
+      `${link}&redirect_uri=http://localhost:4444/callback`,
+      `${link}\n`,
+      `${link}#fragment`,
+    ])
+      expect(mcpAuthorization(bad)).toBeNull();
+  });
+
+  it('limits browser-only links to the Claude.ai origin', () => {
+    expect(mcpAuthorization('https://claude.ai/settings')?.callback).toBeNull();
+    expect(mcpAuthorization('https://claude.ai.example.test/settings')).toBeNull();
+    expect(mcpAuthorization('https://claude.ai/?redirect_uri=https://example.test')).toBeNull();
   });
 });

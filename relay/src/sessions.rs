@@ -1,3 +1,4 @@
+pub(crate) mod mcp_login;
 mod queue;
 mod transcript;
 use crate::accounts::AccountManager;

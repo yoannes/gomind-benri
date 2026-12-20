@@ -127,6 +127,25 @@ impl Context {
         })
     }
 
+    // The existing shared command bridge sets BENRI_MEMBER from its authenticated
+    // peer. Resolve that member again against the same project's grants.
+    fn for_mcp_bridge(policies: &Path, repository: &str, member: &str) -> Option<Self> {
+        let policy = policies.join(sha256_hex(repository.as_bytes()));
+        let rows = members(&policy, repository)?;
+        let mut matching = rows.iter().filter(|(_, name)| name == member);
+        let (uid, name) = matching.next()?;
+        if *uid == 0 || matching.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            policy,
+            repository: repository.to_owned(),
+            uid: *uid,
+            name: name.to_owned(),
+            connection: random_hex(12),
+        })
+    }
+
     fn allowed(&self) -> bool {
         members(&self.policy, &self.repository).is_some_and(|list| {
             list.iter()
@@ -155,6 +174,18 @@ impl Context {
         crate::autopilot::preflight::verify_worktree_belongs_to_repo(root, path)
             .map_err(|_| "Workspace is outside the shared project.".to_owned())
     }
+}
+
+pub(crate) fn authorize_mcp_bridge(repository: &str, installation: &str) -> Option<()> {
+    let policies = match installation {
+        "host" => home_dir().join(".local/share/benri-host/projects"),
+        "system" => PathBuf::from("/etc/benri-shared/projects"),
+        _ => return None,
+    };
+    let member = std::env::var("BENRI_MEMBER").ok()?;
+    MEMBER
+        .set(Context::for_mcp_bridge(&policies, repository, &member)?)
+        .ok()
 }
 
 pub fn repository() -> Option<&'static str> {
@@ -328,12 +359,21 @@ mod tests {
         assert_eq!(reviewer.name, "reviewer");
         assert_eq!(developer.owner(), "ssh-1001");
         assert_ne!(developer.owner(), reviewer.owner());
+        assert_eq!(
+            Context::for_mcp_bridge(&dir, &p.repository, "reviewer")
+                .unwrap()
+                .owner(),
+            reviewer.owner()
+        );
+        assert!(Context::for_mcp_bridge(&dir, &p.repository, "uninvited").is_none());
         assert!(Context::authorize(policy, 1003, &p).is_none());
         p.repository = "/projects/other".into();
         assert!(Context::authorize(policy, 1001, &p).is_none());
+        assert!(Context::for_mcp_bridge(&dir, &p.repository, "reviewer").is_none());
         fs::write(&file, "/projects/sample\n1002 reviewer\n").unwrap();
         assert!(!developer.allowed());
         assert!(reviewer.allowed());
+        assert!(Context::for_mcp_bridge(&dir, "/projects/sample", "developer").is_none());
         fs::write(&file, "/projects/other\n1002 reviewer\n").unwrap();
         assert!(!reviewer.allowed());
         fs::remove_dir_all(dir).unwrap();

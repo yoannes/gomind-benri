@@ -176,7 +176,7 @@ pub(super) fn parse_agent_stream_line_stateful(
 }
 
 const MAX_MCP_SERVERS: usize = 200;
-const MAX_MCP_FIELD_CHARS: usize = 200;
+pub(super) const MAX_MCP_FIELD_CHARS: usize = 200;
 
 fn clipped_str(v: Option<&Value>) -> Option<String> {
     non_empty_str(v).map(|s| s.chars().take(MAX_MCP_FIELD_CHARS).collect())

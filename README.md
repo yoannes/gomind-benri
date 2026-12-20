@@ -221,6 +221,16 @@ Set `workspaceCreate.skill.default` to the skill directory name to preselect it 
 
 If startup fails, **Retry skill** targets the existing checkout. If prompt delivery is uncertain, inspect the workspace before sending another request. Benri never automatically repeats a launch.
 
+## Sign in to an MCP server in Claude
+
+In a Benri Claude chat, including an Autopilot step, enter `/mcp` or choose **MCP** in the composer to open the floating panel. Choose **Sign in** beside the server that needs access. Check the site shown in the confirmation, choose **Open browser** and approve access. Return to the panel and choose **Refresh** to check the connection. The chat keeps your unsent draft when you use the panel.
+
+The relay runs `claude mcp login --no-browser` in the chat’s workspace with its original Claude profile. Benri handles the browser callback on this computer and returns it to Claude over the relay. Claude stores the sign-in on the project server. Other profiles and Benri’s GoMind connection have separate sign-ins. A project server and a Claude.ai connector can also require separate approvals.
+
+If the personal relay is too old for MCP sign-in, choose **Update relay** and try **Sign in** again after the chat reconnects. For older shared relays, Benri runs a temporary sign-in process through the authenticated project bridge. That path needs Python 3 on the host. When running from source, run `bun run build:relay` to refresh the bundled binaries.
+
+If browser sign-in fails to start or Claude presents a different link, choose **Open Claude** to use its interactive `/mcp` menu in the same workspace and profile. Select the server and choose **Authenticate**. Open the link Claude displays and, if the browser cannot load the redirect page, paste its address back into Claude. Close the terminal and choose **Refresh**. Benri keeps this terminal out of chat history.
+
 ## Coordinate agents with Autopilot
 
 Autopilot runs a sequence of skills in an existing workspace. Today you choose the steps and agents. The goal is for Benri to propose a plan from the task and coordinate the work through one conversation.

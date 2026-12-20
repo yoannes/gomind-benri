@@ -334,10 +334,11 @@ export function TerminalSession({
         <>
           <XtermView
             ref={xtermRef}
-            projectId={projectId}
-            handle={handle}
             subId={subId}
             interactive={!unavailable}
+            sendInput={(subId, input) =>
+              window.benri.sendTerminalInput({ projectId, handle, subId, input })
+            }
             onError={setInputError}
           />
           {renderFooter()}

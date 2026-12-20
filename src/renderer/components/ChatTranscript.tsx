@@ -5,26 +5,20 @@ import {
   ChevronDown,
   CircleAlert,
   CircleCheck,
-  CircleHelp,
-  CircleMinus,
   CircleStop,
-  Clock,
   Copy,
-  KeyRound,
   LoaderCircle,
-  Plug,
   Terminal,
   Wrench,
 } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
-import type { AgentTranscriptEntry, McpServerStatus } from '../../shared/types';
+import type { AgentTranscriptEntry } from '../../shared/types';
 import { ChatText } from './ChatText';
 
 type Tool = { key: string; name: string; state: string };
 type Block = { key: string } & (
   | { type: 'tools'; items: Tool[] }
   | { type: 'message'; role: string; text: string }
-  | { type: 'mcp'; servers: McpServerStatus[] }
 );
 
 function messageRole(entry: AgentTranscriptEntry) {
@@ -64,8 +58,6 @@ function groupEntries(entries: AgentTranscriptEntry[]) {
       const previous = blocks.at(-1);
       if (previous?.type === 'tools') previous.items.push(tool);
       else blocks.push({ key: `tools-${previous?.key ?? 'start'}`, type: 'tools', items: [tool] });
-    } else if (entry.kind === 'mcp' && Array.isArray(entry.servers)) {
-      blocks.push({ key: nextKey('mcp'), type: 'mcp', servers: entry.servers });
     } else if (entry.text) {
       const role = messageRole(entry);
       const prefix = `${role}:${entry.text.slice(0, 80)}`;
@@ -174,73 +166,6 @@ function ToolTrace({ items, live }: { items: Tool[]; live: boolean }) {
   );
 }
 
-// Problems first, in the order a user can act on them.
-const MCP_STATUS = {
-  'needs-auth': { rank: 0, label: 'needs sign-in', icon: KeyRound, className: 'chat-warn' },
-  failed: { rank: 1, label: 'failed', icon: CircleAlert, className: 'chat-failed' },
-  pending: { rank: 2, label: 'pending', icon: Clock, className: 'chat-running' },
-  connected: { rank: 4, label: 'connected', icon: CircleCheck, className: '' },
-  disabled: { rank: 5, label: 'disabled', icon: CircleMinus, className: 'chat-muted' },
-} as const;
-
-function mcpStatus(status: string) {
-  return Object.hasOwn(MCP_STATUS, status)
-    ? MCP_STATUS[status as keyof typeof MCP_STATUS]
-    : { rank: 3, label: status, icon: CircleHelp, className: '' };
-}
-
-function McpStatus({ servers }: { servers: McpServerStatus[] }) {
-  const sorted = [...servers].sort(
-    (a, b) => mcpStatus(a.status).rank - mcpStatus(b.status).rank || a.name.localeCompare(b.name)
-  );
-  const count = (status: string) => servers.filter((server) => server.status === status).length;
-  const signIn = count('needs-auth');
-  const failed = count('failed');
-  return (
-    <details className="chat-trace chat-mcp" open>
-      <summary>
-        <Plug size={14} />
-        <span>
-          {servers.length === 0
-            ? 'No MCP servers'
-            : servers.length === 1
-              ? '1 MCP server'
-              : `${servers.length} MCP servers`}
-        </span>
-        {servers.length > 0 && <span>{count('connected')} connected</span>}
-        {signIn > 0 && (
-          <span className="chat-warn">
-            {signIn} {signIn === 1 ? 'needs' : 'need'} sign-in
-          </span>
-        )}
-        {failed > 0 && <span className="chat-failed">{failed} failed</span>}
-        <ChevronDown size={13} />
-      </summary>
-      {servers.length > 0 && (
-        <ol>
-          {sorted.map(({ name, status, source }) => {
-            const { label, icon: Status, className } = mcpStatus(status);
-            return (
-              <li key={JSON.stringify([source, name])} className={className}>
-                <Status size={13} />
-                <code>{name}</code>
-                {source && <small>{source}</small>}
-                <span>{label}</span>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      {signIn > 0 && (
-        <p>
-          Benri sessions can't open a sign-in page. Run <code>claude</code> in this workspace with
-          the same account, sign in with <code>/mcp</code>, then send <code>/mcp</code> here again.
-        </p>
-      )}
-    </details>
-  );
-}
-
 export const ChatTranscript = memo(function ChatTranscript({
   entries,
   live,
@@ -254,8 +179,6 @@ export const ChatTranscript = memo(function ChatTranscript({
       {blocks.map((block) =>
         block.type === 'message' ? (
           <Message key={block.key} role={block.role} text={block.text} />
-        ) : block.type === 'mcp' ? (
-          <McpStatus key={block.key} servers={block.servers} />
         ) : (
           <ToolTrace key={block.key} items={block.items} live={live} />
         )

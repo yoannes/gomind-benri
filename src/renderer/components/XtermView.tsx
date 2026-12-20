@@ -3,7 +3,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import { type Ref, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import '@xterm/xterm/css/xterm.css';
-import type { TerminalInput } from '../../shared/types';
+import type { TerminalInput, TerminalInputResult } from '../../shared/types';
 import './xterm-view.css';
 
 export interface XtermViewHandle {
@@ -15,10 +15,11 @@ export interface XtermViewHandle {
 
 interface Props {
   ref?: Ref<XtermViewHandle>;
-  projectId: string;
-  handle: string;
   subId: string | null;
   interactive: boolean;
+  sendInput: (subId: string, input: TerminalInput) => Promise<TerminalInputResult>;
+  onLink?: (url: string) => void;
+  scrollback?: number;
   onError?: (message: string | null) => void;
 }
 
@@ -49,15 +50,24 @@ const TERMINAL_THEME = {
 const TERMINAL_FONT_FAMILY =
   '"MesloLGS NF", "JetBrainsMono Nerd Font", "Hack Nerd Font", "FiraCode Nerd Font", "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace';
 
-export function XtermView({ projectId, handle, subId, interactive, onError, ref }: Props) {
+export function XtermView({
+  subId,
+  interactive,
+  sendInput,
+  onLink,
+  scrollback = 10000,
+  onError,
+  ref,
+}: Props) {
   const hostRef = useRef<HTMLElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const pendingWritesRef = useRef<Array<{ data: string; reset: boolean }>>([]);
+  const interceptOscLinks = !!onLink;
 
   // Keep latest props accessible inside xterm callbacks without recreating the terminal instance.
-  const stateRef = useRef({ projectId, handle, subId, interactive, onError });
-  stateRef.current = { projectId, handle, subId, interactive, onError };
+  const stateRef = useRef({ subId, interactive, sendInput, onLink, onError });
+  stateRef.current = { subId, interactive, sendInput, onLink, onError };
 
   // Serialize outgoing keystrokes per live subscription so rapid typing/pasting never drops keys
   // or races against the single-flight guard in RelayManager.
@@ -73,23 +83,18 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
   });
 
   const sendResize = useCallback((cols: number, rows: number) => {
-    const { projectId: pid, handle: h, subId: sid, interactive: isLive } = stateRef.current;
+    const { subId: sid, interactive: isLive, sendInput } = stateRef.current;
     if (!isLive || !sid) return;
     const clampedCols = Math.max(20, Math.min(400, Math.floor(cols)));
     const clampedRows = Math.max(5, Math.min(200, Math.floor(rows)));
     const prev = lastSentSizeRef.current;
     if (prev.subId === sid && prev.cols === clampedCols && prev.rows === clampedRows) return;
     lastSentSizeRef.current = { subId: sid, cols: clampedCols, rows: clampedRows };
-    void window.benri.sendTerminalInput({
-      projectId: pid,
-      handle: h,
-      subId: sid,
-      input: { kind: 'resize', cols: clampedCols, rows: clampedRows },
-    });
+    void sendInput(sid, { kind: 'resize', cols: clampedCols, rows: clampedRows });
   }, []);
 
   const enqueueInput = useCallback((input: TerminalInput) => {
-    const { projectId: pid, handle: h, subId: sid, interactive: isLive } = stateRef.current;
+    const { subId: sid, interactive: isLive } = stateRef.current;
     if (!isLive || !sid) return;
     if (inputQueueRef.current.subId !== sid) {
       inputQueueRef.current = { subId: sid, queue: [], writing: false };
@@ -117,12 +122,7 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
       while (current()) {
         const next = bucket.queue.shift();
         if (!next) break;
-        const res = await window.benri.sendTerminalInput({
-          projectId: pid,
-          handle: h,
-          subId: sid,
-          input: next,
-        });
+        const res = await stateRef.current.sendInput(sid, next);
         if (!current()) return;
         if (!res.ok) {
           stateRef.current.onError?.(res.error);
@@ -178,22 +178,30 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
     const container = hostRef.current;
     if (!container) return;
 
+    const openLink = (event: MouseEvent, url: string) => {
+      const action = stateRef.current.onLink;
+      if (action) {
+        event.preventDefault();
+        action(url);
+      } else {
+        void window.benri.openExternalUrl(url);
+      }
+    };
     const term = new Terminal({
       cursorBlink: stateRef.current.interactive,
       cursorStyle: 'bar',
-      scrollback: 10000,
+      scrollback,
       fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: 12.5,
       lineHeight: 1.32,
       allowProposedApi: false,
       theme: TERMINAL_THEME,
       macOptionIsMeta: true,
+      linkHandler: interceptOscLinks ? { activate: openLink } : undefined,
     });
 
     const fitAddon = new FitAddon();
-    const linksAddon = new WebLinksAddon((_event, uri) => {
-      void window.benri.openExternalUrl(uri);
-    });
+    const linksAddon = new WebLinksAddon(openLink);
     term.loadAddon(fitAddon);
     term.loadAddon(linksAddon);
     term.open(container);
@@ -280,7 +288,7 @@ export function XtermView({ projectId, handle, subId, interactive, onError, ref 
       fitRef.current = null;
       inputQueueRef.current = { subId: null, queue: [], writing: false };
     };
-  }, [enqueueInput, sendResize]);
+  }, [enqueueInput, interceptOscLinks, scrollback, sendResize]);
 
   // Update cursor blink and sync PTY dimensions whenever the subscription goes live or exits.
   useEffect(() => {

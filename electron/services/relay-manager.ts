@@ -16,6 +16,8 @@ import type {
   HostMetrics,
   InspectorStreamEvent,
   InspectorSubscribeRequest,
+  McpLoginResult,
+  McpRelayUpdateResult,
   OrcaAgentInfo,
   OrcaTerminalInfo,
   ProjectConfig,
@@ -32,6 +34,7 @@ import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/type
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
 import { resolveProjectDiskPath } from './docker';
 import { hostCommand } from './host-command';
+import { McpLogin, type McpLoginTarget } from './mcp-login';
 import {
   fetchAgentTranscript,
   fetchTerminalScreen,
@@ -47,6 +50,7 @@ import {
   relayStreamEvent,
   relayTerminal,
 } from './relay-events';
+import { sharedMcpLogin } from './shared-mcp-login';
 import {
   buildPersistentSshInvocation,
   execLocal,
@@ -128,8 +132,6 @@ export interface RelayBinaryInfo {
   version: string;
 }
 
-const cachedBinaries = new Map<string, RelayBinaryInfo>();
-
 export function mapRemotePlatformToArtifact(unameS: string, unameM: string): string | null {
   const os = unameS.trim().toLowerCase();
   const arch = unameM.trim().toLowerCase();
@@ -146,9 +148,6 @@ export function mapRemotePlatformToArtifact(unameS: string, unameM: string): str
 }
 
 export function loadRelayBinary(artifactName: string): RelayBinaryInfo {
-  const cached = cachedBinaries.get(artifactName);
-  if (cached) return cached;
-
   const candidates = [
     path.join(__dirname, '..', 'relay', 'bin', artifactName),
     ...(process.resourcesPath
@@ -168,15 +167,13 @@ export function loadRelayBinary(artifactName: string): RelayBinaryInfo {
   const buffer = fs.readFileSync(found);
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
 
-  const info: RelayBinaryInfo = {
+  return {
     artifactName,
     binaryPath: found,
     buffer,
     sha256,
     version: RELAY_VERSION,
   };
-  cachedBinaries.set(artifactName, info);
-  return info;
 }
 
 export interface HostContainersPayload {
@@ -215,6 +212,11 @@ function parseRemoteInfo(stdout: string) {
 }
 
 class ProjectRelayConnection {
+  private supportsMcpLogin = false;
+  private supportsMcpTerminal = false;
+  private binary: RelayBinaryInfo | null = null;
+  private sharedArtifact: string | null = null;
+  mcpLogin?: McpLogin;
   private proc: ChildProcessWithoutNullStreams | null = null;
   private generation = 0;
   private stopped = false;
@@ -251,6 +253,7 @@ class ProjectRelayConnection {
   }
 
   updateProject(next: ProjectConfig): boolean {
+    if (next !== this.project) this.mcpLogin?.cancel('unavailable');
     const connChanged =
       getRelayServerKey(next) !== getRelayServerKey(this.project) ||
       JSON.stringify(next.sharedRelay) !== JSON.stringify(this.project.sharedRelay);
@@ -327,6 +330,10 @@ class ProjectRelayConnection {
   }
 
   private teardownProc(): void {
+    this.supportsMcpLogin = false;
+    this.binary = null;
+    this.sharedArtifact = null;
+    this.mcpLogin?.cancel('unknown');
     this.generation++;
     const p = this.proc;
     this.proc = null;
@@ -400,6 +407,82 @@ class ProjectRelayConnection {
         reject(new Error('Failed to send command to server relay'));
       }
     });
+  }
+
+  private makeMcpLogin(
+    target: McpLoginTarget,
+    ownerUserId: string
+  ): McpLogin | Exclude<McpLoginResult, { ok: true }> {
+    const supported = target.mode === 'terminal' ? this.supportsMcpTerminal : this.supportsMcpLogin;
+    if (supported) return new McpLogin(this, target, ownerUserId);
+    if (!this.project.sharedRelay) {
+      return {
+        ok: false,
+        code: 'relay-update',
+        error: 'The project relay needs an update for MCP sign-in.',
+      };
+    }
+    try {
+      if (this.sharedArtifact && ownerUserId && this.status.sharedOwner === ownerUserId) {
+        return sharedMcpLogin(
+          this.project,
+          loadRelayBinary(this.sharedArtifact),
+          target,
+          ownerUserId
+        );
+      }
+    } catch {
+      return {
+        ok: false,
+        code: 'unavailable',
+        error: 'Could not load the bundled relay for MCP sign-in. Update or rebuild Benri.',
+      };
+    }
+    return {
+      ok: false,
+      code: 'unavailable',
+      error: 'Could not verify the shared relay for MCP sign-in.',
+    };
+  }
+
+  async startMcpLogin(target: McpLoginTarget, ownerUserId: string): Promise<McpLoginResult> {
+    if (this.mcpLogin) {
+      return {
+        ok: false,
+        code: 'failed',
+        error: 'Finish the other MCP sign-in for this project first.',
+      };
+    }
+    const login = this.makeMcpLogin(target, ownerUserId);
+    if (!(login instanceof McpLogin)) return login;
+    this.mcpLogin = login;
+    try {
+      return await login.run();
+    } finally {
+      if (this.mcpLogin === login) this.mcpLogin = undefined;
+    }
+  }
+
+  updateMcpRelay(): McpRelayUpdateResult {
+    const { binary } = this;
+    if (this.project.sharedRelay || this.status.state !== 'connected' || !binary) {
+      return { ok: false, error: 'Connect to the personal project relay before updating.' };
+    }
+    if (this.supportsMcpLogin && this.supportsMcpTerminal) return { ok: true, state: 'ready' };
+
+    // A development build may have replaced the artifact since we connected.
+    try {
+      if (loadRelayBinary(binary.artifactName).sha256 === binary.sha256) {
+        return {
+          ok: false,
+          error: 'Update Benri or rebuild the bundled relay before trying again.',
+        };
+      }
+    } catch {
+      return { ok: false, error: 'Could not read the bundled relay. Update or rebuild Benri.' };
+    }
+    this.restart();
+    return { ok: true, state: 'reconnecting' };
   }
 
   private async probeShared() {
@@ -561,6 +644,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       env: getAugmentedEnv(),
     });
     this.proc = proc;
+    this.binary = installed.binary;
     this.stdoutBuffer = '';
 
     let stderrTail = '';
@@ -669,6 +753,8 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
   }
 
   private onHello(msg: Record<string, unknown>, installAction: RelayStatus['installAction']) {
+    this.supportsMcpLogin = msg.mcpLogin === true;
+    this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     const sharedOwner =
       this.project.sharedRelay &&
       typeof msg.sharedOwner === 'string' &&
@@ -682,6 +768,9 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
         error: 'The server does not support authenticated shared sessions.',
       });
       return;
+    }
+    if (sharedOwner && typeof msg.os === 'string' && typeof msg.arch === 'string') {
+      this.sharedArtifact = mapRemotePlatformToArtifact(msg.os, msg.arch);
     }
     this.reconnectAttempt = 0;
     this.setStatus({
@@ -724,6 +813,10 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     }
     if (type === 'rpc_result') {
       this.onRpcResult(msg);
+      return;
+    }
+    if (type === 'mcp_login_url' || type === 'mcp_login_output') {
+      this.mcpLogin?.receive(msg);
       return;
     }
     if (type === 'account_login_event') {
@@ -888,6 +981,8 @@ export class RelayManager {
   }
 
   onProjectOwnerChanged(projectId: string): void {
+    const login = this.relays.get(projectId)?.mcpLogin;
+    if (login && !login.target.current()) login.cancel('unavailable');
     this.warmAccountsCache(projectId);
   }
 
@@ -1340,6 +1435,67 @@ export class RelayManager {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  async startMcpLogin(target: McpLoginTarget): Promise<McpLoginResult> {
+    const { projectId } = target;
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return { ok: false, code: 'unavailable', error: 'Reconnect the project relay to sign in.' };
+    }
+    const owner = () => this.callbacks.getOwnerUserIdSync?.(projectId) ?? '';
+    const ownerUserId = owner();
+    return relay.startMcpLogin(
+      {
+        ...target,
+        current: () => owner() === ownerUserId && target.current(),
+      },
+      ownerUserId
+    );
+  }
+
+  cancelMcpLogin(projectId: string, attemptId: string) {
+    const login = this.relays.get(projectId)?.mcpLogin;
+    if (login?.target.attemptId === attemptId) login.cancel();
+  }
+
+  sendMcpTerminalInput(
+    projectId: string,
+    attemptId: string,
+    input: TerminalInput
+  ): TerminalInputResult {
+    const login = this.relays.get(projectId)?.mcpLogin;
+    if (login?.target.attemptId !== attemptId) {
+      return { ok: false, error: 'Claude’s terminal is no longer connected.' };
+    }
+    if (
+      !isValidTerminalInput(input, true) ||
+      input.kind === 'line' ||
+      (input.kind === 'keys' && Buffer.byteLength(input.text) > 8192)
+    ) {
+      return { ok: false, error: 'Invalid terminal input.' };
+    }
+    return login.input(input);
+  }
+
+  async openMcpTerminalLink(
+    projectId: string,
+    attemptId: string,
+    url: unknown
+  ): Promise<TerminalInputResult> {
+    const login = this.relays.get(projectId)?.mcpLogin;
+    if (login?.target.attemptId !== attemptId) {
+      return { ok: false, error: 'Claude’s terminal is no longer connected.' };
+    }
+    return login.openTerminalLink(url);
+  }
+
+  updateMcpRelay(project: ProjectConfig): McpRelayUpdateResult {
+    const relay = this.relays.get(project.id);
+    if (relay?.getProject() !== project) {
+      return { ok: false, error: 'The project connection changed. Open the chat again.' };
+    }
+    return relay.updateMcpRelay();
   }
 
   async sendBenriAgentMessage(
