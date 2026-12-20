@@ -6,6 +6,7 @@ mod orca;
 mod protocol;
 mod pty;
 mod sessions;
+mod shared;
 mod shell_env;
 mod usage;
 
@@ -23,7 +24,7 @@ use crate::sessions::{
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{self, BufRead};
+use std::io;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -143,17 +144,25 @@ fn parse_command(raw: &str) -> Option<Value> {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(exit) = shared::entry(&args) {
+        return exit;
+    }
+
     if args.len() >= 4 && args[1] == "--worker" {
         // SAFETY: SIG_IGN is the system-provided disposition for the worker’s SIGPIPE.
         unsafe {
             libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         }
         run_worker(&args[2], &args[3]);
-        return;
+    } else {
+        run();
     }
+    std::process::ExitCode::SUCCESS
+}
 
+fn run() {
     // SAFETY: on_signal has the C signal ABI and only stores an atomic flag. SIG_IGN is the SIGPIPE disposition.
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
@@ -170,6 +179,8 @@ fn main() {
         "type": "hello",
         "version": RELAY_VERSION,
         "runtime": "rust",
+        "sharedOwner": shared::owner(),
+        "githubApp": shared::owner().is_some(),
         "arch": std::env::consts::ARCH,
         "hostname": get_hostname(),
         "os": os_name(),
@@ -178,15 +189,18 @@ fn main() {
     }));
 
     let stdin = io::stdin();
-    for line in stdin.lock().lines() {
+    let mut input = stdin.lock();
+    while let Ok(Some(raw)) = protocol::read_command(&mut input) {
         if SHUTDOWN.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(raw) = line else { break };
-        let Some(msg) = parse_command(&raw) else {
+        let Some(mut msg) = parse_command(&raw) else {
             continue;
         };
 
+        if shared::handle(&mut msg) {
+            continue;
+        }
         let Some(cmd_type) = msg.get("type").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -678,4 +692,5 @@ fn main() {
         sub.cancel();
     }
     accounts.cancel_all();
+    shared::disconnect();
 }

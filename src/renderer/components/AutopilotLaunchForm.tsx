@@ -38,7 +38,7 @@ interface Props {
 
 function accountDisplay(project: ProjectConfig, harness: ProviderKind): string {
   const id = project[`${harness}AccountId`];
-  if (!id) return 'Server default';
+  if (!id) return project.sharedRelay ? 'Choose an account in AI providers' : 'Server default';
   return project[`${harness}AccountLabel`] || 'Benri account';
 }
 

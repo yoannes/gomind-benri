@@ -10,6 +10,7 @@ import {
   parseContainerAndHostProbe,
   resolveProjectDiskPath,
 } from '../electron/services/docker';
+import { setupLinks } from '../electron/services/github-auth';
 import {
   generatePkcePair,
   normalizeMcpUrl,
@@ -24,6 +25,7 @@ import {
   parseOrcaSnapshot,
   resolveProjectContainerIds,
 } from '../electron/services/orca';
+import { parsePersonalRelay } from '../electron/services/personal-relay';
 import {
   getRelayServerKey,
   loadRelayBinary,
@@ -34,6 +36,38 @@ import {
   formatTailscaleOutputError,
   parseTailscaleStatusJson,
 } from '../electron/services/tailscale';
+import { githubStatus, validPublish } from '../src/shared/github';
+
+describe('personal relay cleanup probe', () => {
+  const digest = 'a'.repeat(64);
+  const idle = `PERSONAL=idle:1001:tester:${digest}`;
+
+  it('only identifies one idle installation for a specific SSH user and binary', () => {
+    expect(parsePersonalRelay(['ready', idle])).toEqual({
+      state: 'idle',
+      uid: '1001',
+      login: 'tester',
+      digest,
+    });
+    expect(parsePersonalRelay(['PERSONAL=active'])).toEqual({ state: 'active' });
+    expect(parsePersonalRelay(['PERSONAL=absent'])).toEqual({ state: 'absent' });
+  });
+
+  it('refuses missing, ambiguous, reserved or malformed removal targets', () => {
+    for (const records of [
+      [],
+      [idle, 'PERSONAL=active'],
+      [idle.replace('1001', '0')],
+      [idle.replace('tester', 'benri')],
+      [idle.replace('tester', 'root')],
+      [idle.replace('tester', 'a;echo')],
+      [idle.slice(0, -1)],
+      [`${idle} extra`],
+    ]) {
+      expect(parsePersonalRelay(records)).toEqual({ state: 'unverified' });
+    }
+  });
+});
 
 describe('buildSshInvocation', () => {
   it('builds standard ssh invocation with multiplexing and custom port/key', () => {
@@ -827,5 +861,56 @@ describe('parseOrcaSnapshot & computeOverallHealth', () => {
     ]) {
       expect(parseClientDocumentId(JSON.stringify({ client_id: clientId }))).toBeNull();
     }
+  });
+});
+
+describe('shared GitHub boundaries', () => {
+  const redirect = 'http://127.0.0.1:32145/github/callback';
+  const state = 'x'.repeat(43);
+  const install = 'https://github.com/apps/fixture/installations/new';
+  const query = new URLSearchParams();
+  for (const [key, val] of [
+    ['client_id', 'fixture'],
+    ['redirect_uri', redirect],
+    ['code_challenge', 'z'.repeat(43)],
+    ['code_challenge_method', 'S256'],
+    ['state', state],
+  ])
+    query.set(key, val);
+  const authorize = `https://github.com/login/oauth/authorize?${query}`;
+  const ref = { branch: 'ui/timeout', commit: '1'.repeat(40), id: '2'.repeat(32) };
+  it('opens only GitHub setup URLs bound to the current desktop listener', () => {
+    expect(setupLinks({ install, authorize }, redirect)?.state).toBe(state);
+    expect(setupLinks({ install, authorize }, redirect.replace('32145', '32146'))).toBeNull();
+    for (const bad of [
+      authorize.replace('github.com', 'github.com.example.org'),
+      authorize.replace('S256', 'plain'),
+      `${authorize}&state=other`,
+      `${authorize}&redirect_uri=extra`,
+    ]) {
+      expect(setupLinks({ install, authorize: bad }, redirect)).toBeNull();
+    }
+    expect(
+      setupLinks({ install: install.replace('github.com', 'evil.test'), authorize }, redirect)
+    ).toBeNull();
+  });
+  it('projects only approved fields and rejects malformed grants and refs', () => {
+    const status = {
+      ...ref,
+      state: 'connected',
+      repository: 'team/app',
+      admin: false,
+      operations: ['fetch', 'push'],
+      agents: [],
+    };
+    expect(githubStatus({ ...status, secret: 'fixture', token: 'fixture' }, true)).toEqual(status);
+    expect(githubStatus({ ...status, operations: ['push'] }, true)).toBeNull();
+    expect(githubStatus({ ...status, repository: 'team/..' }, true)).toBeNull();
+    expect(validPublish({ ...ref, action: 'push' })).toBe(true);
+    for (const branch of ['-f', 'a:main', 'x.lock', 'a..b', 'x/*', 'HEAD', 'a\nb']) {
+      expect(validPublish({ ...ref, action: 'push', branch })).toBe(false);
+    }
+    expect(validPublish({ ...ref, action: 'pull', title: 'Title', base: ref.branch })).toBe(false);
+    expect(validPublish({ ...ref, action: 'approve', session: '../other', turn: 'x' })).toBe(false);
   });
 });

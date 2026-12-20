@@ -8,6 +8,7 @@ import {
   Server,
 } from 'lucide-react';
 import { findMatchingSshHost } from './project-settings-fields';
+import { SharedRelaySettings } from './SharedRelaySettings';
 import type { SettingsProps } from './use-project-settings';
 
 function TailscalePeers({ settings }: SettingsProps) {
@@ -369,6 +370,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
           <span className="field-hint">Leave fields blank to use your SSH defaults.</span>
         )}
       </div>
+      <SharedRelaySettings settings={settings} />
       <button className="settings-next" type="button" onClick={() => setSection('workspaces')}>
         <FolderGit2 size={16} /> Configure Git or Orca workspaces <ChevronRight size={15} />
       </button>

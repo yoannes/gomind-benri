@@ -34,7 +34,7 @@ import {
   worktreeLink,
   worktreeRows,
 } from './orca-values';
-import { type ExecResult, execLocal, execRemote, shellQuote } from './ssh';
+import { type ExecResult, execLocal, execRemote, sharedRepository, shellQuote } from './ssh';
 
 const ORCA_MARKERS = {
   BIN: '___BENRI_ORCA_BIN___',
@@ -172,7 +172,13 @@ if [ -z "$ORCA_BIN" ]; then echo "Orca CLI not found on remote host" >&2; exit 1
   if (!res.ok && !res.stdout) {
     return { repos: [], error: res.error ?? 'Failed to list Orca projects over SSH' };
   }
-  return parseOrcaReposJson(res.stdout || res.stderr);
+  const result = parseOrcaReposJson(res.stdout || res.stderr);
+  if (!input.sharedRelay) return result;
+  const root = sharedRepository(input);
+  return {
+    ...result,
+    repos: result.repos.filter((repo) => repo.path?.replace(/\/+$/, '') === root),
+  };
 }
 
 // Keep the preflight and the write on the same explicitly selected Orca host.

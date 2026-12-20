@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasControlCharacters } from '../../src/shared/control-characters';
+import { validSharedProfile } from '../../src/shared/shared-relay';
 import type { ProjectConfig, ProjectInput } from '../../src/shared/types';
 
 /** Safe to show during recovery. Never include the contents of the file. */
@@ -113,6 +114,21 @@ function assertProjects(value: unknown): asserts value is ProjectConfig[] {
   }
 }
 
+function validSharedPath(input: Partial<ProjectInput>) {
+  const root = input.repositoryPath || input.orcaRepoPath;
+  if (typeof root !== 'string' || input.orcaMode === 'local-environment') return false;
+  const path = root.trim().replace(/\/+$/, '');
+  return (
+    path.startsWith('/') &&
+    new TextEncoder().encode(path).length <= 4096 &&
+    !hasControlCharacters(path) &&
+    path
+      .split('/')
+      .slice(1)
+      .every((part) => part && part !== '.' && part !== '..')
+  );
+}
+
 function isProject(value: unknown): value is ProjectConfig {
   if (!value || typeof value !== 'object') return false;
   const p = value as Partial<ProjectConfig>;
@@ -121,6 +137,7 @@ function isProject(value: unknown): value is ProjectConfig {
       (field) => typeof field === 'string' && field.trim() !== ''
     ) &&
     (p.connectionType === 'ssh' || p.connectionType === 'tailscale') &&
+    (p.sharedRelay === undefined || (validSharedProfile(p.sharedRelay) && validSharedPath(p))) &&
     Number.isFinite(p.pollIntervalSec) &&
     (p.sshPort === undefined || Number.isFinite(p.sshPort)) &&
     (p.useTailscaleSsh === undefined || typeof p.useTailscaleSsh === 'boolean') &&
@@ -180,11 +197,24 @@ function assignedAccounts(input: ProjectInput) {
   };
 }
 
+function validateShared(input: ProjectInput, repositoryPath: string | undefined) {
+  if (input.sharedRelay !== undefined) {
+    if (!validSharedProfile(input.sharedRelay))
+      throw new Error('Check your shared Git name, email, editor and time zone.');
+    if (!validSharedPath({ ...input, repositoryPath })) {
+      throw new Error(
+        'Shared mode needs a repository path or a selected remote Orca project in Workspaces.'
+      );
+    }
+  }
+}
+
 function sanitizeInput(input: ProjectInput): ProjectInput {
   const repositoryPath = optional(input.repositoryPath);
   if (repositoryPath && (!repositoryPath.startsWith('/') || hasControlCharacters(repositoryPath))) {
     throw new Error('Enter the absolute repository path on the project server.');
   }
+  validateShared(input, repositoryPath);
   const poll = Number.isFinite(input.pollIntervalSec)
     ? Math.max(5, Math.min(300, Math.round(input.pollIntervalSec)))
     : 5;
@@ -200,6 +230,7 @@ function sanitizeInput(input: ProjectInput): ProjectInput {
         : undefined,
     sshIdentityFile: optional(input.sshIdentityFile),
     useTailscaleSsh: Boolean(input.useTailscaleSsh),
+    sharedRelay: input.sharedRelay,
     repositoryPath,
     orcaBinaryPath: optional(input.orcaBinaryPath),
     ...workspaceOptions(input),

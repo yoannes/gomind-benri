@@ -172,7 +172,7 @@ export class TaskWorkspaceService {
   > &
     Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent' | 'applyWorkspaceTerminal'>>;
   private readonly relay?: Pick<RelayManager, 'listAccounts'> &
-    Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent'>>;
+    Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent' | 'sharedEvent'>>;
 
   constructor(
     getProject: (id: string) => ProjectConfig | undefined,
@@ -197,7 +197,9 @@ export class TaskWorkspaceService {
       const { provider, root } = target;
       const [skills, agents] = await Promise.all([
         listProjectSkills(project, root),
-        provider === 'orca' ? installedOrcaAgents(project, root) : installedCliAgents(project),
+        provider === 'orca' && !project.sharedRelay
+          ? installedOrcaAgents(project, root)
+          : installedCliAgents(project),
       ]);
       return { ok: true, provider, root, skills, agents: agents.filter(isSkillName), error: null };
     } catch (err) {
@@ -283,6 +285,11 @@ export class TaskWorkspaceService {
     const relayReady = Boolean(
       this.relay?.isConnected?.(project.id) && this.relay?.startBenriAgent
     );
+    if (project.sharedRelay && (!relayReady || !skill.accountId || skill.runtime === 'orca')) {
+      throw new Error(
+        'Shared mode requires a connected Benri relay and your selected AI provider account.'
+      );
+    }
     const orca = shouldUseOrca(target, ws, skill, relayReady, worktreeId);
     const environment = await accountEnvironment(project, skill, this.relay);
     checkProject();
@@ -355,6 +362,17 @@ export class TaskWorkspaceService {
     return operation;
   }
 
+  private async validateCreationSkill(
+    project: ProjectConfig,
+    config: WorkflowConfig,
+    skill?: SkillSelection
+  ) {
+    if (skill !== undefined) {
+      validateSkill(config, skill);
+      if (project.sharedRelay) await accountEnvironment(project, skill, this.relay);
+    }
+  }
+
   private async run(
     project: ProjectConfig,
     taskId: string,
@@ -365,8 +383,7 @@ export class TaskWorkspaceService {
     if (!canCreateTaskWorkspace(task, config)) {
       return { ok: false, error: 'The current workflow does not allow creation for this task.' };
     }
-    if (skill !== undefined) validateSkill(config, skill);
-
+    await this.validateCreationSkill(project, config, skill);
     const target = await prepareWorkspace(project, config, repoId);
     if (this.getProject(project.id)?.updatedAt !== project.updatedAt) {
       return { ok: false, error: 'Project settings changed. Check the repository and try again.' };
@@ -414,6 +431,7 @@ export class TaskWorkspaceService {
       };
     }
 
+    if (project.sharedRelay) await this.relay?.sharedEvent?.(project, linked.path, 'created');
     return this.finishCreation(
       project,
       taskId,

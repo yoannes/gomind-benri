@@ -86,6 +86,15 @@ function agentLabel(id: string): string {
   return provider ? providerLabel(provider) : id;
 }
 
+function agentAccount(project: ProjectConfig, agent: string, selectedAccount: string) {
+  const provider = PROVIDER_KINDS.find((p) => p === agent);
+  const privateId = provider && project[`${provider}AccountId`];
+  const accountId = project.sharedRelay ? privateId || '' : selectedAccount;
+  const privateLabel = provider && project[`${provider}AccountLabel`];
+
+  return { provider, privateId, accountId, privateLabel };
+}
+
 export function WorkspaceLauncher({
   target,
   skill,
@@ -106,6 +115,7 @@ export function WorkspaceLauncher({
   const task = skill?.target.task ?? target.task;
 
   const initialRuntime = (): SessionRuntime => {
+    if (project.sharedRelay) return 'benri';
     const saved = readSavedRuntime();
     if (saved === 'orca' && orcaAvailable) return 'orca';
     if (saved === 'benri' && relayConnected) return 'benri';
@@ -120,7 +130,7 @@ export function WorkspaceLauncher({
   const [agentTitle, setAgentTitle] = useState('');
   const [command, setCommand] = useState('');
   const [agent, setAgent] = useState<string>('claude');
-  const [accountId, setAccountId] = useState('');
+  const [selectedAccount, setAccountId] = useState('');
   const [prompt, setPrompt] = useState('');
   const [catalog, setCatalog] = useState<WorkspaceAgentCatalogResult | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -172,7 +182,8 @@ export function WorkspaceLauncher({
         : [...PROVIDER_KINDS];
   }
 
-  const effectiveOrcaAvailable = catalog ? catalog.orcaAvailable : orcaAvailable;
+  const effectiveOrcaAvailable =
+    !project.sharedRelay && (catalog ? catalog.orcaAvailable : orcaAvailable);
   const availableAgents: string[] = agentOptions();
 
   useEffect(() => {
@@ -190,10 +201,11 @@ export function WorkspaceLauncher({
     setError(null);
   };
 
-  const provider = PROVIDER_KINDS.find((p) => p === agent);
-  const privateId = provider && project[`${provider}AccountId`];
-  const privateLabel = provider && project[`${provider}AccountLabel`];
-
+  const { provider, privateId, accountId, privateLabel } = agentAccount(
+    project,
+    agent,
+    selectedAccount
+  );
   const runtimeReady = runtime === 'benri' ? relayConnected : effectiveOrcaAvailable;
   const canSubmit =
     !submitting &&
@@ -201,6 +213,7 @@ export function WorkspaceLauncher({
     (kind === 'terminal' ||
       (!catalogLoading &&
         availableAgents.includes(agent) &&
+        (!project.sharedRelay || Boolean(accountId)) &&
         (runtime === 'orca' || prompt.trim().length > 0)));
 
   async function startSkill(selection: SkillSelection) {
@@ -316,7 +329,11 @@ export function WorkspaceLauncher({
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
               >
-                <option value="">Server default</option>
+                {project.sharedRelay ? (
+                  !privateId && <option value="">Select an account in AI providers</option>
+                ) : (
+                  <option value="">Server default</option>
+                )}
                 {privateId && <option value={privateId}>{privateLabel || 'Benri account'}</option>}
               </select>
             </div>

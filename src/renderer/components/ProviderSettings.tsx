@@ -41,7 +41,7 @@ export function ProviderSettings({ settings }: SettingsProps) {
             <ArrowLeft size={14} /> Project &amp; server
           </button>
         </div>
-      ) : !gomindStatus?.connected || relayAccountsRequiresAuth ? (
+      ) : !initial.sharedRelay && (!gomindStatus?.connected || relayAccountsRequiresAuth) ? (
         <div className="settings-card">
           <p>
             Sign in with your Gomind account first so Benri can isolate your private Claude, Codex,
@@ -65,7 +65,7 @@ export function ProviderSettings({ settings }: SettingsProps) {
               {initial.sshUser && `${initial.sshUser}@`}
               {initial.serverAddress}
             </strong>
-            {gomindStatus.user && (
+            {!initial.sharedRelay && gomindStatus?.user && (
               <>
                 <span aria-hidden="true">·</span>
                 <User size={13} />
@@ -74,8 +74,9 @@ export function ProviderSettings({ settings }: SettingsProps) {
             )}
           </div>
           <p>
-            Your Claude, Codex, and Antigravity accounts on this server are private to your Gomind
-            user and separate from regular CLI logins.
+            {initial.sharedRelay
+              ? 'Accounts follow your SSH login. Trusted teammates with shell access can read files owned by benri.'
+              : 'Your Claude, Codex, and Antigravity accounts on this server are private to your Gomind user and separate from regular CLI logins.'}
           </p>
           {relayAccountsError && (
             <div className="test-result fail" role="alert">

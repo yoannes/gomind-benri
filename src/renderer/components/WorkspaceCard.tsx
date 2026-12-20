@@ -50,6 +50,7 @@ import {
 } from '../../shared/workflow';
 import { sessionTitle, standaloneAgents } from '../workspace-sessions';
 import { PullRequestChip } from './PullRequestChip';
+import { SharedActivityButton } from './SharedActivity';
 import { ContainerHealthBadge, TaskPriorityBadge } from './StatusBadge';
 
 interface Props {
@@ -819,6 +820,11 @@ export function WorkspaceCard({
             {renderTaskActions()}
             {renderWorkspaceLinks()}
             {renderToggles()}
+            <SharedActivityButton
+              target={{ projectId, workspaceId: workspace.id }}
+              path={workspace.path}
+              name={workspace.name}
+            />
           </div>
         </div>
 

@@ -1,17 +1,17 @@
 mod depend;
-mod preflight;
+pub(crate) mod preflight;
 mod verdict;
 mod worker;
 
 use crate::accounts::AccountManager;
-use crate::protocol::{home_dir, random_hex, send, sha256_hex, unix_ts_secs, which, SHUTDOWN};
+use crate::protocol::{random_hex, send, sha256_hex, unix_ts_secs, which, SHUTDOWN};
 use crate::sessions::{
     ensure_dir_0700, force_stop_agent_session, is_pid_alive, provider_cli_name,
     spawn_detached_worker, validate_worktree_path, wait_stop, write_json_atomic,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +36,7 @@ pub fn is_autopilot_run_id(id: &str) -> bool {
 }
 
 pub(super) fn autopilot_root() -> PathBuf {
-    home_dir().join(".local/share/benri/autopilot")
+    crate::shared::storage("autopilot")
 }
 
 pub(super) fn run_dir_for(run_id: &str) -> Result<PathBuf, String> {
@@ -343,18 +343,23 @@ fn validate_skill_step(
     accounts: &AccountManager,
     plan: &AutopilotPlan,
     step: &AutopilotPlanStep,
+    validated: &mut HashSet<String>,
 ) -> Result<bool, String> {
     if !preflight::is_valid_skill_name(&step.skill) {
         return Err(format!("Invalid skill name: {}", step.skill));
     }
     let mut uses_private = false;
     for harness in [&step.harness, &step.evaluator_harness] {
+        // One plan has exactly one selected account per provider.
+        if !validated.insert(harness.clone()) {
+            continue;
+        }
         let bin = provider_cli_name(harness)?;
         if which(bin).is_none() {
             return Err(format!("Install `{bin}` on the project server."));
         }
         let account_id = plan.accounts.get(harness).map(String::as_str).unwrap_or("");
-        if !account_id.trim().is_empty() {
+        if !account_id.trim().is_empty() || crate::shared::owner().is_some() {
             uses_private = true;
             accounts.resolve_account_env(&plan.owner_user_id, harness, account_id)?;
         }
@@ -374,10 +379,13 @@ fn validate_start_plan(
     }
     let repo_root = validate_worktree_path(&plan.repo_root)?;
     let worktree = validate_worktree_path(&plan.worktree_path)?;
+    crate::shared::check_workspace(&repo_root)?;
+    crate::shared::check_workspace(&worktree)?;
     preflight::verify_worktree_belongs_to_repo(&repo_root, &worktree)?;
 
     let mut uses_private = false;
     let plan_snapshot = plan.clone();
+    let mut validated = HashSet::new();
     for step in &mut plan.steps {
         match step.step_type.as_str() {
             "depend_on" => {
@@ -386,7 +394,7 @@ fn validate_start_plan(
             }
             "skill" | "" => {
                 step.step_type = "skill".to_string();
-                if validate_skill_step(accounts, &plan_snapshot, step)? {
+                if validate_skill_step(accounts, &plan_snapshot, step, &mut validated)? {
                     uses_private = true;
                 }
             }

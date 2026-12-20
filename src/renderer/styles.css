@@ -984,6 +984,7 @@ tbody tr:hover {
 }
 
 .field input[type="text"],
+.field input[type="email"],
 .field input[type="number"],
 .field select {
   background: var(--bg-input);

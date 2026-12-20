@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AutopilotDependencyTarget, AutopilotRunInfo } from '../../src/shared/autopilot';
+import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
@@ -35,6 +36,7 @@ import {
   parseTerminalReceipt,
   parseTerminalScreenJson,
 } from './orca';
+import { REMOTE_RELAY_BIN, REMOTE_RELAY_DIR, REMOTE_RELAY_SHA } from './personal-relay';
 import {
   isRelayMessageId,
   relayAgent,
@@ -49,12 +51,11 @@ import {
   execRemote,
   execRemoteWithStdin,
   getAugmentedEnv,
+  sharedBinary,
+  sharedBridge,
+  sharedSocket,
   shellQuote,
 } from './ssh';
-
-const REMOTE_RELAY_DIR = '$HOME/.local/share/benri';
-const REMOTE_RELAY_BIN = '$HOME/.local/share/benri/benri-relay';
-const REMOTE_RELAY_SHA = '$HOME/.local/share/benri/benri-relay.sha256';
 
 export const RELAY_VERSION = '2.8.2';
 
@@ -80,6 +81,9 @@ export function getRelayServerKey(
     | 'sshPort'
     | 'sshIdentityFile'
     | 'useTailscaleSsh'
+    | 'sharedRelay'
+    | 'repositoryPath'
+    | 'orcaRepoPath'
   >
 ): string {
   return JSON.stringify([
@@ -89,6 +93,7 @@ export function getRelayServerKey(
     project.sshPort ?? 22,
     (project.sshIdentityFile ?? '').trim(),
     Boolean(project.useTailscaleSsh),
+    project.sharedRelay ? [project.repositoryPath, project.orcaRepoPath] : null,
   ]);
 }
 
@@ -101,6 +106,9 @@ export function getRelayAccountsCacheKey(
     | 'sshPort'
     | 'sshIdentityFile'
     | 'useTailscaleSsh'
+    | 'sharedRelay'
+    | 'repositoryPath'
+    | 'orcaRepoPath'
   >,
   ownerUserId: string
 ): string {
@@ -203,6 +211,7 @@ function parseRemoteInfo(stdout: string) {
 
 class ProjectRelayConnection {
   private proc: ChildProcessWithoutNullStreams | null = null;
+  private generation = 0;
   private stopped = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempt = 0;
@@ -238,16 +247,12 @@ class ProjectRelayConnection {
 
   updateProject(next: ProjectConfig): boolean {
     const connChanged =
-      next.connectionType !== this.project.connectionType ||
-      next.serverAddress !== this.project.serverAddress ||
-      next.sshUser !== this.project.sshUser ||
-      next.sshPort !== this.project.sshPort ||
-      next.sshIdentityFile !== this.project.sshIdentityFile ||
-      next.useTailscaleSsh !== this.project.useTailscaleSsh;
-
+      getRelayServerKey(next) !== getRelayServerKey(this.project) ||
+      JSON.stringify(next.sharedRelay) !== JSON.stringify(this.project.sharedRelay);
     this.project = next;
 
     if (connChanged) {
+      this.activeRemoteSubs.clear();
       this.restart();
       return true;
     }
@@ -317,6 +322,7 @@ class ProjectRelayConnection {
   }
 
   private teardownProc(): void {
+    this.generation++;
     const p = this.proc;
     this.proc = null;
     for (const [id, pending] of this.pendingRpcs.entries()) {
@@ -391,12 +397,31 @@ class ProjectRelayConnection {
     });
   }
 
-  private async ensureInstalled(): Promise<{
+  private async probeShared() {
+    const probe = await execRemote(
+      { ...this.project, sharedRelay: undefined },
+      `test -x ${sharedBinary} && test -S ${sharedSocket}`,
+      12000
+    );
+    return {
+      ok: probe.ok,
+      action: null,
+      binary: null,
+      error: probe.ok
+        ? null
+        : 'Shared relay unavailable. Open Project settings → Project & server to check setup.',
+    };
+  }
+
+  private async ensureInstalled(generation: number): Promise<{
     ok: boolean;
     action: 'installed' | 'updated' | 'up-to-date' | null;
     binary: RelayBinaryInfo | null;
     error: string | null;
   }> {
+    if (this.project.sharedRelay) {
+      return this.probeShared();
+    }
     const checkScript = `
 printf 'UNAME_S=%s\\n' "$(uname -s 2>/dev/null || echo unknown)"
 printf 'UNAME_M=%s\\n' "$(uname -m 2>/dev/null || echo unknown)"
@@ -408,7 +433,7 @@ fi
 `.trim();
 
     const checkRes = await execRemote(this.project, checkScript, 12000);
-    if (!checkRes.ok) {
+    if (generation !== this.generation || !checkRes.ok) {
       return {
         ok: false,
         action: null,
@@ -482,14 +507,31 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
   private async connect(): Promise<void> {
     if (this.stopped) return;
+    const generation = ++this.generation;
+    try {
+      await this.openConnection(generation);
+    } catch {
+      if (this.stopped || generation !== this.generation) return;
+      this.setStatus({
+        state: 'error',
+        error: 'Could not open the server relay. Check the project connection.',
+      });
+      this.scheduleReconnect();
+    }
+  }
+
+  private async openConnection(generation: number) {
     this.setStatus({
+      sharedOwner: undefined,
+      sha256Short: null,
+      installAction: null,
       state: 'connecting',
       version: RELAY_VERSION,
       error: null,
     });
 
-    const installed = await this.ensureInstalled();
-    if (this.stopped) return;
+    const installed = await this.ensureInstalled(generation);
+    if (this.stopped || generation !== this.generation) return;
 
     if (!installed.ok) {
       this.setStatus({
@@ -501,10 +543,10 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     }
 
     const { bin, args } = await buildPersistentSshInvocation(
-      this.project,
-      `exec "${REMOTE_RELAY_BIN}"`
+      { ...this.project, sharedRelay: undefined },
+      this.project.sharedRelay ? sharedBridge(this.project) : `exec "${REMOTE_RELAY_BIN}"`
     );
-    if (this.stopped) return;
+    if (this.stopped || generation !== this.generation) return;
 
     const proc = spawn(bin, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -515,9 +557,19 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
     let stderrTail = '';
 
-    proc.stdout.on('data', (chunk: Buffer) => {
+    const helloTimer = setTimeout(() => {
+      if (this.proc === proc && this.status.state !== 'connected') proc.kill();
+    }, 20000);
+    proc.stdin.on('error', () => {
+      if (this.proc === proc) proc.kill();
+    });
+    proc.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       if (this.proc !== proc) return;
-      this.stdoutBuffer += chunk.toString('utf8');
+      this.stdoutBuffer += chunk;
+      if (this.stdoutBuffer.length > 16 * 1024 * 1024) {
+        proc.kill();
+        return;
+      }
       let nl = this.stdoutBuffer.indexOf('\n');
       while (nl !== -1) {
         const line = this.stdoutBuffer.slice(0, nl).trim();
@@ -536,6 +588,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     proc.on('error', (err) => {
       if (this.proc !== proc) return;
       this.proc = null;
+      this.teardownProc();
       if (!this.stopped) {
         this.setStatus({ state: 'error', error: err.message });
         this.scheduleReconnect();
@@ -543,9 +596,19 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     });
 
     proc.on('close', (code) => {
+      clearTimeout(helloTimer);
       if (this.proc !== proc) return;
       this.proc = null;
+      this.teardownProc();
       if (!this.stopped) {
+        if (this.project.sharedRelay && code === 77) {
+          this.setStatus({
+            state: 'error',
+            error: 'Shared project access denied. Contact your server administrator.',
+            sharedOwner: undefined,
+          });
+          return;
+        }
         const reason = stderrTail.trim() || `Relay SSH stream closed (exit ${code ?? 'unknown'})`;
         this.setStatus({ state: 'reconnecting', error: reason });
         this.scheduleReconnect();
@@ -597,6 +660,38 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     }
   }
 
+  private onHello(msg: Record<string, unknown>, installAction: RelayStatus['installAction']) {
+    const sharedOwner =
+      this.project.sharedRelay &&
+      typeof msg.sharedOwner === 'string' &&
+      /^ssh-\d+$/.test(msg.sharedOwner)
+        ? msg.sharedOwner
+        : undefined;
+    if (this.project.sharedRelay && !sharedOwner) {
+      this.teardownProc();
+      this.setStatus({
+        state: 'error',
+        error: 'The server does not support authenticated shared sessions.',
+      });
+      return;
+    }
+    this.reconnectAttempt = 0;
+    this.setStatus({
+      state: 'connected',
+      sharedOwner,
+      githubApp: Boolean(sharedOwner && msg.githubApp === true),
+      version: typeof msg.version === 'string' ? msg.version : this.status.version,
+      installAction,
+      error: null,
+      connectedAt: new Date().toISOString(),
+    });
+    void this.configure();
+    // Re-attach any active remote inspector subscriptions after reconnect
+    for (const cmd of this.activeRemoteSubs.values()) {
+      this.sendCommand(cmd);
+    }
+  }
+
   private handleRelayLine(
     line: string,
     installAction: 'installed' | 'updated' | 'up-to-date' | null
@@ -610,19 +705,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
     const type = msg.type;
     if (type === 'hello') {
-      this.reconnectAttempt = 0;
-      this.setStatus({
-        state: 'connected',
-        version: typeof msg.version === 'string' ? msg.version : this.status.version,
-        installAction,
-        error: null,
-        connectedAt: new Date().toISOString(),
-      });
-      void this.configure();
-      // Re-attach any active remote inspector subscriptions after reconnect
-      for (const cmd of this.activeRemoteSubs.values()) {
-        this.sendCommand(cmd);
-      }
+      this.onHello(msg, installAction);
       return;
     }
 
@@ -685,7 +768,17 @@ export class RelayManager {
   private readonly callbacks: ProjectRelayCallbacks;
 
   constructor(callbacks: ProjectRelayCallbacks) {
-    this.callbacks = callbacks;
+    this.callbacks = {
+      ...callbacks,
+      resolveOwnerUserId: async (id) =>
+        this.relays.get(id)?.getProject().sharedRelay
+          ? this.sharedOwner(id)
+          : ((await callbacks.resolveOwnerUserId?.(id)) ?? null),
+      getOwnerUserIdSync: (id) =>
+        this.relays.get(id)?.getProject().sharedRelay
+          ? this.sharedOwner(id)
+          : (callbacks.getOwnerUserIdSync?.(id) ?? null),
+    };
     this.relayCallbacks = {
       onStatus: (projectId, status) => {
         this.callbacks.onStatus(projectId, status);
@@ -706,6 +799,62 @@ export class RelayManager {
         this.callbacks.onAccountLoginEvent?.(event);
       },
     };
+  }
+
+  sharedOwner(projectId: string) {
+    const status = this.relays.get(projectId)?.getStatus();
+    return status?.state === 'connected' ? (status.sharedOwner ?? null) : null;
+  }
+
+  restartShared(projectId: string) {
+    const relay = this.relays.get(projectId);
+    if (relay?.getProject().sharedRelay) relay.restart();
+  }
+
+  async github(
+    project: ProjectConfig,
+    request: Record<string, unknown>,
+    timeout: number
+  ): Promise<unknown> {
+    const relay = this.relays.get(project.id);
+    const owner = this.sharedOwner(project.id);
+    if (!project.sharedRelay || relay?.getProject() !== project || !owner) return null;
+    if (!relay.getStatus().githubApp) return { ok: false, code: 'update' };
+    const result = await relay.callRpc({ ...request, type: 'shared_github' }, timeout);
+    if (relay.getProject() !== project || this.sharedOwner(project.id) !== owner) return null;
+    return result;
+  }
+
+  async stagedDiff(project: ProjectConfig, workspace: string) {
+    const relay = this.relays.get(project.id);
+    if (!project.sharedRelay || relay?.getProject() !== project || !this.sharedOwner(project.id))
+      return null;
+    const result = await relay
+      .callRpc({ type: 'shared_staged', workspace }, 8000)
+      .catch(() => null);
+    if (relay.getProject() !== project || !this.sharedOwner(project.id)) return null;
+    return typeof result === 'string' && result.length <= 1048576 ? result : null;
+  }
+
+  async activity(project: ProjectConfig, workspace: string | null) {
+    const relay = this.relays.get(project.id);
+    if (!project.sharedRelay || relay?.getProject() !== project || !this.sharedOwner(project.id))
+      return null;
+    const result = await relay
+      .callRpc({ type: 'shared_snapshot', workspace }, 8000)
+      .catch(() => null);
+    if (relay.getProject() !== project || !this.sharedOwner(project.id)) return null;
+    return sharedActivity(result);
+  }
+
+  async sharedEvent(project: ProjectConfig, workspace: string, action: SharedEvent['action']) {
+    const relay = this.relays.get(project.id);
+    if (!project.sharedRelay || relay?.getProject() !== project || !this.sharedOwner(project.id))
+      return false;
+    const recorded = await relay
+      .callRpc({ type: 'shared_event', workspace, action }, 8000)
+      .catch(() => null);
+    return recorded === true && relay.getProject() === project && !!this.sharedOwner(project.id);
   }
 
   private bumpAccountsGen(key: string): number {
@@ -889,12 +1038,13 @@ export class RelayManager {
     if (!ownerUserId) {
       return {
         ok: false,
-        requiresAuth: true,
+        requiresAuth: !relay.getProject().sharedRelay,
         ownerUserId: null,
         providers: emptyProviders,
         accounts: [],
-        error:
-          'Sign in with Gomind on this project to manage your private AI accounts on this server.',
+        error: relay.getProject().sharedRelay
+          ? 'Connect to the shared relay to manage your accounts.'
+          : 'Sign in with Gomind on this project to manage your private AI accounts on this server.',
       };
     }
 

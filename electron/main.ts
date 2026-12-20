@@ -6,6 +6,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
+import type { SharedSetupResult } from '../src/shared/shared-relay';
 import { isSkillName } from '../src/shared/skills';
 import type {
   AccountLoginEvent,
@@ -17,6 +18,7 @@ import type {
   InspectorStreamEvent,
   InspectorSubscribeRequest,
   OrcaAgentInfo,
+  ProjectConfig,
   ProjectInput,
   ProjectSnapshot,
   ProjectTasksSnapshot,
@@ -36,6 +38,7 @@ import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
 import { AutopilotService } from './services/autopilot';
 import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
+import { GitHubService, type GitHubTarget } from './services/github';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
 import { relaunchMacDevBundle } from './services/mac-dev-bundle';
@@ -50,9 +53,11 @@ import {
   sendAgentMessage,
 } from './services/orca';
 import { readPendingChat } from './services/orca-pending-chat';
+import { usesPersonalRelay } from './services/personal-relay';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
+import { cleanupPersonalRelay, sharedSetup, validMembers } from './services/shared-setup';
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
 import { ProjectFileError, ProjectStore } from './services/store';
 import { listTailscalePeers } from './services/tailscale';
@@ -65,6 +70,7 @@ let mainWindow: BrowserWindow | null = null;
 let store: ProjectStore;
 let monitor: FactoryMonitor;
 let relayManager: RelayManager;
+let github: GitHubService;
 let gomindAuth: GomindAuthService;
 let gomindTasks: GomindTasksService;
 // Closing the last macOS window suspends polling without changing this preference.
@@ -153,6 +159,7 @@ function applyAutoRefresh(): void {
 }
 
 function stopServices(): void {
+  github?.stop();
   monitor?.stop();
   gomindTasks?.stop();
   relayManager?.stopAll();
@@ -164,7 +171,8 @@ function resolveWorkspace(projectId: string, workspaceId: string) {
   const snapshot = project && monitor.getAllSnapshots()[project.id];
   const workspace = snapshot?.workspaces.find((ws) => ws.id === workspaceId);
   if (!project || !workspace?.path) return null;
-  const orcaAvailable = !project.repositoryPath && Boolean(snapshot?.orcaRuntime.running);
+  const orcaAvailable =
+    !project.sharedRelay && !project.repositoryPath && Boolean(snapshot?.orcaRuntime.running);
   return { project, workspace, orcaAvailable };
 }
 
@@ -205,7 +213,7 @@ async function startBenriWorkspaceAgent(
   if (!prompt) {
     return { ok: false, error: 'Enter an initial prompt to start a Benri agent chat.' };
   }
-  if (request.accountId) {
+  if (request.accountId || project.sharedRelay) {
     try {
       await accountEnvironment(
         project,
@@ -408,7 +416,223 @@ function registerAutopilotIpcHandlers(): void {
   });
 }
 
+function withPersonalUsage(project: ProjectConfig, result: SharedSetupResult): SharedSetupResult {
+  if (
+    !result.ok ||
+    result.server.personalRelay !== 'idle' ||
+    !usesPersonalRelay(project, store.list())
+  )
+    return result;
+  return { ok: true, server: { ...result.server, personalRelay: 'required' } };
+}
+
+function registerSharedHandlers() {
+  const busy = new Set<string>();
+  const unavailable = { ok: false, error: 'Save a shared project before checking this server.' };
+  ipcMain.handle('shared:inspect', async (event, id: unknown) => {
+    const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
+    if (!project?.sharedRelay) return unavailable;
+    const result = await sharedSetup(
+      project,
+      () => store.get(project.id) === project && isAuthorizedFrame(event)
+    );
+    if (
+      result.ok &&
+      result.server.ready &&
+      result.server.permitted &&
+      !relayManager.isConnected(project.id)
+    )
+      relayManager.restartShared(project.id);
+    return withPersonalUsage(project, result);
+  });
+  ipcMain.handle('shared:configure', async (event, id: unknown, members: unknown) => {
+    const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
+    if (!project?.sharedRelay || !mainWindow) return unavailable;
+    if (!validMembers(members))
+      return {
+        ok: false,
+        error:
+          'Use existing Linux usernames, up to 64 including the installer. Exclude root and benri.',
+      };
+    if (busy.has(project.id))
+      return { ok: false, error: 'A server change is already in progress.' };
+    busy.add(project.id);
+    const current = () => store.get(project.id) === project && isAuthorizedFrame(event);
+    try {
+      const result = await sharedSetup(project, current, {
+        members,
+        confirm: async ({ install, repository, previous }) => {
+          if (!mainWindow) return false;
+          const answer = await dialog.showMessageBox(mainWindow, {
+            type: 'warning',
+            title: 'Benri shared relay',
+            message: install
+              ? 'Set up this shared Linux server?'
+              : 'Replace this project’s member list?',
+            detail: [
+              project.serverAddress,
+              repository,
+              install
+                ? 'Use sudo to create or repair the benri user, benri-access group, /var/lib/benri/workspaces, systemd service and local socket. Existing checkouts keep their ownership.'
+                : 'Use sudo to update the project policy and Linux group.',
+              `Previous members  ${previous.join(', ') || 'None'}`,
+              `New members  ${members.join(', ') || 'Administrator only'}`,
+              'The installing SSH user remains administrator. All members can run commands as benri and access its files, including saved credentials.',
+            ].join('\n\n'),
+            buttons: ['Cancel', install ? 'Set up server' : 'Apply access'],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          return answer.response === 1;
+        },
+      });
+      if (result.ok && current()) {
+        relayManager.restartShared(project.id);
+      }
+      return withPersonalUsage(project, result);
+    } finally {
+      busy.delete(project.id);
+    }
+  });
+  ipcMain.handle('shared:cleanup-personal', async (event, id: unknown) => {
+    const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
+    if (!project?.sharedRelay || !mainWindow) return unavailable;
+    const owner = relayManager.sharedOwner(project.id);
+    if (!owner) return { ok: false, error: 'Connect to the shared relay before cleanup.' };
+    if (busy.has(project.id))
+      return { ok: false, error: 'A server change is already in progress.' };
+    const current = () =>
+      isAuthorizedFrame(event) &&
+      store.get(project.id) === project &&
+      relayManager.sharedOwner(project.id) === owner &&
+      !usesPersonalRelay(project, store.list());
+    busy.add(project.id);
+    try {
+      return await cleanupPersonalRelay(project, owner, current, async (login) => {
+        if (!mainWindow) return false;
+        const answer = await dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          title: 'Clean up personal relay',
+          message: `Remove the personal relay for ${login} on ${project.serverAddress}?`,
+          detail: [
+            'Only these two files will be removed from your SSH account.',
+            '~/.local/share/benri/benri-relay\n~/.local/share/benri/benri-relay.sha256',
+            'Credentials, session history, workspaces and the shared relay stay in place. Other desktops using single-user mode can reinstall the personal relay.',
+          ].join('\n\n'),
+          buttons: ['Cancel', 'Remove files'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        return answer.response === 1;
+      });
+    } finally {
+      busy.delete(project.id);
+    }
+  });
+  ipcMain.handle('shared:staged', async (event, id: unknown, workspaceId: unknown) => {
+    if (!isAuthorizedFrame(event) || typeof id !== 'string' || typeof workspaceId !== 'string')
+      return null;
+    const target = resolveWorkspace(id, workspaceId);
+    if (!target?.project.sharedRelay || !target.workspace.path) return null;
+    const result = await relayManager.stagedDiff(target.project, target.workspace.path);
+    const current = resolveWorkspace(id, workspaceId);
+    return current?.project === target.project &&
+      current.workspace.path === target.workspace.path &&
+      isAuthorizedFrame(event)
+      ? result
+      : null;
+  });
+  ipcMain.handle('shared:activity', async (event, id: unknown, workspaceId: unknown) => {
+    if (
+      !isAuthorizedFrame(event) ||
+      typeof id !== 'string' ||
+      (workspaceId !== null && typeof workspaceId !== 'string')
+    )
+      return null;
+    const project = store.get(id);
+    if (!project?.sharedRelay) return null;
+    const path = workspaceId === null ? null : resolveWorkspace(id, workspaceId)?.workspace.path;
+    if (path === undefined) return null;
+    const result = await relayManager.activity(project, path);
+    return store.get(id) === project ? result : null;
+  });
+}
+
+function githubTarget(
+  event: Electron.IpcMainInvokeEvent,
+  id: unknown,
+  workspace?: unknown
+): GitHubTarget | null {
+  if (typeof id !== 'string' || !isAuthorizedFrame(event) || !mainWindow) return null;
+  const project = store.get(id);
+  const owner = relayManager.sharedOwner(id);
+  if (!project?.sharedRelay || !owner) return null;
+  const selected =
+    typeof workspace === 'string' ? resolveWorkspace(id, workspace)?.workspace.path : undefined;
+  if (workspace !== undefined && !selected) return null;
+  const current = () =>
+    isAuthorizedFrame(event) &&
+    store.get(id) === project &&
+    relayManager.sharedOwner(id) === owner &&
+    (typeof workspace !== 'string' || resolveWorkspace(id, workspace)?.workspace.path === selected);
+  return {
+    project,
+    current,
+    workspace: selected ?? undefined,
+    open: async (url) => {
+      if (current()) await shell.openExternal(url);
+    },
+    confirm: async (message, detail, button, alternative) => {
+      if (!current() || !mainWindow) return 0;
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        title: 'Benri · GitHub',
+        message,
+        detail,
+        buttons: ['Cancel', button, ...(alternative ? [alternative] : [])],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return current() ? answer.response : 0;
+    },
+  };
+}
+
+function registerGitHubHandlers() {
+  const unavailable = {
+    ok: false,
+    code: 'offline',
+    error: 'Connect to the shared relay and refresh this project.',
+  };
+  ipcMain.handle('github:status', (event, id: unknown, workspace: unknown) => {
+    const target = githubTarget(event, id, workspace);
+    return target ? github.status(target) : unavailable;
+  });
+  ipcMain.handle(
+    'github:connect',
+    (event, id: unknown, repository: unknown, level: unknown, prior: unknown) => {
+      const target = githubTarget(event, id);
+      return target ? github.connect(target, repository, level, prior) : unavailable;
+    }
+  );
+  ipcMain.handle('github:cancel', (event, id: unknown) => {
+    if (isAuthorizedFrame(event) && typeof id === 'string') github.cancel(id);
+  });
+  for (const action of ['disconnect', 'fetch'] as const) {
+    ipcMain.handle(`github:${action}`, (event, id: unknown, attempt: unknown) => {
+      const target = githubTarget(event, id);
+      return target ? github.operation(target, action, attempt) : unavailable;
+    });
+  }
+  ipcMain.handle('github:publish', (event, id: unknown, workspace: unknown, request: unknown) => {
+    const target = githubTarget(event, id, workspace);
+    return target?.workspace ? github.publish(target, request) : unavailable;
+  });
+}
+
 function registerIpcHandlers(): void {
+  registerGitHubHandlers();
+  registerSharedHandlers();
   ipcMain.handle('projects:list', () => store.list());
 
   ipcMain.handle('projects:add', (_event, input: ProjectInput, presetId?: string) => {
@@ -421,6 +645,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('projects:update', (_event, id: string, input: ProjectInput) => {
+    github.cancel(id);
     const updated = store.update(id, input);
     relayManager.syncProjects(store.list());
     monitor.syncSchedules();
@@ -431,6 +656,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('projects:delete', (_event, id: string) => {
+    github.cancel(id);
     const ok = store.delete(id);
     gomindAuth.deleteProject(id);
     relayManager.syncProjects(store.list());
@@ -1012,6 +1238,7 @@ function startApplication(): void {
     );
     monitor.setAutopilotRunsProvider((projectId) => relayManager.listAutopilotRuns(projectId));
 
+    github = new GitHubService(relayManager);
     registerIpcHandlers();
     openMainWindow();
     installAppUpdates();

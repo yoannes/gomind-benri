@@ -150,7 +150,8 @@ export function useDashboard() {
   );
   const canLaunchSessions = Boolean(
     snapshot?.connected &&
-      (snapshot.relay?.state === 'connected' || (!direct && snapshot.orcaRuntime.running))
+      (snapshot.relay?.state === 'connected' ||
+        (!selectedProject?.sharedRelay && !direct && snapshot.orcaRuntime.running))
   );
   const launchTarget =
     pendingLaunch &&

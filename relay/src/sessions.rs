@@ -2,8 +2,7 @@ mod queue;
 mod transcript;
 use crate::accounts::AccountManager;
 use crate::protocol::{
-    augmented_path, home_dir, random_hex, send, sha256_hex, strip_ansi, unix_ts_secs, which,
-    SHUTDOWN,
+    augmented_path, random_hex, send, sha256_hex, strip_ansi, unix_ts_secs, which, SHUTDOWN,
 };
 use queue::Queue;
 use serde::{Deserialize, Serialize};
@@ -49,14 +48,20 @@ fn is_valid_session_id(id: &str, prefix: &str) -> bool {
 }
 
 fn sessions_root() -> PathBuf {
-    home_dir().join(".local/share/benri/sessions")
+    crate::shared::storage("sessions")
 }
 
 pub(crate) fn session_dir_for(id: &str) -> Result<PathBuf, String> {
     if !is_benri_agent_id(id) && !is_benri_terminal_handle(id) {
         return Err("Invalid Benri session ID.".to_string());
     }
-    Ok(sessions_root().join(id))
+    let dir = sessions_root().join(id);
+    if let Some(owner) = crate::shared::owner() {
+        if !read_meta(&dir).is_some_and(|m| m.id == id && is_session_owned_by(&m, &owner)) {
+            return Err("Session is unavailable for this member.".to_owned());
+        }
+    }
+    Ok(dir)
 }
 
 pub(crate) fn ensure_dir_0700(path: &Path) -> Result<(), String> {
@@ -204,6 +209,12 @@ fn term_socket_dir() -> PathBuf {
 }
 
 fn term_socket_path(dir: &Path) -> PathBuf {
+    if crate::shared::owner().is_some() {
+        return term_socket_dir().join(format!(
+            "{}.sock",
+            sha256_hex(dir.as_os_str().as_encoded_bytes())
+        ));
+    }
     let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("term");
     term_socket_dir().join(format!("{}.sock", name))
 }
@@ -250,6 +261,14 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 fn read_meta(dir: &Path) -> Option<SessionMeta> {
     let raw = fs::read_to_string(meta_path(dir)).ok()?;
     serde_json::from_str::<SessionMeta>(&raw).ok()
+}
+
+// An approved turn can be replaced as soon as the worker releases the queue
+// lock. Compare the exact snapshot written by write_json_atomic, without
+// rounding a timestamp through a second JSON parse.
+pub(crate) fn still_current(dir: &Path, meta: &SessionMeta) -> bool {
+    serde_json::to_vec_pretty(meta)
+        .is_ok_and(|expected| fs::read(meta_path(dir)).is_ok_and(|current| current == expected))
 }
 
 pub(crate) fn is_pid_alive(pid: i32) -> bool {
@@ -341,7 +360,9 @@ pub(crate) fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Re
     // SAFETY: After fork the callback only calls setsid and returns without allocating.
     unsafe {
         cmd.pre_exec(|| {
-            libc::setsid();
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
@@ -509,6 +530,9 @@ fn read_terminal_preview(dir: &Path) -> Option<String> {
 
 pub fn run_worker(kind: &str, dir_arg: &str) {
     let dir = PathBuf::from(dir_arg);
+    if matches!(kind, "agent" | "autopilot") {
+        crate::shared::watch_worker();
+    }
     match kind {
         "agent" => run_agent_worker(&dir),
         "terminal" => run_terminal_worker(&dir),
@@ -910,14 +934,18 @@ fn run_agent_worker(dir: &Path) {
             record_worker_failure(dir, &mut meta, "Could not confirm the agent stopped.", 1);
             return;
         };
-        match finish_turn(
+        let finished = finish_turn(
             dir,
             &mut meta,
             &mut spec,
             status.code().unwrap_or(1),
             &stderr_tail,
             &mut stream_state,
-        ) {
+        );
+        if finished.is_ok() {
+            crate::shared::github::finish(dir, &meta, &turn);
+        }
+        match finished {
             Ok(true) => continue,
             Ok(false) => break,
             Err(message) => {
@@ -1233,6 +1261,18 @@ fn run_terminal_worker(dir: &Path) {
         };
         // SAFETY: fds contains exactly two initialized pollfd entries, writable for the call.
         let _ = unsafe { libc::poll(fds.as_mut_ptr(), 2, poll_ms) };
+
+        if crate::shared::revoked() {
+            // SAFETY: the forked shell has not been reaped, so its PID
+            // cannot be reused. Closing the PTY below also hangs up the job.
+            unsafe {
+                libc::kill(-child_pid, libc::SIGKILL);
+                libc::kill(child_pid, libc::SIGKILL);
+                libc::waitpid(child_pid, std::ptr::null_mut(), 0);
+            }
+            exit_code = Some(77);
+            break;
+        }
 
         // 1. Drain PTY output
         let pty_eof = drain_pty(master_fd, &mut out_file, &mut buf, || {
@@ -1576,6 +1616,7 @@ pub(crate) fn spawn_agent_session(
         return Err(format!("Install `{}` on the project server.", bin_name));
     }
     let wt = validate_worktree_path(&worktree_path)?;
+    crate::shared::check_workspace(&wt)?;
     if let Some(ref custom_cwd) = exec_cwd {
         validate_worktree_path(custom_cwd)?;
     }
@@ -1585,7 +1626,7 @@ pub(crate) fn spawn_agent_session(
     let env_overrides = accounts.resolve_account_env(&owner_user_id, &provider, &account_id)?;
 
     let session_id = format!("{}{}", AGENT_PREFIX, random_hex(8));
-    let dir = session_dir_for(&session_id)?;
+    let dir = sessions_root().join(&session_id);
     ensure_dir_0700(&sessions_root())?;
     ensure_dir_0700(&dir)?;
 
@@ -1654,6 +1695,7 @@ pub(crate) fn spawn_agent_session(
     let pid = spawn_detached_worker("agent", &dir)?;
     meta.pid = Some(pid);
     write_json_atomic(&meta_path(&dir), &meta)?;
+    crate::shared::started(&meta.worktree_path, "agent");
     Ok((session_id, meta))
 }
 
@@ -1726,6 +1768,7 @@ pub fn handle_agent_send(
                 );
             }
 
+            crate::shared::check_workspace(Path::new(&meta.worktree_path))?;
             if meta.state == "working" {
                 let id = queue.push(text)?;
                 // A detached worker from before the update cannot echo IDs.
@@ -1908,11 +1951,12 @@ pub fn handle_terminal_create(
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
             let wt = validate_worktree_path(&worktree_path)?;
+            crate::shared::check_workspace(&wt)?;
             if command.contains('\0') {
                 return Err("Invalid terminal startup command.".to_string());
             }
             let handle = format!("{}{}", TERMINAL_PREFIX, random_hex(8));
-            let dir = session_dir_for(&handle)?;
+            let dir = sessions_root().join(&handle);
             ensure_dir_0700(&sessions_root())?;
             ensure_dir_0700(&dir)?;
 
@@ -1932,7 +1976,7 @@ pub fn handle_terminal_create(
                 id: handle.clone(),
                 kind: "terminal".to_string(),
                 provider: None,
-                owner_user_id: None,
+                owner_user_id: crate::shared::owner(),
                 account_id: None,
                 title: clean_title,
                 worktree_path: wt.to_string_lossy().into_owned(),
@@ -1963,6 +2007,7 @@ pub fn handle_terminal_create(
             let pid = spawn_detached_worker("terminal", &dir)?;
             meta.pid = Some(pid);
             let _ = write_json_atomic(&meta_path(&dir), &meta);
+            crate::shared::started(&meta.worktree_path, "terminal");
             Ok(json!({ "handle": handle, "meta": meta }))
         };
 

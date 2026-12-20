@@ -1,4 +1,4 @@
-import { Brain, FileCode2, FolderGit2, KeyRound, Server } from 'lucide-react';
+import { Brain, FileCode2, FolderGit2, GitBranch, KeyRound, Server } from 'lucide-react';
 import type React from 'react';
 import {
   useCallback,
@@ -27,6 +27,7 @@ export const sections = [
   { id: 'connection', label: 'Project & server', icon: Server, group: 'Setup' },
   { id: 'workspaces', label: 'Workspaces', icon: FolderGit2, group: null },
   { id: 'providers', label: 'AI providers', icon: KeyRound, group: 'Integrations' },
+  { id: 'github', label: 'GitHub', icon: GitBranch, group: null },
   { id: 'gomind', label: 'Gomind', icon: Brain, group: null },
   { id: 'workflow', label: 'Task workflow', icon: FileCode2, group: null },
 ] as const;
@@ -55,6 +56,7 @@ export function useProjectSettings({
   onSave,
 }: ProjectSettingsProps) {
   const fields = useProjectFields(initial);
+  const [sharedRelay, setSharedRelay] = useState(initial?.sharedRelay);
   const {
     connectionType,
     orcaRepoPath,
@@ -184,6 +186,13 @@ export function useProjectSettings({
     }
   };
 
+  function orcaDiscoveryInput(payload: ProjectInput) {
+    if (!payload.sharedRelay) return payload;
+    if (payload.orcaMode === 'local-environment')
+      throw new Error('Shared mode uses Remote over SSH.');
+    return { ...payload, orcaRepoPath: orcaRepoPath.trim() || repositoryPath.trim() };
+  }
+
   const loadOrcaRepos = async (overrideInput?: ProjectInput) => {
     const payload = overrideInput ?? buildInput();
     if (payload.orcaMode === 'remote-ssh' && !payload.serverAddress) {
@@ -197,7 +206,7 @@ export function useProjectSettings({
     setOrcaReposLoading(true);
     setOrcaReposError(null);
     try {
-      const res = await window.benri.listOrcaRepos(payload);
+      const res = await window.benri.listOrcaRepos(orcaDiscoveryInput(payload));
       setOrcaRepos(res.repos);
       setOrcaReposError(res.error);
     } catch (err) {
@@ -324,6 +333,7 @@ export function useProjectSettings({
   }
 
   function accountFields() {
+    if (Boolean(initial?.sharedRelay) !== Boolean(sharedRelay)) return {};
     const accountLabel = (provider: ProviderKind) => {
       const { id, label } = assigned[provider];
       if (!id) return undefined;
@@ -376,6 +386,7 @@ export function useProjectSettings({
     const cleanedGomindUrl = gomindMcpUrl.trim();
     return {
       ...connectionFields(),
+      sharedRelay,
       ...workspaceFields(),
       gomind:
         cleanedGomindUrl || gomindStatus?.connected
@@ -398,12 +409,14 @@ export function useProjectSettings({
     sshPort,
     sshIdentityFile,
     useTailscaleSsh,
+    sharedRelay,
   ];
   const workspaceSettings = direct
     ? ['repository', repositoryPath]
-    : [orcaMode, orcaBinaryPath, orcaEnvironment, orcaRepoId];
+    : [orcaMode, orcaBinaryPath, orcaEnvironment, orcaRepoId, orcaRepoPath];
   const connectionKey = JSON.stringify([server, workspaceSettings]);
   const values = {
+    github: '',
     server: JSON.stringify(server),
     connection: JSON.stringify([name, pollIntervalSec, server]),
     workspaces: JSON.stringify(workspaceSettings),
@@ -536,6 +549,8 @@ export function useProjectSettings({
   const selectedSection = sections.find((item) => item.id === section) ?? sections[0];
   return {
     ...fields,
+    sharedRelay,
+    setSharedRelay,
     ...gomind,
     ...accounts,
     ...workflow,

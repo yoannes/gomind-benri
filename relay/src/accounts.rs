@@ -305,6 +305,19 @@ impl AccountManager {
             .unwrap_or_default()
     }
 
+    // Connections for the same member have separate dispatchers and
+    // mutexes. Hold a per-owner lock across each read/modify/rename.
+    fn lock_index(owner: &str) -> Result<Option<fs::File>, String> {
+        if crate::shared::owner().is_none() {
+            return Ok(None);
+        }
+        let root = Self::user_accounts_root(owner)?;
+        crate::sessions::ensure_dir_0700(&root)?;
+        let file = fs::File::open(root).map_err(|_| "Cannot open account directory.")?;
+        file.lock().map_err(|_| "Cannot lock account directory.")?;
+        Ok(Some(file))
+    }
+
     fn save_index(&self, owner_user_id: &str, accounts: &[StoredAccount]) -> Result<(), String> {
         let root = Self::user_accounts_root(owner_user_id)?;
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -333,6 +346,9 @@ impl AccountManager {
     ) -> Result<HashMap<String, Option<String>>, String> {
         let acc_id = account_id.trim();
         if acc_id.is_empty() {
+            if crate::shared::owner().is_some() {
+                return Err("Select your account in AI providers for shared mode.".into());
+            }
             return Ok(HashMap::new());
         }
         let safe_owner = sanitize_owner_id(owner_user_id)?;
@@ -363,6 +379,12 @@ impl AccountManager {
                 ));
             }
         };
+        if crate::shared::owner().is_some()
+            && (rec.owner_user_id != safe_owner
+                || Self::inspect_account(&safe_owner, &rec)["loggedIn"] != true)
+        {
+            return Err("Sign in again with your selected AI provider account.".into());
+        }
         Ok(Self::build_provider_env(&rec.provider, &cdir))
     }
 
@@ -731,6 +753,12 @@ impl AccountManager {
             };
             let removed = {
                 let _g = mgr.index_lock.lock().expect("index lock mutex poisoned");
+                let Ok(_lock) = Self::lock_index(&safe_owner) else {
+                    send(
+                        &json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":"Cannot lock account directory."}),
+                    );
+                    return;
+                };
                 let records = mgr.load_index(&safe_owner);
                 let mut found: Option<StoredAccount> = None;
                 let mut remaining = Vec::new();
@@ -900,6 +928,13 @@ impl AccountManager {
             };
 
             let env_overrides = Self::build_provider_env(&rec.provider, &cdir);
+            if !cwd.trim().is_empty() {
+                if let Err(error) = crate::shared::check_workspace(std::path::Path::new(cwd.trim()))
+                {
+                    send(&json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":error}));
+                    return;
+                }
+            }
             let work_dir = (!cwd.trim().is_empty())
                 .then(|| PathBuf::from(cwd.trim()))
                 .filter(|p| p.is_dir());
@@ -1164,6 +1199,12 @@ impl AccountManager {
 
         let record = {
             let _g = self.index_lock.lock().expect("index lock mutex poisoned");
+            let Ok(_lock) = Self::lock_index(&safe_owner) else {
+                send(
+                    &json!({"type":"account_login_event","loginId":login_id,"ownerUserId":safe_owner,"event":"error","error":"Cannot lock account directory."}),
+                );
+                return;
+            };
             let mut records = self.load_index(&safe_owner);
             let found_idx = if !account_id.is_empty() {
                 records.iter().position(|r| r.id == account_id)
@@ -1370,6 +1411,12 @@ impl AccountManager {
                     account_email(&inspected).unwrap_or_else(|| fallback_label(&provider, &acc_id));
                 if label != record.label {
                     let _guard = mgr.index_lock.lock().expect("index lock mutex poisoned");
+                    let Ok(_lock) = Self::lock_index(&owner_id) else {
+                        send(
+                            &json!({"type":"account_login_event","loginId":login_id,"ownerUserId":owner_id,"event":"error","error":"Cannot lock account directory."}),
+                        );
+                        return;
+                    };
                     let mut records = mgr.load_index(&owner_id);
                     if let Some(saved) = records.iter_mut().find(|r| r.id == acc_id) {
                         saved.label = label.clone();

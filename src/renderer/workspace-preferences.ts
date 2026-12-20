@@ -54,6 +54,7 @@ export function projectTargetChanged(before: ProjectConfig, after: ProjectConfig
     'orcaBinaryPath',
   ] as const;
   return (
+    Boolean(before.sharedRelay) !== Boolean(after.sharedRelay) ||
     before.gomind?.mcpUrl !== after.gomind?.mcpUrl ||
     fields.some((field) => before[field] !== after[field])
   );

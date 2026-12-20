@@ -12,7 +12,14 @@ import type {
   AutopilotStartRequest,
   AutopilotStartResult,
 } from './autopilot';
+import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
 import type { PullRequestStatus } from './pull-request';
+import type {
+  PersonalCleanupResult,
+  SharedActivity,
+  SharedProfile,
+  SharedSetupResult,
+} from './shared-relay';
 import type { RepoSkill } from './skills';
 import type { UsageSnapshot } from './usage';
 
@@ -408,6 +415,7 @@ export interface GomindAuthStatus {
 }
 
 export interface ProjectConfig {
+  sharedRelay?: SharedProfile;
   id: string;
   name: string;
   connectionType: ConnectionType;
@@ -686,6 +694,8 @@ type RelayConnectionState =
   | 'error';
 
 export interface RelayStatus {
+  githubApp?: boolean;
+  sharedOwner?: string;
   state: RelayConnectionState;
   version: string | null;
   sha256Short: string | null;
@@ -862,6 +872,22 @@ export interface RepoWorkflowFile {
 }
 
 export interface BenriApi {
+  githubStatus: (id: string, workspaceId?: string) => Promise<GitHubResult<GitHubStatus>>;
+  githubConnect: (
+    id: string,
+    repository: string,
+    level: number,
+    prior: string
+  ) => Promise<GitHubResult>;
+  githubCancel: (id: string) => Promise<void>;
+  githubDisconnect: (id: string, attempt: string) => Promise<GitHubResult>;
+  githubFetch: (id: string, attempt: string) => Promise<GitHubResult>;
+  githubPublish: (id: string, workspaceId: string, request: GitHubPublish) => Promise<GitHubResult>;
+  inspectSharedRelay: (projectId: string) => Promise<SharedSetupResult>;
+  configureSharedRelay: (projectId: string, members: string[]) => Promise<SharedSetupResult>;
+  cleanupPersonalRelay: (projectId: string) => Promise<PersonalCleanupResult>;
+  sharedStagedDiff: (projectId: string, workspaceId: string) => Promise<string | null>;
+  sharedActivity: (projectId: string, workspaceId: string | null) => Promise<SharedActivity | null>;
   listProjects: () => Promise<ProjectConfig[]>;
   addProject: (input: ProjectInput, presetId?: string) => Promise<ProjectConfig>;
   updateProject: (id: string, input: ProjectInput) => Promise<ProjectConfig>;

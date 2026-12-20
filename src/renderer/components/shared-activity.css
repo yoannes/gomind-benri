@@ -1,0 +1,164 @@
+.shared-status,
+.shared-activity-btn {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.shared-activity-btn {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.shared-activity-btn span {
+  max-width: min(240px, 23vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.shared-activity-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.shared-activity-btn:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.shared-activity-panel {
+  margin: auto;
+  width: min(460px, 90vw);
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.shared-activity-panel::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+
+.shared-activity-panel header,
+.shared-timeline li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shared-activity-panel strong {
+  color: var(--text-primary);
+}
+
+.shared-activity-panel h3 {
+  margin: 16px 0 8px;
+  font-size: 12px;
+  color: var(--accent-hover);
+}
+
+.shared-timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.shared-timeline li {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.shared-timeline time {
+  flex: none;
+  font-size: 11px;
+}
+
+.shared-activity-btn[data-warning="true"] {
+  color: var(--amber);
+  border-color: currentColor;
+}
+
+.shared-review {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.shared-review button {
+  margin-top: 8px;
+}
+
+.shared-review pre {
+  white-space: pre-wrap;
+  margin: 10px 0 0;
+  padding: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border-radius: 6px;
+  user-select: text;
+}
+
+.github-actions,
+.github-repo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.github-workspace {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.github-workspace .field-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.github-workspace h3 {
+  margin: 0;
+}
+.github-workspace p {
+  margin: 6px 0 10px;
+}
+.github-approval,
+.github-fields {
+  width: 100%;
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--bg-surface);
+}
+.github-fields {
+  display: grid;
+  gap: 6px;
+}
+.github-fields input {
+  min-width: 0;
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+.github-workspace [role="alert"] {
+  color: var(--amber);
+}
+.github-workspace [role="status"] {
+  display: block;
+  margin-top: 8px;
+}

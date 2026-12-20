@@ -27,6 +27,7 @@ function OrcaModeFields({ settings }: SettingsProps) {
         </button>
         <button
           type="button"
+          disabled={!!settings.sharedRelay}
           aria-pressed={orcaMode === 'local-environment'}
           onClick={() => setOrcaMode('local-environment')}
         >
@@ -103,13 +104,46 @@ function OrcaModeFields({ settings }: SettingsProps) {
   );
 }
 
+function SharedOrcaRoot({ settings }: SettingsProps) {
+  return (
+    <>
+      <label htmlFor="shared-orca-root">Shared repository path</label>
+      <input
+        type="text"
+        id="shared-orca-root"
+        value={settings.orcaRepoPath}
+        placeholder={settings.repositoryPath}
+        onChange={(e) => {
+          settings.setOrcaRepoId('');
+          settings.setOrcaRepoName('');
+          settings.setOrcaRepoPath(e.target.value);
+        }}
+      />
+      <span className="field-hint">
+        Set up the shared server using Repository path first. Load the project registered for benri
+        at that same path.
+      </span>
+    </>
+  );
+}
+
+function visibleRepos({
+  orcaRepos,
+  sharedRelay,
+  orcaRepoPath,
+  repositoryPath,
+}: SettingsProps['settings']) {
+  if (!sharedRelay) return orcaRepos;
+  const root = (orcaRepoPath || repositoryPath).trim().replace(/\/+$/, '');
+  return orcaRepos.filter((repo) => repo.path.replace(/\/+$/, '') === root);
+}
+
 function RepoFields({ settings }: SettingsProps) {
   const {
     loadOrcaRepos,
     orcaReposLoading,
     orcaRepoId,
     setOrcaRepoId,
-    orcaRepos,
     setOrcaRepoName,
     setOrcaRepoPath,
     name,
@@ -117,6 +151,7 @@ function RepoFields({ settings }: SettingsProps) {
     orcaRepoName,
     orcaReposError,
   } = settings;
+  const availableRepos = visibleRepos(settings);
   return (
     <div className="settings-card">
       <div className="field">
@@ -132,23 +167,28 @@ function RepoFields({ settings }: SettingsProps) {
             Load projects
           </button>
         </div>
+        {settings.sharedRelay && <SharedOrcaRoot settings={settings} />}
         <select
           id="orca-project"
           value={orcaRepoId}
           onChange={(e) => {
             const id = e.target.value;
             setOrcaRepoId(id);
-            const found = orcaRepos.find((r) => r.id === id);
+            const found = availableRepos.find((r) => r.id === id);
             setOrcaRepoName(found?.displayName ?? '');
             setOrcaRepoPath(found?.path ?? '');
             if (found && !name.trim()) setName(found.displayName);
           }}
         >
-          <option value="">All Orca projects on this environment</option>
-          {orcaRepoId && !orcaRepos.some((r) => r.id === orcaRepoId) && (
+          <option value="">
+            {settings.sharedRelay
+              ? 'Select the shared repository'
+              : 'All Orca projects on this environment'}
+          </option>
+          {orcaRepoId && !availableRepos.some((r) => r.id === orcaRepoId) && (
             <option value={orcaRepoId}>{orcaRepoName || orcaRepoId}</option>
           )}
-          {orcaRepos.map((repo) => (
+          {availableRepos.map((repo) => (
             <option key={repo.id} value={repo.id}>
               {repo.displayName} ({repo.path})
             </option>
@@ -162,8 +202,8 @@ function RepoFields({ settings }: SettingsProps) {
           <span className="field-hint">
             {orcaReposLoading
               ? 'Loading registered projects from Orca…'
-              : orcaRepos.length > 0
-                ? `Found ${orcaRepos.length} Orca project${orcaRepos.length === 1 ? '' : 's'}.`
+              : availableRepos.length > 0
+                ? `Found ${availableRepos.length} Orca project${availableRepos.length === 1 ? '' : 's'}.`
                 : 'Load projects to limit the dashboard to a single repository.'}
           </span>
         )}

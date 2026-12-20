@@ -17,6 +17,20 @@ pub const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 static WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 pub static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
+pub fn read_command(input: &mut impl io::BufRead) -> io::Result<Option<String>> {
+    use std::io::BufRead;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut line = String::new();
+    let size = input.take(LIMIT).read_line(&mut line)?;
+    if size == 0 {
+        return Ok(None);
+    }
+    if !line.ends_with('\n') {
+        return Err(io::Error::other("Incomplete or oversized relay request."));
+    }
+    Ok(Some(line))
+}
+
 pub fn send(msg: &Value) {
     let lock = WRITE_LOCK.get_or_init(|| Mutex::new(()));
     if let Ok(_guard) = lock.lock() {
@@ -178,6 +192,16 @@ pub fn run_cmd(
     timeout_secs: u64,
     extra_env: Option<&HashMap<String, Option<String>>>,
 ) -> (i32, String, String) {
+    run_cmd_limited(bin, args, timeout_secs, extra_env, u64::MAX)
+}
+
+pub(crate) fn run_cmd_limited(
+    bin: &str,
+    args: &[&str],
+    timeout_secs: u64,
+    extra_env: Option<&HashMap<String, Option<String>>>,
+    max_bytes: u64,
+) -> (i32, String, String) {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .env("PATH", augmented_path())
@@ -208,16 +232,16 @@ pub fn run_cmd(
 
     let t_out = thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe.take() {
-            let _ = r.read_to_end(&mut buf);
+        if let Some(r) = stdout_pipe.take() {
+            let _ = r.take(max_bytes).read_to_end(&mut buf);
         }
         String::from_utf8_lossy(&buf).into_owned()
     });
 
     let t_err = thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe.take() {
-            let _ = r.read_to_end(&mut buf);
+        if let Some(r) = stderr_pipe.take() {
+            let _ = r.take(max_bytes).read_to_end(&mut buf);
         }
         String::from_utf8_lossy(&buf).into_owned()
     });
@@ -386,7 +410,16 @@ pub fn unix_ts_secs() -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::join_path_dirs;
+    use super::{join_path_dirs, read_command};
+
+    #[test]
+    fn requires_a_complete_bounded_request() {
+        let mut stream = &b"{}\n{}"[..];
+        assert_eq!(read_command(&mut stream).unwrap().as_deref(), Some("{}\n"));
+        assert!(read_command(&mut stream).is_err());
+        let long = vec![b'x'; 8 * 1024 * 1024 + 1];
+        assert!(read_command(&mut long.as_slice()).is_err());
+    }
 
     #[test]
     fn login_path_wins_and_duplicates_drop() {

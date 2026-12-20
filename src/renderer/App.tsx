@@ -12,6 +12,7 @@ import {
 import { ProjectSidebar } from './components/ProjectSidebar';
 import { SessionCanvas } from './components/SessionCanvas';
 import { SessionDialogs } from './components/SessionDialogs';
+import { SharedActivityProvider } from './components/SharedActivity';
 import { UsageFooter } from './components/UsageFooter';
 import { WorkspaceNotices } from './components/WorkspaceCreation';
 import { WorkspaceSection } from './components/WorkspaceSection';
@@ -46,25 +47,35 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
       />
       {snapshot?.host && <HostStrip host={snapshot.host} />}
 
-      <SessionCanvas dashboard={dashboard} projectId={selectedProject.id}>
-        {/* Connection / Runtime alerts */}
-        <ProjectAlerts dashboard={dashboard} selectedProject={selectedProject} />
+      <SharedActivityProvider
+        projectId={
+          selectedProject.sharedRelay && snapshot?.relay?.state === 'connected'
+            ? selectedProject.id
+            : null
+        }
+        revision={selectedProject.updatedAt}
+        workspaceId={dashboard.selectedWorkspaceId}
+      >
+        <SessionCanvas dashboard={dashboard} projectId={selectedProject.id}>
+          {/* Connection / Runtime alerts */}
+          <ProjectAlerts dashboard={dashboard} selectedProject={selectedProject} />
 
-        {/* Navigation Tabs + Search */}
-        <DashboardToolbar dashboard={dashboard} />
+          {/* Navigation Tabs + Search */}
+          <DashboardToolbar dashboard={dashboard} />
 
-        {/* Overview & Workspaces */}
-        <WorkspaceSection dashboard={dashboard} selectedProject={selectedProject} />
+          {/* Overview & Workspaces */}
+          <WorkspaceSection dashboard={dashboard} selectedProject={selectedProject} />
 
-        {/* Autopilot Flows & Runs */}
-        <AutopilotSection dashboard={dashboard} selectedProject={selectedProject} />
+          {/* Autopilot Flows & Runs */}
+          <AutopilotSection dashboard={dashboard} selectedProject={selectedProject} />
 
-        {/* Terminals Flat Table */}
-        <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />
+          {/* Terminals Flat Table */}
+          <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />
 
-        {/* Overview & Containers */}
-        <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
-      </SessionCanvas>
+          {/* Overview & Containers */}
+          <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
+        </SessionCanvas>
+      </SharedActivityProvider>
     </>
   );
 }
@@ -118,7 +129,11 @@ export function App() {
           <UsageFooter
             project={selectedProject}
             relayConnected={snapshot?.relay?.state === 'connected'}
-            ownerUserId={selectedGomindUser?.id ?? null}
+            ownerUserId={
+              selectedProject.sharedRelay
+                ? (snapshot?.relay?.sharedOwner ?? null)
+                : (selectedGomindUser?.id ?? null)
+            }
             visible={!settings}
             autoRefresh={autoRefresh}
             nowMs={nowMs}

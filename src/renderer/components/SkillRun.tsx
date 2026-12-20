@@ -89,6 +89,19 @@ export function SkillRun({ launch, onClose }: Omit<SkillFormProps, 'onStart'>) {
   );
 }
 
+function selectedSkillAccount(
+  project: ProjectConfig,
+  agent: string,
+  choice: Pick<SkillSelection, 'accountId'>
+) {
+  const selectedProvider = PROVIDER_KINDS.find((kind) => kind === agent);
+  return (
+    (project.sharedRelay && selectedProvider
+      ? project[`${selectedProvider}AccountId`]
+      : choice.accountId) ?? ''
+  );
+}
+
 export function SkillForm({
   launch,
   onClose,
@@ -105,7 +118,8 @@ export function SkillForm({
   const [choice, setChoice] = useState<Omit<SkillSelection, 'arguments'>>(
     previous ?? { name: defaults.default ?? '', agent: defaults.agent }
   );
-  const { name, agent, accountId = '', runtime = 'benri' } = choice;
+  const { name, agent, runtime = 'benri' } = choice;
+  const accountId = selectedSkillAccount(project, agent, choice);
   const [args, setArgs] = useState(previous?.arguments ?? '');
 
   useEffect(() => {
@@ -174,7 +188,11 @@ export function SkillForm({
               setChoice({ name, agent, accountId, runtime: accountId ? 'benri' : runtime });
             }}
           >
-            <option value="">{useOrca ? 'Orca default' : 'Server default'}</option>
+            {project.sharedRelay ? (
+              !privateId && <option value="">Select an account in AI providers</option>
+            ) : (
+              <option value="">{useOrca ? 'Orca default' : 'Server default'}</option>
+            )}
             {privateId && <option value={privateId}>{privateLabel || 'Benri account'}</option>}
             {accountId && accountId !== privateId && (
               <option value={accountId} disabled>
@@ -245,7 +263,7 @@ export function SkillForm({
               {skill?.summary && <p className="skill-summary">{skill.summary}</p>}
             </div>
             {renderAgentFields()}
-            {orca && !accountId && (
+            {!project.sharedRelay && orca && !accountId && (
               <div className="field">
                 <label htmlFor={`${id}-runtime`}>Runtime</label>
                 <select
@@ -319,7 +337,7 @@ export function SkillForm({
     const privateId = provider && project[`${provider}AccountId`];
     const privateLabel = provider && project[`${provider}AccountLabel`];
     const orca = catalog?.provider === 'orca';
-    const useOrca = orca && runtime === 'orca' && !accountId;
+    const useOrca = !project.sharedRelay && orca && runtime === 'orca' && !accountId;
     const agentSupported = useOrca
       ? agents.includes(agent)
       : Boolean(provider) && agents.includes(agent);
@@ -328,6 +346,7 @@ export function SkillForm({
       catalog?.ok &&
       skill &&
       agentSupported &&
+      (!project.sharedRelay || Boolean(privateId)) &&
       (!accountId || accountId === privateId) &&
       validSkillArguments(args);
     const selection: SkillSelection = {

@@ -75,6 +75,7 @@ type MonitorDeps = Pick<FactoryMonitor, 'pollProject' | 'removeWorkspace'>;
 type RelayDeps = Partial<
   Pick<
     RelayManager,
+    | 'sharedEvent'
     | 'isConnected'
     | 'listBenriSessions'
     | 'archiveBenriSession'
@@ -171,12 +172,32 @@ export class WorkspaceRemoveService {
       };
     }
 
+    if (project.sharedRelay && !(await this.relay?.sharedEvent?.(project, ws.path, 'archiving'))) {
+      return {
+        ok: false,
+        code: 'busy',
+        error:
+          'Cannot confirm this workspace is idle. Check shared activity and ask teammates to close running sessions.',
+      };
+    }
+    if (this.settingsChanged(project))
+      return {
+        ok: false,
+        code: 'settings_changed',
+        error: 'Project settings changed. Refresh and try again.',
+      };
     const outcome =
       ws.kind === 'git-worktree'
         ? await this.removeGitWorkspace(project, ws, request)
         : await this.removeOrcaWorkspace(project, snapshot, ws, request);
 
     const finalized = await this.reconcileOutcome(project, ws, outcome);
+    if (project.sharedRelay)
+      await this.relay?.sharedEvent?.(
+        project,
+        ws.path,
+        finalized.ok ? 'archived' : 'archiveFailed'
+      );
     if (!finalized.ok) return finalized;
 
     const sessionWarning = await this.archiveWorkspaceBenriSessions(project, ws);

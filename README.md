@@ -1,24 +1,39 @@
 # ![Benri](docs/benri-header.png)
 
-Benri is an open-source desktop app for monitoring remote development environments over **SSH** or **Tailscale**. See which Git worktrees are active, check container health and follow AI coding agents from one dashboard.
+Benri is an open-source desktop app for building software with AI agents on a remote server. Designers and engineers can work on the same issue, test the same code and review the same live preview.
+
+**Our goal is for Benri to be the only agent you need to talk to.** You describe the outcome and decide what to ship. Benri coordinates the agents that implement, test and review the change, then brings you the results and any decisions that need your input.
+
+Today, you can [share a workspace](docs/shared-relay.md) and [coordinate agents with Autopilot](#coordinate-agents-with-autopilot). Teams can also use [GoMind as a shared context database](#keep-a-task-up-to-date-in-gomind) to keep decisions and progress with each task. Connecting GoMind is optional.
 
 ![Benri dashboard showing the Atlas project, remote host metrics, Git worktrees and containers](docs/dashboard.png)
 
 *The dashboard above uses simulated data.*
 
-## Why we built Benri
+## How design and engineering work together
 
-A quiet terminal can mean an AI coding agent is running tests. It can also mean the agent is waiting for an answer. With several agents working in parallel across remote servers, we wanted to tell the difference without checking every SSH session.
+Several teams can use one server. Give independent tasks separate workspaces. When design and engineering are working on the same issue, share one workspace and start with a task that explains the problem, the desired behavior and how to check it.
 
-We built Benri to show each Git worktree alongside its agents and containers. From one dashboard, we can see which agents need input, spot an unhealthy container and open its logs.
+> **Keep the search query when a request fails.** Today a timeout looks like an empty result. Show “Try again” and keep the query. Retrying should run the same search. Show “No results” only when a successful search returns zero matches.
+
+1. A **designer** opens the task workspace, asks an agent to build the error state and checks it in the project's preview.
+2. An **engineer** opens the same workspace in a separate session, sees the designer's uncommitted changes, fixes the API error handling and runs the tests.
+3. The **designer** triggers a timeout in the same preview, tries the button and adjusts the wording. Neither teammate needs to push, pull or start a second preview to try the other's changes.
+
+Each person connects with their own SSH login and Git identity. The [shared relay](docs/shared-relay.md#hand-off-work) runs their sessions as `benri` in one Git worktree. Check **Team activity** before taking over. Everyone shares one staging area, so take turns committing and use **Review staged changes** to see what will go into each commit.
+
+When the branch is ready, [publish with the Benri GitHub App](docs/shared-relay.md#connect-github). Git keeps each person's commit authorship. You can also approve a single agent turn to push its branch after you close your laptop.
 
 ## What you need
 
-Start with SSH access to a Git checkout. You can monitor worktrees without a GoMind account, Orca or a container runtime. Add integrations as you need them.
+Connect to a Git checkout over **SSH** or **Tailscale**. You can monitor worktrees without a GoMind account, Orca or a container runtime. Add integrations as you need them.
 
 | To see or do this | What you need |
 | --- | --- |
 | Find branches and worktrees, including ones created outside Benri | Git on the server and the absolute path to a checkout |
+| Share a worktree and an existing preview with trusted teammates | A [shared Linux relay](docs/shared-relay.md#set-up-the-first-project) and a personal SSH login for each teammate |
+| Fetch, push or open a pull request on GitHub | [Connect the GitHub App](docs/shared-relay.md#connect-github) once per shared checkout. No GoMind account or personal access token is required. |
+| Run a sequence of agent skills | A connected relay, the project's skills and the agent CLIs used by the flow |
 | Inspect container health, resource usage, restarts, ports and live logs | Access to Docker or Podman on the server |
 | Follow Orca terminals, agents and listening ports | A running Orca environment with the project registered |
 | Link tasks to worktrees and create workspaces from tasks | A GoMind collection and a [task workflow](#map-a-projects-task-workflow) |
@@ -44,7 +59,9 @@ For development, use `bun run dev` in place of `bun start` for renderer hot relo
 ## Connect a repository
 
 > [!IMPORTANT]
-> **Test connection** checks access without installing the relay. **Add project** connects to the server and installs or updates `benri-relay` under `~/.local/share/benri/` on the remote account. Only add a host you have permission to manage. Read the [security notes](SECURITY.md#before-connecting-a-project) first.
+> **Test connection** checks access without installing the relay. By default, **Add project** connects to the server and installs or updates `benri-relay` under `~/.local/share/benri/` on the remote account. Only add a host you have permission to manage. Read the [security notes](SECURITY.md#before-connecting-a-project) first.
+
+To share one worktree and preview with trusted teammates, follow the [shared Linux relay setup](docs/shared-relay.md). Enable shared mode before saving the project. Each teammate uses their own SSH login and Git identity. Everyone with a shared shell can access files and credentials available to the `benri` account.
 
 1. Click **Add Your First Project**. Under **Project & server**, choose **SSH** or **Tailscale** and enter the connection details. You can use an SSH config alias or select a Tailscale peer.
 2. Under **Workspaces**, choose **Repository path** and enter the absolute path of the checkout on the server.
@@ -63,6 +80,10 @@ Benri runs `git worktree list --porcelain -z` on each refresh. If you use Orca, 
 
 ## Remove the remote relay
 
+After switching to shared mode, use [Clean up personal relay](docs/shared-relay.md#clean-up-a-personal-relay)
+in Project settings. Each SSH user can remove their own idle installation.
+The manual steps below also apply only to a personal relay.
+
 Saved projects reconnect when Benri opens and can reinstall the relay. Deleting a project disconnects it but leaves remote files and detached sessions in place.
 
 1. Finish any sessions you no longer need. Remove projects that use the same server account from each Benri client, or quit those clients before uninstalling.
@@ -80,6 +101,18 @@ Benri keeps project settings in `projects.json` in its desktop app data director
 
 - Check the permissions or restore a known good backup, then click **Retry**.
 - Choose **Show File and Quit** to locate the file. Keep a copy before editing it. To start with an empty list, move the file out of the app data directory and reopen Benri.
+
+## Keep a task up to date in GoMind
+
+If your team uses GoMind, [link the task to its workspace](#map-a-projects-task-workflow). On the workspace card, change the task status as work moves forward. Open **Comments** to read recent updates and, when the workflow allows it, post a handoff. Include what changed, why the team chose it, what you verified and what still needs attention.
+
+> We found that returning an empty list on timeout hid service outages. The API now reports the error and the UI keeps the query. Tests passed for both a timeout and a successful search with no matches. Design still needs to check the retry button on a narrow screen.
+
+### How agents will use shared context
+
+We plan to have Benri draft updates at milestones, such as a design decision, a failed check or a handoff. Each update should link to the work or test result that supports it. The team can review the draft and decide what to save in GoMind.
+
+When the next task starts, Benri should look up relevant decisions and past failures in GoMind and show agents the original context. An agent working on search suggestions could then see why the team stopped treating timeouts as empty results and reuse the same test cases.
 
 ## GoMind sign-ins
 
@@ -183,11 +216,22 @@ Benri reads `.agents/skills/<name>/SKILL.md` in the selected repository on the p
 
 Set `workspaceCreate.skill.default` to the skill directory name to preselect it when no saved choice is available. For example, `default: start-task` with `arguments: "{id_lower}"` produces `start-task ex-110` for EX-110. The arguments also support `{id}` and `{id_upper}`. Leave `statusAfterCreate: null` when the skill handles its own status changes or waits for setup. An explicit status transition runs before the agent starts.
 
-- With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true`, it shows **Create & run** with the configured skill name and starts that skill with the configured agent and its default account. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
+- With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true` and a default skill, it shows **Create & run** with the configured skill name. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
+- In **shared mode**, select your account under **AI providers** for each agent you use. Choose **Create & run skill…** to launch with your account through the shared relay. Server and Orca defaults are available only in personal mode.
 - **Orca default** launches an installed agent through Orca in the verified worktree. Benri checks the launch and prompt delivery receipts. The workspace card shows the resulting chat or terminal.
-- **Server default** on Git uses Claude, Codex or Antigravity on the server. Selecting a private Benri account on either provider also uses the agent CLI over SSH, with that account's isolated configuration. Keep Benri connected during a CLI run. The workspace card shows the latest CLI session and its final output during this app session.
+- **Server default** uses the server's configuration for Claude, Codex or Antigravity. Choosing a Benri account uses that account's provider configuration. If Benri runs the CLI directly over SSH without the relay, keep the desktop connected for the duration of the run.
 
 If startup fails, **Retry skill** targets the existing checkout. If prompt delivery is uncertain, inspect the workspace before sending another request. Benri never automatically repeats a launch.
+
+## Coordinate agents with Autopilot
+
+Autopilot runs a sequence of skills in an existing workspace. Today you choose the steps and agents. The goal is for Benri to propose a plan from the task and coordinate the work through one conversation.
+
+1. Open **Autopilot → New flow** in the project. Choose the agent and repository skill for each step. For example, have one agent implement the retry behavior and another run the regression tests.
+2. Give each step a concrete expected output. For the test step, ask for the results of the timeout, retry and empty search cases. Choose an evaluator agent and save the flow.
+3. On the workspace card, choose **Autopilot** and select the flow. Add the task and any relevant decisions under **Initial prompt / context**, then click **Start Autopilot**.
+
+The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the evaluator checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If a step fails or needs input, inspect its output before deciding whether to retry or continue.
 
 ## Remove a workspace
 

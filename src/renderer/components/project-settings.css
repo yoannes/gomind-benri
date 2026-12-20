@@ -340,3 +340,23 @@
     transition: background 150ms ease;
   }
 }
+
+.shared-profile {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+}
+
+.shared-profile .field {
+  min-width: 0;
+}
+
+.personal-relay {
+  flex-wrap: wrap;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.personal-relay .field-hint {
+  flex: 1 1 280px;
+}

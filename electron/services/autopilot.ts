@@ -504,13 +504,13 @@ export class AutopilotService {
       if (seen.has(harness)) continue;
       seen.add(harness);
       const accountId = project[`${harness}AccountId`]?.trim();
-      if (!accountId) continue;
+      if (!accountId && !project.sharedRelay) continue;
       await accountEnvironment(
         project,
         { name: 'autopilot', arguments: '', agent: harness, accountId },
         this.relay
       );
-      accounts[harness] = accountId;
+      if (accountId) accounts[harness] = accountId;
     }
     return accounts;
   }

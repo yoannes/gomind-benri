@@ -113,7 +113,7 @@ export function useProviderAccounts(
     if (!initial?.id) return;
     if (
       !window.confirm(
-        `Delete Benri account "${acc.label}" (${acc.provider}) from the relay server? This removes its isolated credentials directory.`
+        `Delete Benri account "${acc.label}" (${acc.provider}) from the relay server? This removes its credentials directory.`
       )
     ) {
       return;
@@ -137,7 +137,7 @@ export function useProviderAccounts(
 
   const gomindOwnerId = gomindStatus?.user?.id ?? null;
   useEffect(() => {
-    if (!initial?.id) return;
+    if (!initial?.id || initial.sharedRelay) return;
     if (gomindOwnerId) {
       setRelayAccountsRequiresAuth(false);
       void loadRelayAccounts({ force: true });
@@ -145,7 +145,13 @@ export function useProviderAccounts(
       setRelayAccounts([]);
       setRelayAccountsRequiresAuth(true);
     }
-  }, [initial?.id, gomindOwnerId, gomindStatus?.connected, loadRelayAccounts]);
+  }, [
+    initial?.id,
+    initial?.sharedRelay,
+    gomindOwnerId,
+    gomindStatus?.connected,
+    loadRelayAccounts,
+  ]);
 
   return {
     login,

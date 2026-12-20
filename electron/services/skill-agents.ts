@@ -39,6 +39,8 @@ export async function accountEnvironment(
   skill: SkillSelection,
   relay?: Pick<RelayManager, 'listAccounts'>
 ): Promise<string> {
+  if (project.sharedRelay && !skill.accountId)
+    throw new Error('Select your account in AI providers for shared mode.');
   if (!skill.accountId) return '';
   const { agent, accountId } = skill;
   if (!isCliAgent(agent) || project[`${agent}AccountId`] !== accountId || !relay) {

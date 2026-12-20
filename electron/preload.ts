@@ -15,6 +15,19 @@ import type {
 } from '../src/shared/types';
 
 const api: BenriApi = {
+  githubStatus: (id, workspace) => ipcRenderer.invoke('github:status', id, workspace),
+  githubConnect: (id, repository, level, prior) =>
+    ipcRenderer.invoke('github:connect', id, repository, level, prior),
+  githubCancel: (id) => ipcRenderer.invoke('github:cancel', id),
+  githubDisconnect: (id, attempt) => ipcRenderer.invoke('github:disconnect', id, attempt),
+  githubFetch: (id, attempt) => ipcRenderer.invoke('github:fetch', id, attempt),
+  githubPublish: (id, workspace, request) =>
+    ipcRenderer.invoke('github:publish', id, workspace, request),
+  inspectSharedRelay: (id) => ipcRenderer.invoke('shared:inspect', id),
+  configureSharedRelay: (id, members) => ipcRenderer.invoke('shared:configure', id, members),
+  cleanupPersonalRelay: (id) => ipcRenderer.invoke('shared:cleanup-personal', id),
+  sharedStagedDiff: (id, workspaceId) => ipcRenderer.invoke('shared:staged', id, workspaceId),
+  sharedActivity: (id, workspaceId) => ipcRenderer.invoke('shared:activity', id, workspaceId),
   listProjects: () => ipcRenderer.invoke('projects:list'),
   addProject: (input: ProjectInput, presetId?: string) =>
     ipcRenderer.invoke('projects:add', input, presetId),

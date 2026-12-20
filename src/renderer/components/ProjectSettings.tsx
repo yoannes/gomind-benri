@@ -13,6 +13,7 @@ import {
 import React from 'react';
 import { SidebarBrand } from './BenriBrand';
 import { ConnectionSettings } from './ConnectionSettings';
+import { GitHubSettings } from './GitHubSettings';
 import { GomindSettings } from './GomindSettings';
 import { ProviderSettings } from './ProviderSettings';
 import {
@@ -65,7 +66,7 @@ function SettingsNotice({ settings }: SettingsProps) {
   return (
     <>
       {' '}
-      {showRelayNotice && (
+      {showRelayNotice && !settings.sharedRelay && (
         <div id="relay-notice" className="settings-notice test-result">
           <Server size={16} aria-hidden="true" />
           <span>
@@ -251,6 +252,8 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             <WorkspaceSettings settings={settings} />
 
             <ProviderSettings settings={settings} />
+
+            <GitHubSettings settings={settings} />
 
             <GomindSettings settings={settings} />
 

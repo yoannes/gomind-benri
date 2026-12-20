@@ -127,6 +127,16 @@ async function registeredGitWorktrees(project: ProjectConfig) {
   return externalGitWorktrees(project, repos);
 }
 
+function limitSharedSessions(project: ProjectConfig, workspaceRes: WorkspaceSnapshot) {
+  if (project.sharedRelay) {
+    workspaceRes.orphanTerminals = [];
+    for (const ws of workspaceRes.workspaces) {
+      ws.agents = [];
+      ws.terminals = [];
+    }
+  }
+}
+
 async function fetchWorkspaceSnapshot(
   project: ProjectConfig,
   agentRepoId?: string
@@ -575,9 +585,25 @@ export class FactoryMonitor {
 
   applyRelayStatus(projectId: string, status: RelayStatus): void {
     this.relayStatuses.set(projectId, status);
+    const project = this.getProjects().find((p) => p.id === projectId);
+    if (project?.sharedRelay && status.state === 'connected') {
+      void this.pollProject(project, true).catch(() => {});
+    }
     const existing = this.snapshots.get(projectId);
     if (existing) {
       const updated: ProjectSnapshot = { ...existing, relay: status };
+      if (status.state !== 'connected' && (existing.relay?.sharedOwner || project?.sharedRelay)) {
+        this.relayHostCache.delete(projectId);
+        updated.host = null;
+        updated.containers = [];
+        updated.allPorts = [];
+        updated.overallHealth = 'offline';
+        updated.workspaces = [];
+        updated.orphanTerminals = [];
+        updated.autopilotRuns = [];
+        updated.connected = false;
+        updated.connectionError = status.error ?? 'Waiting for shared relay access.';
+      }
       this.snapshots.set(projectId, updated);
       this.onUpdate(updated);
     }
@@ -825,6 +851,7 @@ export class FactoryMonitor {
         ),
       ]);
 
+      limitSharedSessions(project, workspaceRes);
       for (const ws of workspaceRes.workspaces) {
         const agent = sessions.cli.get(ws.id);
         if (agent && agent.worktreePath === ws.path) ws.agents.push(agent);
@@ -874,6 +901,15 @@ export class FactoryMonitor {
         ...workspaceRes,
       };
 
+      if (
+        !this.getProjects().some(
+          (current) => current.id === project.id && current.updatedAt === project.updatedAt
+        )
+      )
+        return snapshot;
+      // An SSH poll may have completed after a member lost their grant.
+      if (project.sharedRelay && snapshot.relay?.state !== 'connected' && snapshot.connected)
+        return snapshot;
       this.snapshots.set(project.id, snapshot);
       this.onUpdate(snapshot);
       return snapshot;

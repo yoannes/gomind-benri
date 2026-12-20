@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import type { ProjectConfig, ProjectInput } from '../../src/shared/types';
+import type { ProjectInput } from '../../src/shared/types';
 import { type ExecResult, execLocal, getAugmentedEnv } from './local-command';
 import { ensureRunningTailscaleBinary, getResolvedTailscaleBinary } from './tailscale';
 
@@ -9,16 +9,41 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+type Connection = Pick<
+  ProjectInput,
+  | 'connectionType'
+  | 'serverAddress'
+  | 'sshUser'
+  | 'sshPort'
+  | 'sshIdentityFile'
+  | 'useTailscaleSsh'
+  | 'repositoryPath'
+  | 'orcaRepoPath'
+  | 'sharedRelay'
+>;
+
+export const sharedBinary = '/usr/local/libexec/benri-shared';
+export const sharedSocket = '/run/benri-shared.sock';
+
+export function sharedRepository(project: Connection) {
+  const root = (project.repositoryPath || project.orcaRepoPath || '').trim().replace(/\/+$/, '');
+  if (!root.startsWith('/') || root.includes('\n') || root.includes('\0'))
+    throw new Error('Select a shared repository first.');
+  return root;
+}
+
+export function sharedBridge(project: Connection, script?: string) {
+  const profile = JSON.stringify({ ...project.sharedRelay, repository: sharedRepository(project) });
+  return `exec ${sharedBinary} --bridge ${sharedSocket} ${shellQuote(profile)}${script === undefined ? '' : ` ${shellQuote(script)}`}`;
+}
+
+function remoteCommandFor(project: Connection, script: string) {
+  const command = `PATH="$HOME/.local/bin:/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; export PATH; ${script}`;
+  return project.sharedRelay ? sharedBridge(project, command) : command;
+}
+
 export function buildSshInvocation(
-  project: Pick<
-    ProjectConfig | ProjectInput,
-    | 'connectionType'
-    | 'serverAddress'
-    | 'sshUser'
-    | 'sshPort'
-    | 'sshIdentityFile'
-    | 'useTailscaleSsh'
-  >,
+  project: Connection,
   remoteScript: string,
   tailscaleBin?: string
 ): { bin: string; args: string[] } {
@@ -26,7 +51,7 @@ export function buildSshInvocation(
   const target = project.sshUser?.trim() ? `${project.sshUser.trim()}@${host}` : host;
 
   // Ensure remote non-interactive shells can locate docker/podman/orca binaries
-  const wrappedCommand = `PATH="$HOME/.local/bin:/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; export PATH; ${remoteScript}`;
+  const wrappedCommand = remoteCommandFor(project, remoteScript);
 
   if (project.connectionType === 'tailscale' && project.useTailscaleSsh) {
     return {
@@ -47,11 +72,11 @@ export function buildSshInvocation(
     '-o',
     'StrictHostKeyChecking=accept-new',
     '-o',
-    'ControlMaster=auto',
+    project.sharedRelay ? 'ControlMaster=no' : 'ControlMaster=auto',
     '-o',
     'ControlPersist=60',
     '-o',
-    'ControlPath=/tmp/benri-ssh-%C',
+    project.sharedRelay ? 'ControlPath=none' : 'ControlPath=/tmp/benri-ssh-%C',
   ];
 
   if (project.sshPort && Number.isFinite(project.sshPort) && project.sshPort !== 22) {
@@ -67,15 +92,7 @@ export function buildSshInvocation(
 }
 
 export async function execRemote(
-  project: Pick<
-    ProjectConfig | ProjectInput,
-    | 'connectionType'
-    | 'serverAddress'
-    | 'sshUser'
-    | 'sshPort'
-    | 'sshIdentityFile'
-    | 'useTailscaleSsh'
-  >,
+  project: Connection,
   remoteScript: string,
   timeoutMs = 18000
 ): Promise<ExecResult> {
@@ -102,20 +119,12 @@ export async function execRemote(
  * so closing stdin / killing the child cleanly terminates the remote relay process).
  */
 export async function buildPersistentSshInvocation(
-  project: Pick<
-    ProjectConfig | ProjectInput,
-    | 'connectionType'
-    | 'serverAddress'
-    | 'sshUser'
-    | 'sshPort'
-    | 'sshIdentityFile'
-    | 'useTailscaleSsh'
-  >,
+  project: Connection,
   remoteCommand: string
 ): Promise<{ bin: string; args: string[] }> {
   const host = project.serverAddress.trim();
   const target = project.sshUser?.trim() ? `${project.sshUser.trim()}@${host}` : host;
-  const wrappedCommand = `PATH="$HOME/.local/bin:/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; export PATH; ${remoteCommand}`;
+  const wrappedCommand = remoteCommandFor(project, remoteCommand);
 
   if (project.connectionType === 'tailscale' && project.useTailscaleSsh) {
     const bin = await ensureRunningTailscaleBinary();
@@ -158,15 +167,7 @@ export async function buildPersistentSshInvocation(
  * Run a remote command over SSH while piping bytes or UTF-8 content to stdin (for safe binary/file uploads).
  */
 export async function execRemoteWithStdin(
-  project: Pick<
-    ProjectConfig | ProjectInput,
-    | 'connectionType'
-    | 'serverAddress'
-    | 'sshUser'
-    | 'sshPort'
-    | 'sshIdentityFile'
-    | 'useTailscaleSsh'
-  >,
+  project: Connection,
   remoteScript: string,
   stdinContent: Buffer | string,
   timeoutMs = 30000
@@ -234,6 +235,9 @@ export async function execRemoteWithStdin(
       });
     });
 
+    child.stdin.on('error', () => {
+      /* The close event reports rejected uploads. */
+    });
     if (typeof stdinContent === 'string') {
       child.stdin.write(stdinContent, 'utf8');
     } else {

@@ -19,6 +19,7 @@ import {
 } from '../workspace-sessions';
 import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
 import { ProviderIcon } from './ProviderIcon';
+import { SharedActivityButton } from './SharedActivity';
 import { TerminalSession } from './TerminalSession';
 import './session-canvas.css';
 
@@ -333,6 +334,13 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             >
               <Plus size={17} />
             </button>
+          )}
+          {current && (
+            <SharedActivityButton
+              target={{ projectId, workspaceId: current.workspace.id }}
+              path={current.workspace.path}
+              name={name}
+            />
           )}
           <div className="terminal-bar-actions" ref={setActionsHost} />
           {tabs.available.length > 0 && <SessionPicker tabs={tabs} />}

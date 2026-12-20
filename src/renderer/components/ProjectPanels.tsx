@@ -1,6 +1,7 @@
 import { AlertCircle, AlertTriangle, Box, Search, Terminal as TerminalIcon, X } from 'lucide-react';
 import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import { ContainerTable } from './ContainerTable';
+import { SharedActivityButton } from './SharedActivity';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
 export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) {
   const { snapshot, setSettings, direct, showContainers } = dashboard;
@@ -14,7 +15,9 @@ export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) 
             <div>
               <div className="banner-title">Cannot connect to remote server</div>
               <div className="banner-detail">
-                {snapshot.connectionError ?? 'SSH connection failed'}
+                {(selectedProject.sharedRelay && snapshot.relay?.error) ||
+                  snapshot.connectionError ||
+                  'SSH connection failed'}
               </div>
             </div>
           </div>
@@ -23,7 +26,7 @@ export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) 
             className="btn btn-sm"
             onClick={() => setSettings({ project: selectedProject, section: 'connection' })}
           >
-            Edit Connection
+            {selectedProject.sharedRelay ? 'Check shared server' : 'Edit Connection'}
           </button>
         </div>
       )}
@@ -162,6 +165,7 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
         )}
       </div>
 
+      <SharedActivityButton name="Project activity" />
       <div className="search-box">
         <Search size={13} style={{ color: 'var(--text-muted)' }} />
         <input
