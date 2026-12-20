@@ -27,7 +27,7 @@ import type {
   TerminalInputResult,
   TerminalStatus,
 } from '../../src/shared/types';
-import { PROVIDER_KINDS } from '../../src/shared/types';
+import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
 import { resolveProjectDiskPath } from './docker';
 import {
@@ -271,7 +271,7 @@ class ProjectRelayConnection {
     this.diskPath = diskPath;
     this.sendCommand({
       type: 'configure',
-      pollIntervalSec: Math.max(5, project.pollIntervalSec || 5),
+      pollIntervalSec: Math.max(5, project.pollIntervalSec || DEFAULT_POLL_INTERVAL_SEC),
       diskPath,
     });
   }

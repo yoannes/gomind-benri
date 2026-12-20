@@ -11,6 +11,7 @@ import type {
   ProjectSnapshot,
   RelayStatus,
 } from '../../src/shared/types';
+import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
 import { fetchContainerAndHostSnapshot } from './docker';
 import { externalGitWorktrees, inspectGitRepository } from './git-worktrees';
 import {
@@ -766,7 +767,7 @@ export class FactoryMonitor {
       return;
     }
 
-    const intervalMs = Math.max(5, project.pollIntervalSec || 5) * 1000;
+    const intervalMs = Math.max(5, project.pollIntervalSec || DEFAULT_POLL_INTERVAL_SEC) * 1000;
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
       const current = this.getProjects().find((p) => p.id === projectId);
@@ -818,7 +819,8 @@ export class FactoryMonitor {
       relayStatus?.state === 'connected' &&
       relayCache &&
       relayCache.projectUpdatedAt === project.updatedAt &&
-      Date.now() - relayCache.updatedAt < Math.max(20000, (project.pollIntervalSec || 5) * 4000);
+      Date.now() - relayCache.updatedAt <
+        Math.max(20000, (project.pollIntervalSec || DEFAULT_POLL_INTERVAL_SEC) * 4000);
     return relayFresh
       ? Promise.resolve({
           connected: true,

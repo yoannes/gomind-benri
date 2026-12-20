@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Server,
 } from 'lucide-react';
+import { DEFAULT_POLL_INTERVAL_SEC } from '../../shared/types';
 import { findMatchingSshHost } from './project-settings-fields';
 import { SharedRelaySettings } from './SharedRelaySettings';
 import type { SettingsProps } from './use-project-settings';
@@ -263,8 +264,9 @@ export function ConnectionSettings({ settings }: SettingsProps) {
     section,
     name,
     setName,
-    pollIntervalSec,
-    setPollIntervalSec,
+    pollIntervalText,
+    setPollIntervalText,
+    pollError,
     isTailscale,
     matchedSshForAddress,
     sshUser,
@@ -295,15 +297,25 @@ export function ConnectionSettings({ settings }: SettingsProps) {
           <div className="interval-input">
             <input
               id="project-poll"
-              type="number"
-              value={pollIntervalSec}
-              onChange={(e) => setPollIntervalSec(e.target.value)}
-              min={5}
-              max={300}
-              placeholder="5"
+              type="text"
+              inputMode="numeric"
+              value={pollIntervalText}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                if (/^\d*$/.test(value)) setPollIntervalText(value);
+              }}
+              ref={(input) => input?.setCustomValidity(pollError)}
+              aria-invalid={!!pollError}
+              aria-describedby={pollError ? 'project-poll-error' : 'project-poll-unit'}
+              placeholder={String(DEFAULT_POLL_INTERVAL_SEC)}
             />
-            <span>seconds</span>
+            <span id="project-poll-unit">seconds</span>
           </div>
+          {pollError && (
+            <span id="project-poll-error" className="field-hint">
+              {pollError}
+            </span>
+          )}
         </div>
       </div>
 

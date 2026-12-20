@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useId } from 'react';
 import {
+  DEFAULT_POLL_INTERVAL_SEC,
   type GomindAuthStatus,
   PROVIDER_KINDS,
   type ProjectConfig,
@@ -200,7 +201,11 @@ function ProjectStatus({
           ) : (
             <Pause size={12} />
           )}
-          {polling ? 'Syncing…' : autoRefresh ? `Auto ${project.pollIntervalSec || 5}s` : 'Paused'}
+          {polling
+            ? 'Syncing…'
+            : autoRefresh
+              ? `Auto ${project.pollIntervalSec || DEFAULT_POLL_INTERVAL_SEC}s`
+              : 'Paused'}
         </span>
         {snapshot ? (
           <time dateTime={snapshot.fetchedAt}>Updated {updatedAt}</time>

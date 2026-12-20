@@ -63,7 +63,7 @@ export function useProjectSettings({
     serverAddress,
     name,
     setName,
-    pollIntervalSec,
+    pollIntervalText,
     setServerAddress,
     sshUser,
     setSshUser,
@@ -382,7 +382,6 @@ export function useProjectSettings({
   }
 
   const buildInput = (): ProjectInput => {
-    const parsedPoll = Number.parseInt(pollIntervalSec.trim(), 10);
     const cleanedGomindUrl = gomindMcpUrl.trim();
     return {
       ...connectionFields(),
@@ -398,7 +397,7 @@ export function useProjectSettings({
       // Only the Benri draft is stored. An empty draft keeps using the repository file.
       workflowYaml: workflowYaml.trim() || undefined,
       ...accountFields(),
-      pollIntervalSec: Number.isFinite(parsedPoll) ? parsedPoll : 5,
+      pollIntervalSec: fields.pollIntervalSec,
     };
   };
   // Track the editable values, excluding discovery results and refreshed account labels.
@@ -418,7 +417,7 @@ export function useProjectSettings({
   const values = {
     github: '',
     server: JSON.stringify(server),
-    connection: JSON.stringify([name, pollIntervalSec, server]),
+    connection: JSON.stringify([name, pollIntervalText, server]),
     workspaces: JSON.stringify(workspaceSettings),
     providers: JSON.stringify(PROVIDER_KINDS.map((provider) => assigned[provider].id)),
     workflow: workflowYaml,

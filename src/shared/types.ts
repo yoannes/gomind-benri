@@ -98,6 +98,9 @@ export interface WorkspaceAgentCatalogResult {
   error: string | null;
 }
 
+/** Refresh interval for new projects and invalid saved values, in seconds. */
+export const DEFAULT_POLL_INTERVAL_SEC = 10;
+
 export const PROVIDER_KINDS = [
   'claude',
   'codex',
@@ -459,7 +462,7 @@ export interface ProjectConfig {
   /** Optional Benri-exclusive Antigravity account ID stored on the relay server */
   antigravityAccountId?: string;
   antigravityAccountLabel?: string;
-  /** Polling interval in seconds (default 5) */
+  /** Polling interval in seconds (default DEFAULT_POLL_INTERVAL_SEC) */
   pollIntervalSec: number;
   createdAt: string;
   updatedAt: string;

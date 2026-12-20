@@ -231,7 +231,7 @@
   pointer-events: none;
 }
 
-.interval-input input[type="number"] {
+.interval-input input[type="text"] {
   padding-right: 72px;
 }
 
@@ -349,6 +349,10 @@
 
 .shared-profile .field {
   min-width: 0;
+}
+
+.settings-page .field input[aria-invalid="true"] {
+  border-color: var(--red);
 }
 
 .personal-relay {

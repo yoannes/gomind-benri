@@ -4,6 +4,7 @@ import path from 'node:path';
 import { hasControlCharacters } from '../../src/shared/control-characters';
 import { validSharedProfile } from '../../src/shared/shared-relay';
 import type { ProjectConfig, ProjectInput } from '../../src/shared/types';
+import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
 
 /** Safe to show during recovery. Never include the contents of the file. */
 export class ProjectFileError extends Error {}
@@ -217,7 +218,7 @@ function sanitizeInput(input: ProjectInput): ProjectInput {
   validateShared(input, repositoryPath);
   const poll = Number.isFinite(input.pollIntervalSec)
     ? Math.max(5, Math.min(300, Math.round(input.pollIntervalSec)))
-    : 5;
+    : DEFAULT_POLL_INTERVAL_SEC;
 
   return {
     name: input.name.trim() || input.serverAddress.trim(),
