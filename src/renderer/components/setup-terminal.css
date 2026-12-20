@@ -1,0 +1,79 @@
+.setup-terminal {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: 20px 22px;
+  gap: 16px;
+}
+
+.setup-terminal h1,
+.setup-terminal footer,
+.setup-console > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+}
+
+.setup-terminal h1 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.setup-terminal h1 svg {
+  color: var(--accent-hover);
+}
+
+.setup-terminal form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 12px;
+}
+
+.setup-console {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 8px;
+  padding: 16px;
+  min-height: 134px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+}
+
+.setup-host {
+  color: var(--green);
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
+
+.setup-console input {
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.setup-terminal :is(input, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.setup-terminal p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.setup-terminal strong {
+  color: var(--amber);
+}
+
+.setup-terminal footer {
+  margin-top: auto;
+  justify-content: flex-end;
+}

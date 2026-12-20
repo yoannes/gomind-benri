@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { which } from 'bun';
 import {
   parseOrcaEnvironmentsJson,
   parseSshConfigAliases,
@@ -31,7 +35,16 @@ import {
   loadRelayBinary,
   mapRemotePlatformToArtifact,
 } from '../electron/services/relay-manager';
+import {
+  checkoutParents,
+  parseBlockedParent,
+  traversalError,
+  traversalProbe,
+} from '../electron/services/shared-checkout';
+import { checkoutAcl } from '../electron/services/shared-checkout-acl';
 import { parseSharedRegistry, sharedConnection } from '../electron/services/shared-discovery';
+import { parseSetupFailure } from '../electron/services/shared-setup';
+import { SetupTerminal } from '../electron/services/shared-terminal';
 import { buildSshInvocation, getAugmentedEnv, sharedBridge } from '../electron/services/ssh';
 import {
   formatTailscaleOutputError,
@@ -138,6 +151,199 @@ describe('shared setup boundaries', () => {
       { members: ['1002 user\n1001 owner'] },
     ])
       expect(parseSharedRegistry(JSON.stringify({ ...record, ...invalid }))).toBeNull();
+  });
+  it('accepts one answer per complete sudo prompt and ignores late replies', () => {
+    const terminal = new SetupTerminal('member@demo.invalid', 'BENRI_SUDO_nonce');
+    terminal.receive('[sudo] Password:\r\nBENRI_SUDO_other\nBENRI_SU');
+    expect(terminal.answer(1, 'first')).toBe(false);
+    terminal.receive('DO_nonce\r\n');
+    expect(terminal.status).toEqual({
+      target: 'member@demo.invalid',
+      stage: 'password',
+      attempt: 1,
+    });
+    for (const value of [null, 1, '', 'x'.repeat(1025), 'one\ntwo', 'one\rtwo', 'x\x03']) {
+      expect(terminal.answer(1, value)).toBe(false);
+    }
+    expect(terminal.answer(1, 'first')).toBe(true);
+    expect(terminal.answer(1, 'duplicate')).toBe(false);
+    terminal.receive('private-output\r\nBENRI_SUDO_nonce\r\n');
+    expect(terminal.answer(1, 'stale')).toBe(false);
+    expect(terminal.answer(2, 'second')).toBe(true);
+    terminal.receive('BENRI_SETUP=lock\r\nBENRI_SETUP=acc');
+    expect(terminal.status.stage).toBe('lock');
+    terminal.receive('ount\r\r\nBENRI_SETUP=unknown\r\nBENRI_SUDO_nonce\n');
+    expect(terminal.status).toEqual({
+      target: 'member@demo.invalid',
+      stage: 'account',
+      attempt: 2,
+    });
+    expect(terminal.answer(3, 'late')).toBe(false);
+  });
+
+  it('never accepts a password after the installer starts without a prompt', () => {
+    const terminal = new SetupTerminal('member@demo.invalid', 'prompt');
+    terminal.receive('BENRI_SETUP=lock\nBENRI_SETUP=systemd\nprompt\n');
+    expect(terminal.status.stage).toBe('systemd');
+    expect(terminal.answer(1, 'late')).toBe(false);
+  });
+});
+
+describe('shared checkout ACLs', () => {
+  function check(script: string) {
+    execFileSync('python3', ['-I', '-c', `${checkoutAcl}\n${script}`], { timeout: 5000 });
+  }
+
+  it('preserves other effective permissions under every mask and only adds traversal on parents', () => {
+    check(`
+for mask in range(8):
+    for raw in range(8):
+        others = {"group:": raw, "user:12": raw, "group:34": raw}
+        before = {"user:": 6, "other:": 0, "mask:": mask, **others}
+        for requested in (1, 6, 7):
+            after = {**before, **grant_entries(before, "user:34", requested)}
+            assert after["user:34"] & after["mask:"] == requested
+            assert after["user:"] == 6 and after["other:"] == 0
+            for key in others:
+                assert after[key] & after["mask:"] == raw & mask
+            assert not grant_entries(after, "user:34", requested)
+parent = {"user:": 7, "group:": 7, "other:": 0, "user:34": 7, "mask:": 0}
+changes = checkout_changes((parent, parent), "user:34", "parent")
+assert set(changes.splitlines()) == {"group::rw-", "mask::--x"}
+`);
+  });
+
+  it('handles independent access and default masks, mixed files and malformed ACLs', () => {
+    check(String.raw`
+base = "user::rw-\ngroup::rwx\nmask::r--\nother::---\n"
+inherited = "default:user::rwx\ndefault:user:12:rw-\ndefault:group::rwx\ndefault:mask::--x\ndefault:other::---\n"
+records = "# file: a\n" + base + "\n# file: b\n" + base + inherited
+entries = parse_acls(records, ["a", "b"])
+changes = checkout_changes(entries["a"], "user:34", "file")
+assert set(changes.splitlines()) == {"user:34:rw-", "mask::rw-", "group::r-x"}
+changes = checkout_changes(entries["b"], "user:34", "directory")
+assert set(changes.splitlines()) == {"user:34:rwx", "mask::rwx", "group::r--",
+    "default:user:34:rwx", "default:mask::rwx", "default:user:12:---", "default:group::--x"}
+assert "default:group::r--" in checkout_changes(entries["a"], "user:34", "directory")
+assert "user:34:rwx" in checkout_changes(({"user:": 7, "group:": 0, "other:": 0}, {}), "user:34", "file")
+for bad in ("", records + records, records + "invalid", records.replace("mask::r--", "user:1:r--"),
+            records.replace("file: a", "file: c"), records.replace("r--", "rrr"), records + "group::rwx"):
+    try:
+        parsed = parse_acls(bad, ["a", "b"])
+        checkout_changes(parsed["a"], "user:34", "file")
+    except ValueError:
+        continue
+    raise AssertionError("invalid ACL accepted")
+`);
+  });
+
+  if (process.platform === 'linux' && which('getfacl') && which('setfacl')) {
+    it('applies and reapplies masked ACLs on Linux and preserves inherited rights', () => {
+      check(`
+import tempfile
+with tempfile.TemporaryDirectory() as root:
+    subprocess.run(["setfacl", "-m", "u:50101:rwx,m::r-x,d:u:50101:rwx,d:m::r--", root], check=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for _ in range(2):
+            apply_acls([fd], "user:50102", "directory")
+    finally:
+        os.close(fd)
+    child = os.path.join(root, "child")
+    open(child, "w").close()
+    output = subprocess.check_output(["getfacl", "-pnE", "--", root, child]).decode("ascii")
+    result = parse_acls(output, [root, child])
+    for acl, expected, shared in ((result[root][0], 5, 7), (result[root][1], 4, 7), (result[child][0], 4, 6)):
+        assert acl["user:50101"] & acl["mask:"] == expected
+        assert acl["user:50102"] & acl["mask:"] == shared
+`);
+    });
+  }
+});
+
+describe('shared checkout traversal', () => {
+  it('lists every parent of the checkout from the filesystem root down', () => {
+    expect(checkoutParents('/srv/git/demo/app')).toEqual([
+      '/',
+      '/srv',
+      '/srv/git',
+      '/srv/git/demo',
+    ]);
+    expect(checkoutParents('/repo')).toEqual(['/']);
+  });
+
+  it('accepts only an exact probe result for a known parent', () => {
+    const parents = checkoutParents('/srv/git/repo');
+    expect(parseBlockedParent('1 manual\n', parents)).toEqual({
+      path: '/srv',
+      repairable: false,
+    });
+    expect(parseBlockedParent('2 repair', parents)).toEqual({
+      path: '/srv/git',
+      repairable: true,
+    });
+    for (const output of ['none', '', '3 manual', '1 other', '1 manual\n2 repair', '-1 manual'])
+      expect(parseBlockedParent(output, parents)).toBeNull();
+  });
+
+  it('names the blocked parent and quotes it in the suggested command', () => {
+    expect(traversalError('/srv').error).toContain('run sudo setfacl -m u:benri:x /srv to');
+    expect(traversalError("/srv/team's repos").error).toContain(
+      `u:benri:x '/srv/team'\\''s repos' to`
+    );
+  });
+
+  if (process.platform === 'linux' && process.getuid?.() !== 0) {
+    it('finds the first parent benri cannot search and whether the ACL grant covers it', () => {
+      const base = mkdtempSync(join(tmpdir(), 'benri-traversal-'));
+      const locked = join(base, 'locked');
+      const parents = checkoutParents(join(locked, 'repo'));
+      const admin = join(base, 'admin');
+      mkdirSync(join(locked, 'repo'), { recursive: true });
+      const probe = (uid: string, mode: number) => {
+        writeFileSync(admin, `${uid}\n`);
+        chmodSync(locked, mode);
+        const script = traversalProbe(parents).replace('/etc/benri-shared/admin', admin);
+        return execFileSync('sh', ['-c', script], { encoding: 'utf8' }).trim();
+      };
+      try {
+        const owner = String(process.getuid?.());
+        const index = parents.indexOf(locked);
+        expect(probe(owner, 0o755)).toBe('none');
+        expect(probe(owner, 0o600)).toBe(`${index} repair`);
+        // Others can search, so the grant skips it, but the owner class still lacks search.
+        expect(probe(owner, 0o601)).toBe(`${index} manual`);
+        expect(probe('0', 0o600)).toBe(`${index} manual`);
+      } finally {
+        chmodSync(locked, 0o755);
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe('shared relay setup failures', () => {
+  const start = 'BENRI_SETUP=sudo\r\n';
+
+  it('distinguishes rejected sudo from a later failure with the same exit code', () => {
+    const denied = parseSetupFailure(1, start);
+    expect(denied.error).toContain('sudo');
+    expect(denied).not.toHaveProperty('code');
+    const failed = parseSetupFailure(1, `${start}BENRI_SETUP=systemd\nprivate-output`);
+    expect(failed.error).toContain('systemd');
+    expect(failed.error).not.toContain('private-output');
+    expect(failed.code).toBe('recheck');
+  });
+
+  it('requires a fresh check after loss of contact and keeps unknown output private', () => {
+    for (const status of [null, 255]) {
+      const lost = parseSetupFailure(status, start);
+      expect(lost.code).toBe('recheck');
+      expect(lost.error).toContain('SSH');
+    }
+    const unknown = parseSetupFailure(1, 'BENRI_SETUP=private-output');
+    expect(unknown.error).not.toContain('private-output');
+    expect(unknown.code).toBe('recheck');
   });
 });
 

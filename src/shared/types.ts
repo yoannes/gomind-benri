@@ -874,6 +874,28 @@ export interface RepoWorkflowFile {
   error: string | null;
 }
 
+export type SetupTerminalState = {
+  target: string;
+  attempt: number;
+  stage:
+    | 'connecting'
+    | 'password'
+    | 'verifying'
+    | 'lock'
+    | 'account'
+    | 'binary'
+    | 'systemd'
+    | 'access';
+};
+
+export interface SetupTerminalApi {
+  onStatus: (callback: (state: SetupTerminalState) => void) => () => void;
+  submit: (attempt: number, password: string) => void;
+  cancel: () => void;
+}
+
+export type BenriWindowApi = BenriApi | { setupTerminal: SetupTerminalApi };
+
 export interface BenriApi {
   githubStatus: (id: string, workspaceId?: string) => Promise<GitHubResult<GitHubStatus>>;
   githubConnect: (
@@ -886,6 +908,7 @@ export interface BenriApi {
   githubDisconnect: (id: string, attempt: string) => Promise<GitHubResult>;
   githubFetch: (id: string, attempt: string) => Promise<GitHubResult>;
   githubPublish: (id: string, workspaceId: string, request: GitHubPublish) => Promise<GitHubResult>;
+  repairSharedCheckout: (projectId: string) => Promise<SharedSetupResult>;
   inspectSharedRelay: (projectId: string) => Promise<SharedSetupResult>;
   configureSharedRelay: (projectId: string, members: string[]) => Promise<SharedSetupResult>;
   cleanupPersonalRelay: (projectId: string) => Promise<PersonalCleanupResult>;

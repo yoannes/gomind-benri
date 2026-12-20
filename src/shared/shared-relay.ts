@@ -41,6 +41,8 @@ export type SharedDiscovery =
   | { ok: false; error: string };
 
 export interface SharedServer {
+  host?: SharedHost;
+  login: string;
   installed: boolean;
   admin: boolean;
   permitted: boolean;
@@ -50,7 +52,9 @@ export interface SharedServer {
   personalRelay: 'absent' | 'active' | 'idle' | 'unverified' | 'required';
 }
 
-export type SharedSetupResult = { ok: true; server: SharedServer } | { ok: false; error: string };
+export type SharedSetupResult =
+  | { ok: true; server: SharedServer }
+  | { ok: false; error: string; code?: 'members' | 'recheck' | 'checkout' };
 
 export type PersonalCleanupResult = { ok: true; removed: boolean } | { ok: false; error: string };
 

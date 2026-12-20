@@ -6,7 +6,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
-import type { SharedSetupResult } from '../src/shared/shared-relay';
+import { type SharedSetupResult, validMembers } from '../src/shared/shared-relay';
 import { isSkillName } from '../src/shared/skills';
 import type {
   AccountLoginEvent,
@@ -57,7 +57,8 @@ import { usesPersonalRelay } from './services/personal-relay';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
-import { cleanupPersonalRelay, sharedSetup, validMembers } from './services/shared-setup';
+import { type ConfirmCheckout, repairSharedCheckout } from './services/shared-checkout';
+import { type ConfirmSetup, cleanupPersonalRelay, sharedSetup } from './services/shared-setup';
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
 import { ProjectFileError, ProjectStore } from './services/store';
 import { listTailscalePeers } from './services/tailscale';
@@ -65,6 +66,7 @@ import { TaskWorkspaceService } from './services/task-workspace';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
 import { readRepoWorkflow } from './services/workflow-file';
 import { WorkspaceRemoveService } from './services/workspace-remove';
+import { setupTerminalWindow } from './setup-terminal-window';
 
 let mainWindow: BrowserWindow | null = null;
 let store: ProjectStore;
@@ -426,9 +428,90 @@ function withPersonalUsage(project: ProjectConfig, result: SharedSetupResult): S
   return { ok: true, server: { ...result.server, personalRelay: 'required' } };
 }
 
+const confirmSharedSetup: ConfirmSetup = async ({
+  host,
+  install,
+  repository,
+  previous,
+  members: approved,
+}) => {
+  const parent = mainWindow;
+  if (!parent) return null;
+  const answer = await dialog.showMessageBox(parent, {
+    type: 'warning',
+    title: 'Benri shared relay',
+    message: install ? 'Set up this shared Linux server?' : 'Replace this project’s member list?',
+    detail: [
+      host,
+      repository,
+      install
+        ? 'Use sudo to create or repair the benri user, benri-access group, /var/lib/benri/workspaces, systemd service and local socket. Existing checkouts keep their ownership.'
+        : 'Use sudo to update the project policy and Linux group.',
+      `Previous members  ${previous.join(', ') || 'None'}`,
+      `New members  ${approved.join(', ')}`,
+      'If sudo needs a password, Benri will open a setup terminal here. The installing SSH user remains administrator. All members can run commands as benri and access its files, including saved credentials.',
+    ].join('\n\n'),
+    buttons: ['Cancel', install ? 'Set up server' : 'Apply access'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (answer.response !== 1 || parent.isDestroyed()) return null;
+  return setupTerminalWindow(parent, rendererUrl());
+};
+
+const confirmCheckout: ConfirmCheckout = async (host, root, grantFiles) => {
+  if (!mainWindow) return false;
+  const answer = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: 'Shared checkout access',
+    message: 'Allow benri to use this trusted checkout?',
+    detail: [
+      host,
+      root,
+      grantFiles
+        ? 'Grant benri read and write access to files and directories you own here, including Git metadata and future files. Allow traversal of private parent directories you own. Ownership stays unchanged.'
+        : 'The checkout is writable. Its file permissions will stay unchanged.',
+      'Trust this exact directory in the benri Git configuration. All shared users can modify this checkout, including hooks and scripts you may run. Removing a project does not undo these changes.',
+    ].join('\n\n'),
+    buttons: ['Cancel', 'Allow checkout access'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return answer.response === 1;
+};
+
+async function configureShared(project: ProjectConfig, current: () => boolean, members: string[]) {
+  const result = await sharedSetup(project, current, { members, confirm: confirmSharedSetup });
+  if (!result.ok || !current()) return result;
+  relayManager.restartShared(project.id);
+  if (result.server.checkoutReady) return withPersonalUsage(project, result);
+  return withPersonalUsage(project, await repairSharedCheckout(project, current, confirmCheckout));
+}
+
 function registerSharedHandlers() {
   const busy = new Set<string>();
   const unavailable = { ok: false, error: 'Save a shared project before checking this server.' };
+  ipcMain.handle('shared:repair-checkout', async (event, id: unknown) => {
+    const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
+    if (!project?.sharedRelay || project.sharedRelay.host || !mainWindow) return unavailable;
+    if (busy.has(project.id))
+      return { ok: false, error: 'A server change is already in progress.' };
+    busy.add(project.id);
+    const current = () => store.get(project.id) === project && isAuthorizedFrame(event);
+    try {
+      const result = await repairSharedCheckout(project, current, confirmCheckout);
+      if (result.ok && current()) void monitor.pollProject(project, true);
+      return withPersonalUsage(project, result);
+    } catch {
+      return {
+        ok: false,
+        code: 'recheck',
+        error: 'Could not confirm checkout access. Check the server again.',
+      };
+    } finally {
+      busy.delete(project.id);
+    }
+  });
   ipcMain.handle('shared:inspect', async (event, id: unknown) => {
     const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
     if (!project?.sharedRelay) return unavailable;
@@ -451,6 +534,7 @@ function registerSharedHandlers() {
     if (!validMembers(members))
       return {
         ok: false,
+        code: 'members',
         error:
           'Use existing Linux usernames, up to 64 including the installer. Exclude root and benri.',
       };
@@ -459,44 +543,20 @@ function registerSharedHandlers() {
     busy.add(project.id);
     const current = () => store.get(project.id) === project && isAuthorizedFrame(event);
     try {
-      const result = await sharedSetup(project, current, {
-        members,
-        confirm: async ({ install, repository, previous }) => {
-          if (!mainWindow) return false;
-          const answer = await dialog.showMessageBox(mainWindow, {
-            type: 'warning',
-            title: 'Benri shared relay',
-            message: install
-              ? 'Set up this shared Linux server?'
-              : 'Replace this project’s member list?',
-            detail: [
-              project.serverAddress,
-              repository,
-              install
-                ? 'Use sudo to create or repair the benri user, benri-access group, /var/lib/benri/workspaces, systemd service and local socket. Existing checkouts keep their ownership.'
-                : 'Use sudo to update the project policy and Linux group.',
-              `Previous members  ${previous.join(', ') || 'None'}`,
-              `New members  ${members.join(', ') || 'Administrator only'}`,
-              'The installing SSH user remains administrator. All members can run commands as benri and access its files, including saved credentials.',
-            ].join('\n\n'),
-            buttons: ['Cancel', install ? 'Set up server' : 'Apply access'],
-            defaultId: 0,
-            cancelId: 0,
-          });
-          return answer.response === 1;
-        },
-      });
-      if (result.ok && current()) {
-        relayManager.restartShared(project.id);
-      }
-      return withPersonalUsage(project, result);
+      return await configureShared(project, current, members);
+    } catch {
+      return {
+        ok: false,
+        code: 'recheck',
+        error: 'Could not confirm server changes. Check the server again.',
+      };
     } finally {
       busy.delete(project.id);
     }
   });
   ipcMain.handle('shared:cleanup-personal', async (event, id: unknown) => {
     const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
-    if (!project?.sharedRelay || !mainWindow) return unavailable;
+    if (!project?.sharedRelay || project.sharedRelay.host || !mainWindow) return unavailable;
     const owner = relayManager.sharedOwner(project.id);
     if (!owner) return { ok: false, error: 'Connect to the shared relay before cleanup.' };
     if (busy.has(project.id))

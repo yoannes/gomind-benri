@@ -3,6 +3,7 @@ import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
   BenriApi,
+  BenriWindowApi,
   GomindAuthStatus,
   InspectorStreamEvent,
   InspectorSubscribeRequest,
@@ -10,6 +11,8 @@ import type {
   ProjectSnapshot,
   ProjectTasksSnapshot,
   ProviderKind,
+  SetupTerminalApi,
+  SetupTerminalState,
   TaskCommentAddRequest,
   TaskStatusUpdateRequest,
 } from '../src/shared/types';
@@ -23,6 +26,7 @@ const api: BenriApi = {
   githubFetch: (id, attempt) => ipcRenderer.invoke('github:fetch', id, attempt),
   githubPublish: (id, workspace, request) =>
     ipcRenderer.invoke('github:publish', id, workspace, request),
+  repairSharedCheckout: (id) => ipcRenderer.invoke('shared:repair-checkout', id),
   inspectSharedRelay: (id) => ipcRenderer.invoke('shared:inspect', id),
   configureSharedRelay: (id, members) => ipcRenderer.invoke('shared:configure', id, members),
   cleanupPersonalRelay: (id) => ipcRenderer.invoke('shared:cleanup-personal', id),
@@ -192,4 +196,19 @@ const api: BenriApi = {
     ipcRenderer.invoke('autopilot:archive', projectId, runId),
 };
 
-contextBridge.exposeInMainWorld('benri', api);
+const setupTerminal: SetupTerminalApi = {
+  onStatus: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: SetupTerminalState) =>
+      callback(state);
+    ipcRenderer.on('setup:status', listener);
+    ipcRenderer.send('setup:ready');
+    return () => ipcRenderer.removeListener('setup:status', listener);
+  },
+  submit: (attempt, password) => ipcRenderer.send('setup:answer', attempt, password),
+  cancel: () => ipcRenderer.send('setup:cancel'),
+};
+
+const bridge: BenriWindowApi = process.argv.includes('--benri-setup-terminal')
+  ? { setupTerminal }
+  : api;
+contextBridge.exposeInMainWorld('benri', bridge);
