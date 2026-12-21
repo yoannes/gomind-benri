@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AutopilotRunInfo } from '../../src/shared/autopilot';
+import type { AutopilotResumeRequest, AutopilotRunInfo } from '../../src/shared/autopilot';
 import type { StopJobResult } from '../../src/shared/jobs';
 import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
@@ -1942,20 +1942,21 @@ export class RelayManager {
     }
   }
 
-  async resumeAutopilot(params: {
-    projectId: string;
-    runId: string;
-    mode: 'retry' | 'continue' | 'skip_wait';
-    stepIndex: number;
-  }): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
+  async resumeAutopilot(
+    params: AutopilotResumeRequest
+  ): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
     }
+    const project = relay.getProject();
     const ownerUserId =
       (await this.callbacks.resolveOwnerUserId?.(params.projectId)) ??
       this.callbacks.getOwnerUserIdSync?.(params.projectId) ??
       '';
+    if (this.relays.get(params.projectId) !== relay || relay.getProject() !== project) {
+      return { ok: false, error: 'The project connection changed. Refresh the run and try again.' };
+    }
     try {
       const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
         {
@@ -1964,6 +1965,7 @@ export class RelayManager {
           runId: params.runId,
           mode: params.mode,
           stepIndex: params.stepIndex,
+          expectedAttempt: params.mode === 'recheck' ? params.expectedAttempt : undefined,
         },
         20000
       );

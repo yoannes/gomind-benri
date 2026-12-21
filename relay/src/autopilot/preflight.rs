@@ -255,8 +255,19 @@ fn prepare_single_skill(repo_root: &Path, worktree: &Path, name: &str) -> Result
             return Err(format!("Could not verify copied skill {}.", name));
         }
     }
-    let markdown = fs::read_to_string(src.join("SKILL.md")).unwrap_or_default();
-    Ok(extract_skill_summary(&markdown))
+    Ok(summarize_skill(&src))
+}
+
+fn summarize_skill(skill: &Path) -> String {
+    extract_skill_summary(&fs::read_to_string(skill.join("SKILL.md")).unwrap_or_default())
+}
+
+pub(super) fn read_skill_summary(repo_root: &Path, worktree: &Path, name: &str) -> String {
+    if !is_valid_skill_name(name) {
+        return String::new();
+    }
+    verify_safe_skill_paths(repo_root, worktree, name)
+        .map_or_else(|_| String::new(), |src| summarize_skill(&src))
 }
 
 pub fn prepare_flow_skills(

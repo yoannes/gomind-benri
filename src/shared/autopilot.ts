@@ -101,6 +101,7 @@ export interface AutopilotStepRun {
   reviewRound?: { number: number; limit: number };
   progress?: StageProgress[] | null;
   jobs?: BenriJob[] | null;
+  recheckAvailable?: boolean;
   index: number;
   stepType: AutopilotStep['type'];
   harness: ProviderKind;
@@ -205,12 +206,11 @@ export type AutopilotStartResult =
   | { ok: true; run: AutopilotRunInfo }
   | { ok: false; error: string };
 
-export interface AutopilotResumeRequest {
+export type AutopilotResumeRequest = {
   projectId: string;
   runId: string;
-  mode: 'retry' | 'continue' | 'skip_wait';
   stepIndex: number;
-}
+} & ({ mode: 'retry' | 'continue' | 'skip_wait' } | { mode: 'recheck'; expectedAttempt: number });
 
 export type AutopilotActionResult =
   | { ok: true; run?: AutopilotRunInfo }

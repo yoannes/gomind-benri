@@ -1,5 +1,6 @@
 use super::depend::{evaluate_dependencies, probe_orca_agents, DependencyEval, OrcaAgentSample};
-use super::preflight::{prepare_flow_skills, verify_worktree_belongs_to_repo};
+use super::preflight::{prepare_flow_skills, read_skill_summary, verify_worktree_belongs_to_repo};
+use super::recheck::Recheck;
 use super::rounds;
 use super::verdict::{
     build_evaluator_prompt, build_step_prompt, extract_step_output_summary,
@@ -277,7 +278,7 @@ fn execute_depend_on_step(ctx: &WorkerCtx<'_>, step: &AutopilotPlanStep, step_id
 }
 
 fn mark_step_passed(ctx: &WorkerCtx<'_>, step_idx: usize, reason: String) -> bool {
-    commit_pass(ctx, step_idx, reason, None).unwrap_or(false)
+    commit_pass(ctx, step_idx, reason, None, None).unwrap_or(false)
 }
 
 fn commit_pass(
@@ -285,12 +286,22 @@ fn commit_pass(
     step_idx: usize,
     reason: String,
     reviewed_head: Option<String>,
+    recheck: Option<&Recheck>,
 ) -> Result<bool, String> {
+    if let Some(check) = recheck {
+        check.verify_workspace(&ctx.plan.worktree_path)?;
+    }
     let _lock = DirLock::lock(ctx.dir)?;
     if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
         return Ok(false);
     }
-    record_pass(ctx.dir, step_idx, reason, reviewed_head)?;
+    let record = || record_pass(ctx.dir, step_idx, reason, reviewed_head);
+    if let Some(check) = recheck {
+        // Stop takes the run lock before the agent queue lock as well.
+        check.with_chat(|_, _| record())?;
+    } else {
+        record()?;
+    }
     Ok(true)
 }
 
@@ -504,6 +515,7 @@ fn evaluate_step_result(
     step_idx: usize,
     evidence: StepEvidence,
     skill_summary: &str,
+    recheck: Option<&Recheck>,
 ) -> Option<usize> {
     let exit_code = evidence.exit_code;
     let failure_head = rounds::failure_head(&ctx.plan.steps, step_idx, &evidence.output);
@@ -583,8 +595,9 @@ fn evaluate_step_result(
     }
 
     let eval_text = read_assistant_text(&eval_sid, eval_meta.last_reply.as_deref());
-    let result = parse_evaluator_verdict(&eval_text)
-        .and_then(|verdict| apply_verdict(ctx, step_idx, verdict, failure_head, exit_code));
+    let result = parse_evaluator_verdict(&eval_text).and_then(|verdict| {
+        apply_verdict(ctx, step_idx, verdict, failure_head, recheck, exit_code)
+    });
     match result {
         Ok(next) => next,
         Err(err) => {
@@ -599,13 +612,14 @@ fn apply_verdict(
     step_idx: usize,
     verdict: ParsedVerdict,
     failure_head: Option<&str>,
+    recheck: Option<&Recheck>,
     exit_code: Option<i32>,
 ) -> Result<Option<usize>, String> {
-    if let Some(start) = rounds::decide(ctx, step_idx, failure_head, &verdict)? {
+    if let Some(start) = rounds::decide(ctx, step_idx, failure_head, &verdict, recheck.is_some())? {
         return Ok(Some(start));
     }
     if verdict.success && !verdict.needs_input {
-        let passed = commit_pass(ctx, step_idx, verdict.reason, None)?;
+        let passed = commit_pass(ctx, step_idx, verdict.reason, None, recheck)?;
         return Ok(passed.then_some(step_idx + 1));
     }
     fail_run(
@@ -639,7 +653,7 @@ fn execute_single_step(
     }
     if step.step_type == "code_review" {
         let result = super::review::execute(ctx, step, step_idx)
-            .and_then(|(reason, head)| commit_pass(ctx, step_idx, reason, Some(head)));
+            .and_then(|(reason, head)| commit_pass(ctx, step_idx, reason, Some(head), None));
         return match result {
             Ok(passed) => passed.then_some(step_idx + 1),
             Err(err) => {
@@ -702,7 +716,30 @@ fn execute_single_step(
         step_idx,
         StepEvidence::read(&step_dir, &step_meta),
         summary,
+        None,
     )
+}
+
+fn execute_recheck(ctx: &WorkerCtx<'_>, step_idx: usize, check: &Recheck) -> bool {
+    let Some(step) = ctx.plan.steps.get(step_idx) else {
+        return false;
+    };
+    let evidence = check
+        .verify_workspace(&ctx.plan.worktree_path)
+        .and_then(|()| check.with_chat(|dir, session| Ok(StepEvidence::read(dir, session))));
+    let evidence = match evidence {
+        Ok(output) => output,
+        Err(err) => {
+            fail_run(ctx, Some(step_idx), simple_failure(err, None));
+            return false;
+        }
+    };
+    let summary = read_skill_summary(
+        Path::new(&ctx.plan.repo_root),
+        Path::new(&ctx.plan.worktree_path),
+        &step.skill,
+    );
+    evaluate_step_result(ctx, step, step_idx, evidence, &summary, Some(check)).is_some()
 }
 
 fn load_startup_state(dir: &Path) -> Option<(AutopilotPlan, AutopilotControl)> {
@@ -728,16 +765,32 @@ pub fn run_autopilot_worker(dir: &Path) {
         plan: &plan,
         expected_gen: control.generation,
     };
-    let start_step = control.start_step;
+    let mut start_step = control.start_step;
     if let Err(err) =
         verify_worktree_belongs_to_repo(Path::new(&plan.repo_root), Path::new(&plan.worktree_path))
     {
-        fail_run(&ctx, None, simple_failure(err, None));
+        fail_run(
+            &ctx,
+            control.recheck.as_ref().map(|_| start_step),
+            simple_failure(err, None),
+        );
         return;
     }
+    if let Some(check) = &control.recheck {
+        if !execute_recheck(&ctx, start_step, check) {
+            return;
+        }
+        start_step += 1;
+    }
+    let prepare_from = if control.recheck.is_some() {
+        start_step
+    } else {
+        0
+    };
     let skills: Vec<String> = plan
         .steps
         .iter()
+        .skip(prepare_from)
         .filter(|s| s.step_type == "skill")
         .map(|s| s.skill.clone())
         .collect();
@@ -748,7 +801,11 @@ pub fn run_autopilot_worker(dir: &Path) {
     ) {
         Ok(map) => map,
         Err(err) => {
-            fail_run(&ctx, None, simple_failure(err, None));
+            fail_run(
+                &ctx,
+                control.recheck.as_ref().map(|_| start_step),
+                simple_failure(err, None),
+            );
             return;
         }
     };

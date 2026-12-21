@@ -271,6 +271,20 @@ pub(crate) fn read_meta(dir: &Path) -> Option<SessionMeta> {
     serde_json::from_str::<SessionMeta>(&raw).ok()
 }
 
+pub(crate) fn with_completed_agent<T>(
+    id: &str,
+    inspect: impl FnOnce(&Path, &SessionMeta) -> Result<T, String>,
+) -> Result<T, String> {
+    let dir = session_dir_for(id)?;
+    let _queue = Queue::lock(&dir)?;
+    let session = read_meta(&dir)
+        .filter(|session| session.id == id && session.completed_agent())
+        .ok_or_else(|| {
+            "The agent chat is unavailable or has not finished successfully.".to_string()
+        })?;
+    inspect(&dir, &session)
+}
+
 // An approved turn can be replaced as soon as the worker releases the queue
 // lock. Compare the exact snapshot written by write_json_atomic, without
 // rounding a timestamp through a second JSON parse.

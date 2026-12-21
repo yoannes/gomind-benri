@@ -865,11 +865,17 @@ export class AutopilotService {
   async resumeRun(request: AutopilotResumeRequest): Promise<AutopilotActionResult> {
     const project = this.getProject(request.projectId);
     if (!project) return { ok: false, error: 'Project not found.' };
-    if (request.mode !== 'retry' && request.mode !== 'continue' && request.mode !== 'skip_wait') {
+    if (!['retry', 'continue', 'skip_wait', 'recheck'].includes(request.mode)) {
       return { ok: false, error: 'Invalid resume mode.' };
     }
-    if (!Number.isInteger(request.stepIndex) || request.stepIndex < 0) {
+    if (!Number.isSafeInteger(request.stepIndex) || request.stepIndex < 0) {
       return { ok: false, error: 'Invalid step index.' };
+    }
+    if (
+      request.mode === 'recheck' &&
+      (!Number.isSafeInteger(request.expectedAttempt) || request.expectedAttempt < 1)
+    ) {
+      return { ok: false, error: 'Invalid Autopilot verdict. Refresh the run and try again.' };
     }
     const result = await this.relay.resumeAutopilot(request);
     if (result.ok) {

@@ -163,6 +163,7 @@ pub(super) fn decide(
     index: usize,
     failure_head: Option<&str>,
     verdict: &ParsedVerdict,
+    recheck: bool,
 ) -> Result<Option<usize>, String> {
     if !is_verification(&ctx.plan.steps, index) {
         return Ok(None);
@@ -177,7 +178,7 @@ pub(super) fn decide(
     if reported != head || verdict.success {
         return Err("Verification reported a failure or a different commit. Check the evidence before continuing.".into());
     }
-    if !verdict.branch_failure {
+    if recheck || !verdict.branch_failure {
         return Ok(None);
     }
     let _lock = DirLock::lock(ctx.dir)?;

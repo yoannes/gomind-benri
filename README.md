@@ -283,7 +283,7 @@ Autopilot runs an ordered sequence of repository skills, workspace waits and bui
 3. On the workspace card, choose **Autopilot** and select the flow. Check the account shown for each provider. In personal mode, choose **Server default** to use the same MCP configuration as a Server default chat in that workspace. A named Benri account has its own sign-ins. Shared projects require named accounts.
 4. Add the task and any relevant decisions under **Initial prompt / context**, then click **Start Autopilot**. Account choices apply to this run, including the evaluator and retries. They leave project settings unchanged.
 
-The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the evaluator checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If a step fails or needs input, inspect its output before deciding whether to retry or continue.
+The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the judge checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If the judge finds a blocker, resolve it in **Open Agent Chat** and have the agent report the result. Once the chat finishes, **Recheck & continue** asks the judge to review the updated report from that chat. A pass advances the run without rerunning the skill. **Retry Step** runs the skill again, and **Continue from Step** bypasses the verdict and starts the next step.
 
 ### Review a branch with Code Rules
 

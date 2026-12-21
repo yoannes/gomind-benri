@@ -93,6 +93,10 @@ fn dispatch_autopilot_command(
                 .and_then(Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(usize::MAX);
+            let expected_attempt = msg["expectedAttempt"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
             autopilot::handle_autopilot_resume(
                 Arc::clone(accounts),
                 str_field(msg, "reqId"),
@@ -100,6 +104,7 @@ fn dispatch_autopilot_command(
                 str_field(msg, "runId"),
                 str_field(msg, "mode"),
                 step_index,
+                expected_attempt,
             );
         }
         "autopilot_archive" => {

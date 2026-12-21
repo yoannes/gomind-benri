@@ -1,5 +1,6 @@
 mod depend;
 pub(crate) mod preflight;
+mod recheck;
 mod review;
 mod rounds;
 pub(crate) use review::{capture_key, pass_key};
@@ -12,6 +13,7 @@ use crate::sessions::{
     ensure_dir_0700, force_stop_agent_session, is_pid_alive, provider_cli_name,
     spawn_detached_worker, validate_worktree_path, wait_stop, write_json_atomic,
 };
+use recheck::Recheck;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -145,6 +147,8 @@ pub struct AutopilotControl {
     pub generation: u64,
     #[serde(default)]
     pub skip_wait_step: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recheck: Option<Recheck>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -283,6 +287,11 @@ pub(super) fn run_to_wire(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -
     let mut wire = run_summary(meta, caller_owner_user_id);
     crate::cli::progress::enrich(meta, caller_owner_user_id, &mut wire);
     review::enrich(meta, caller_owner_user_id, &mut wire);
+    if !is_run_read_only_for(meta, caller_owner_user_id) {
+        if let Some(index) = recheck::available_step(meta) {
+            wire["steps"][index]["recheckAvailable"] = json!(true);
+        }
+    }
     wire
 }
 
@@ -549,6 +558,7 @@ pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg
                 start_step: 0,
                 generation: 1,
                 skip_wait_step: None,
+                recheck: None,
             };
             write_json_atomic(&run_plan_path(&dir), &plan)?;
             write_json_atomic(&run_control_path(&dir), &control)?;
@@ -691,9 +701,21 @@ fn prepare_resume_steps(
             meta.steps[step_index].needs_input = false;
             step_index + 1
         }
-        _ => return Err("Resume mode must be retry or continue.".to_string()),
+        "recheck" => {
+            let step = &mut meta.steps[step_index];
+            let session = step.step_session_id.clone();
+            let started_at = step.started_at;
+            archive_current_attempt(step, "failed");
+            step.step_session_id = session;
+            step.started_at = started_at;
+            step.state = "evaluating".to_string();
+            step.wait_summary = None;
+            step_index
+        }
+        _ => return Err("Invalid Autopilot resume mode.".to_string()),
     };
-    reset_steps(&mut meta.steps[start_step..]);
+    let reset_from = start_step + usize::from(mode == "recheck");
+    reset_steps(&mut meta.steps[reset_from..]);
     Ok(start_step)
 }
 
@@ -749,6 +771,7 @@ fn resume_stopped_run(
     plan: &mut AutopilotPlan,
     mode: &str,
     step_index: usize,
+    expected_attempt: usize,
 ) -> Result<(), String> {
     if meta.status == "running" || meta.status == "succeeded" {
         return Err("Only a failed or stopped Autopilot run can be resumed.".to_string());
@@ -758,9 +781,15 @@ fn resume_stopped_run(
     }
     validate_start_plan(accounts, plan)?;
     depend::check_dependency_cycles(&plan.worktree_path, &plan.steps, Some(&meta.run_id))?;
+    let recheck = (mode == "recheck")
+        .then(|| Recheck::prepare(meta, step_index, expected_attempt))
+        .transpose()?;
     let start_step = prepare_resume_steps(meta, mode, step_index)?;
 
     let next_gen = read_control(dir).map_or(1, |c| c.generation.saturating_add(1));
+    // The worker waits for the run lock and the committed PID before it starts.
+    // A failed spawn leaves the previous run state available for recovery.
+    let pid = spawn_detached_worker("autopilot", dir)?;
     write_json_atomic(
         &run_control_path(dir),
         &AutopilotControl {
@@ -768,17 +797,15 @@ fn resume_stopped_run(
             start_step,
             generation: next_gen,
             skip_wait_step: None,
+            recheck,
         },
     )?;
     meta.status = "running".to_string();
     meta.archived = false;
     meta.current_step_index = Some(start_step);
+    meta.pid = Some(pid);
     meta.error = None;
     meta.updated_at = unix_ts_secs();
-    write_json_atomic(&run_meta_path(dir), meta)?;
-
-    let pid = spawn_detached_worker("autopilot", dir)?;
-    meta.pid = Some(pid);
     write_json_atomic(&run_meta_path(dir), meta)
 }
 
@@ -789,6 +816,7 @@ pub fn handle_autopilot_resume(
     run_id: String,
     mode: String,
     step_index: usize,
+    expected_attempt: usize,
 ) {
     thread::spawn(move || {
         // CLI checks use the login PATH; read it before taking the run locks.
@@ -815,7 +843,15 @@ pub fn handle_autopilot_resume(
                 return apply_skip_wait(&dir, &mut meta, step_index, &owner_user_id);
             }
             crate::sandbox::check()?;
-            resume_stopped_run(&accounts, &dir, &mut meta, &mut plan, &mode, step_index)?;
+            resume_stopped_run(
+                &accounts,
+                &dir,
+                &mut meta,
+                &mut plan,
+                &mode,
+                step_index,
+                expected_attempt,
+            )?;
             Ok(json!({ "ok": true, "run": run_to_wire(&meta, &owner_user_id) }))
         };
         send_rpc(&req_id, run());

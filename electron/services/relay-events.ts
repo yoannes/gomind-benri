@@ -298,6 +298,7 @@ function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepR
     attempts,
     jobs: obj.jobs === undefined ? undefined : relayJobs(obj.jobs, obj.stepSessionId),
     progress: obj.progress === undefined ? undefined : relayProgress(obj.progress),
+    recheckAvailable: obj.recheckAvailable === true,
   };
 }
 

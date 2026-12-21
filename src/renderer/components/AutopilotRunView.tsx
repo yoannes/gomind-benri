@@ -17,8 +17,12 @@ import {
   Workflow,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import type { AutopilotRunInfo, AutopilotStepRun } from '../../shared/autopilot';
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  AutopilotResumeRequest,
+  AutopilotRunInfo,
+  AutopilotStepRun,
+} from '../../shared/autopilot';
 import { type OrcaAgentInfo, type OrcaWorkspaceInfo, providerLabel } from '../../shared/types';
 import { formatTime } from '../format-time';
 import type { AutopilotRow } from '../workspace-sessions';
@@ -137,7 +141,7 @@ interface StepCardProps {
   projectWorkspaces: OrcaWorkspaceInfo[];
   onOpenAgent: Props['onOpenAgent'];
   onSelectWorkspace?: (workspaceId: string) => void;
-  onResume: (mode: 'retry' | 'continue' | 'skip_wait', stepIndex: number) => void;
+  onResume: (mode: AutopilotResumeRequest['mode'], step: AutopilotStepRun) => void;
 }
 
 function passVerdictHeading(step: AutopilotStepRun): string {
@@ -306,6 +310,55 @@ function StepAttemptsDetails({
   );
 }
 
+function StepRecovery({
+  step,
+  hasNextStep,
+  busy,
+  onResume,
+}: {
+  step: AutopilotStepRun;
+  hasNextStep: boolean;
+  busy: boolean;
+  onResume: StepCardProps['onResume'];
+}) {
+  const recheck = step.recheckAvailable === true;
+  return (
+    <div className="autopilot-recovery-bar">
+      {recheck && (
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={busy}
+          title="Ask the judge to review the latest agent chat"
+          onClick={() => onResume('recheck', step)}
+        >
+          <ShieldCheck size={12} />
+          {hasNextStep ? 'Recheck & continue' : `Recheck Step ${step.index + 1}`}
+        </button>
+      )}
+      <button
+        type="button"
+        className={`btn btn-sm${recheck ? '' : ' btn-primary'}`}
+        disabled={busy}
+        onClick={() => onResume('retry', step)}
+      >
+        <RotateCcw size={12} /> Retry Step {step.index + 1}
+      </button>
+      {hasNextStep && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={busy}
+          title="Bypass this step's verdict and start the next step"
+          onClick={() => onResume('continue', step)}
+        >
+          <FastForward size={12} /> Continue from Step {step.index + 2}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function StepTitle({ step }: { step: AutopilotStepRun }) {
   if (step.stepType === 'depend_on')
     return (
@@ -381,7 +434,7 @@ function StepCard({
               type="button"
               className="btn btn-sm"
               disabled={busy}
-              onClick={() => onResume('skip_wait', step.index)}
+              onClick={() => onResume('skip_wait', step)}
             >
               <FastForward size={12} /> Skip wait &amp; continue
             </button>
@@ -446,26 +499,7 @@ function StepCard({
       )}
 
       {canRecover && (
-        <div className="autopilot-recovery-bar">
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={busy}
-            onClick={() => onResume('retry', step.index)}
-          >
-            <RotateCcw size={12} /> Retry Step {step.index + 1}
-          </button>
-          {hasNextStep && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => onResume('continue', step.index)}
-            >
-              <FastForward size={12} /> Continue from Step {step.index + 2}
-            </button>
-          )}
-        </div>
+        <StepRecovery step={step} hasNextStep={hasNextStep} busy={busy} onResume={onResume} />
       )}
 
       <StepAttemptsDetails step={step} onOpenChat={openChat} />
@@ -487,7 +521,22 @@ export function AutopilotRunView({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const runId = row.run.runId;
+  const {
+    workspaceId,
+    run: { runId },
+  } = row;
+  const applyRunSnapshot = useCallback(
+    (next: AutopilotRunInfo) => {
+      if (next.runId !== runId) return;
+      setLiveRun((previous) => {
+        if (previous?.runId === runId && (previous.updatedAt ?? 0) > (next.updatedAt ?? 0)) {
+          return previous;
+        }
+        return { ...next, worktreeId: workspaceId };
+      });
+    },
+    [runId, workspaceId]
+  );
 
   useEffect(() => {
     const subId = crypto.randomUUID();
@@ -499,7 +548,7 @@ export function AutopilotRunView({
       if (event.error) setStreamError(event.error);
       else if (event.autopilotRun?.runId === runId) {
         setStreamError(null);
-        setLiveRun({ ...event.autopilotRun, worktreeId: row.workspaceId });
+        applyRunSnapshot(event.autopilotRun);
       }
     });
     void window.benri
@@ -512,7 +561,7 @@ export function AutopilotRunView({
       unsubscribe();
       void window.benri.unsubscribeInspector(subId);
     };
-  }, [projectId, runId, row.workspaceId]);
+  }, [projectId, runId, applyRunSnapshot]);
 
   const run = liveRun && liveRun.runId === runId ? liveRun : row.run;
 
@@ -523,7 +572,7 @@ export function AutopilotRunView({
     try {
       const res = await window.benri.stopAutopilot(projectId, run.runId);
       if (!res.ok) setActionError(res.error);
-      else if (res.run) setLiveRun({ ...res.run, worktreeId: row.workspaceId });
+      else if (res.run) applyRunSnapshot(res.run);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -531,19 +580,19 @@ export function AutopilotRunView({
     }
   };
 
-  const handleResume = async (mode: 'retry' | 'continue' | 'skip_wait', stepIndex: number) => {
+  const handleResume = async (mode: AutopilotResumeRequest['mode'], step: AutopilotStepRun) => {
     if (actionBusy || run.readOnly) return;
+    const target = { projectId, runId, stepIndex: step.index };
+    const request: AutopilotResumeRequest =
+      mode === 'recheck'
+        ? { ...target, mode, expectedAttempt: step.attempts.length + 1 }
+        : { ...target, mode };
     setActionBusy(true);
     setActionError(null);
     try {
-      const res = await window.benri.resumeAutopilot({
-        projectId,
-        runId: run.runId,
-        mode,
-        stepIndex,
-      });
+      const res = await window.benri.resumeAutopilot(request);
       if (!res.ok) setActionError(res.error);
-      else if (res.run) setLiveRun({ ...res.run, worktreeId: row.workspaceId });
+      else if (res.run) applyRunSnapshot(res.run);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -653,7 +702,7 @@ export function AutopilotRunView({
             projectWorkspaces={projectWorkspaces}
             onOpenAgent={onOpenAgent}
             onSelectWorkspace={onSelectWorkspace}
-            onResume={(mode, idx) => void handleResume(mode, idx)}
+            onResume={(mode, step) => void handleResume(mode, step)}
           />
         ))}
       </div>
