@@ -1,35 +1,20 @@
-import { AlertCircle, AlertTriangle, Box, FolderGit2, Loader2, Trash2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Box, FolderGit2, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import type {
   ContainerInfo,
-  GomindTaskInfo,
   OrcaWorkspaceInfo,
   WorkspaceRemoveErrorCode,
-  WorkspaceRemoveRequest,
-  WorkspaceRemoveResult,
 } from '../../shared/types';
-import { readRemovalChoice, rememberRemovalChoice } from '../workspace-preferences';
+import { type RemovalChoice, readRemovalChoice } from '../workspace-preferences';
+import type { PendingRemoveWorkspace, RemovalReview } from './use-workspace-removal';
 import './remove-workspace-modal.css';
-
-export interface PendingRemoveWorkspace {
-  projectId: string;
-  workspace: OrcaWorkspaceInfo;
-  task: GomindTaskInfo | null;
-  linkedContainers: ContainerInfo[];
-  supportsArchiveHooks: boolean;
-  isStaleStack: boolean;
-}
-
-type RemoveOptions = Pick<
-  WorkspaceRemoveRequest,
-  'force' | 'deleteBranch' | 'runHooks' | 'allowFailedArchiveHook'
->;
 
 interface Props {
   target: PendingRemoveWorkspace;
   choiceKey: string;
+  review?: RemovalReview;
   onCancel: () => void;
-  onConfirm: (options: RemoveOptions) => Promise<WorkspaceRemoveResult>;
+  onConfirm: (choice: RemovalChoice, allowFailedArchiveHook: boolean) => void;
 }
 
 function isContainerActive(c: ContainerInfo): boolean {
@@ -81,13 +66,7 @@ function containerSummaryLabel(total: number, running: number): string {
   return `${count} ${state} container${count === 1 ? '' : 's'}`;
 }
 
-function submitLabel(
-  busy: boolean,
-  willRunHooks: boolean,
-  isFolder: boolean,
-  force: boolean
-): string {
-  if (busy) return willRunHooks ? 'Running hooks & removing…' : 'Removing…';
+function submitLabel(isFolder: boolean, force: boolean): string {
   if (isFolder) return 'Remove folder workspace';
   return force ? 'Force remove workspace' : 'Remove workspace';
 }
@@ -108,34 +87,20 @@ function focusFallbackControl() {
 
 function OptionCheckbox({
   checked,
-  disabled,
   highlight,
   title,
   hint,
   onChange,
 }: {
   checked: boolean;
-  disabled: boolean;
   highlight?: boolean;
   title: ReactNode;
   hint: string;
   onChange: (next: boolean) => void;
 }) {
-  const className = [
-    'remove-workspace-option',
-    highlight ? 'highlight' : '',
-    disabled ? 'disabled' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
   return (
-    <label className={className}>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-      />
+    <label className={`remove-workspace-option${highlight ? ' highlight' : ''}`}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span className="remove-workspace-option-body">
         <span className="remove-workspace-option-title">{title}</span>
         <span className="remove-workspace-option-hint">{hint}</span>
@@ -212,7 +177,6 @@ interface OptionsPanelProps {
   force: boolean;
   allowFailedArchiveHook: boolean;
   failureCode: WorkspaceRemoveErrorCode | null;
-  busy: boolean;
   onToggleRunHooks: (next: boolean) => void;
   onToggleDeleteBranch: (next: boolean) => void;
   onToggleForce: (next: boolean) => void;
@@ -228,7 +192,6 @@ function RemoveOptionsPanel({
   force,
   allowFailedArchiveHook,
   failureCode,
-  busy,
   onToggleRunHooks,
   onToggleDeleteBranch,
   onToggleForce,
@@ -246,7 +209,6 @@ function RemoveOptionsPanel({
       {supportsArchiveHooks && (
         <OptionCheckbox
           checked={runHooks}
-          disabled={busy}
           title={
             <>
               Run archive hooks (<span className="mono">orca.yaml</span>)
@@ -260,7 +222,6 @@ function RemoveOptionsPanel({
       {showFailedHookOption && (
         <OptionCheckbox
           checked={allowFailedArchiveHook}
-          disabled={busy}
           highlight={failureCode === 'archive_hook_failed' && !allowFailedArchiveHook}
           title="Remove anyway if archive hook fails"
           hint="Continues removing the workspace even if the archive hook exits with an error."
@@ -271,7 +232,6 @@ function RemoveOptionsPanel({
       {showBranchOption && (
         <OptionCheckbox
           checked={deleteBranch}
-          disabled={busy}
           title={
             <>
               Delete local branch <span className="mono">{workspace.branch}</span> if merged
@@ -285,7 +245,6 @@ function RemoveOptionsPanel({
       {!isFolder && (
         <OptionCheckbox
           checked={force}
-          disabled={busy}
           highlight={force || failureCode === 'uncommitted_changes'}
           title="Force remove"
           hint={
@@ -300,24 +259,27 @@ function RemoveOptionsPanel({
   );
 }
 
-export function ConfirmRemoveWorkspaceModal({ target, choiceKey, onCancel, onConfirm }: Props) {
+export function ConfirmRemoveWorkspaceModal({
+  target,
+  choiceKey,
+  review,
+  onCancel,
+  onConfirm,
+}: Props) {
   const { workspace, task, supportsArchiveHooks } = target;
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelBtn = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const descId = useId();
 
-  const [choice, setChoice] = useState(() => readRemovalChoice(choiceKey));
+  const [choice, setChoice] = useState(() => review?.choice ?? readRemovalChoice(choiceKey));
   const { runHooks, deleteBranch, force } = choice;
-  const [allowFailedArchiveHook, setAllowFailedArchiveHook] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<{ code: WorkspaceRemoveErrorCode; error: string } | null>(
-    null
+  const [allowFailedArchiveHook, setAllowFailedArchiveHook] = useState(
+    review?.allowFailedArchiveHook ?? false
   );
 
   const summary = summarizeWorkspace(target);
   const label = workspaceLabel(workspace);
-  const willRunHooks = supportsArchiveHooks && runHooks;
 
   useEffect(() => {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -337,29 +299,9 @@ export function ConfirmRemoveWorkspaceModal({ target, choiceKey, onCancel, onCon
     if (!next) setAllowFailedArchiveHook(false);
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
+  const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setFailure(null);
-    // Keep hidden preferences for the next worktree, but never send them for this one.
-    const options: RemoveOptions = {
-      force: !summary.isFolder && force,
-      deleteBranch: !summary.isFolder && Boolean(workspace.branch) && deleteBranch,
-      runHooks: willRunHooks,
-      allowFailedArchiveHook: willRunHooks && allowFailedArchiveHook,
-    };
-    try {
-      const res = await rememberRemovalChoice(choiceKey, choice, onConfirm(options));
-      if (!res.ok) setFailure({ code: res.code, error: res.error });
-    } catch (err) {
-      setFailure({
-        code: 'failed',
-        error: err instanceof Error ? err.message : 'Could not remove this workspace.',
-      });
-    } finally {
-      setBusy(false);
-    }
+    onConfirm(choice, allowFailedArchiveHook);
   };
 
   return (
@@ -368,15 +310,12 @@ export function ConfirmRemoveWorkspaceModal({ target, choiceKey, onCancel, onCon
       className="skill-picker remove-workspace-dialog"
       aria-labelledby={titleId}
       aria-describedby={descId}
-      onCancel={(event) => {
-        if (busy) event.preventDefault();
-        else onCancel();
-      }}
+      onCancel={onCancel}
       onMouseDown={(event) => {
-        if (!busy && event.target === event.currentTarget) onCancel();
+        if (event.target === event.currentTarget) onCancel();
       }}
     >
-      <form onSubmit={(event) => void handleSubmit(event)}>
+      <form onSubmit={handleSubmit}>
         <header className="skill-picker-head">
           <div>
             <h2 id={titleId}>
@@ -387,13 +326,7 @@ export function ConfirmRemoveWorkspaceModal({ target, choiceKey, onCancel, onCon
               {task?.title || workspace.name}
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-icon"
-            aria-label="Cancel"
-            disabled={busy}
-            onClick={onCancel}
-          >
+          <button type="button" className="btn btn-icon" aria-label="Cancel" onClick={onCancel}>
             <X size={16} />
           </button>
         </header>
@@ -427,28 +360,27 @@ export function ConfirmRemoveWorkspaceModal({ target, choiceKey, onCancel, onCon
           deleteBranch={deleteBranch}
           force={force}
           allowFailedArchiveHook={allowFailedArchiveHook}
-          failureCode={failure?.code ?? null}
-          busy={busy}
+          failureCode={review?.failure.code ?? null}
           onToggleRunHooks={handleToggleRunHooks}
           onToggleDeleteBranch={(next) => setChoice({ ...choice, deleteBranch: next })}
           onToggleForce={(next) => setChoice({ ...choice, force: next })}
           onToggleAllowFailedHook={setAllowFailedArchiveHook}
         />
 
-        {failure && (
+        {review && (
           <div className="banner banner-error remove-workspace-error" role="alert">
             <AlertCircle size={15} />
-            <div className="banner-detail">{failure.error}</div>
+            <div className="banner-detail">{review.failure.error}</div>
           </div>
         )}
 
         <footer className="skill-picker-foot">
-          <button ref={cancelBtn} type="button" className="btn" disabled={busy} onClick={onCancel}>
+          <button ref={cancelBtn} type="button" className="btn" onClick={onCancel}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-danger" disabled={busy}>
-            {busy ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
-            {submitLabel(busy, willRunHooks, summary.isFolder, force)}
+          <button type="submit" className="btn btn-danger">
+            <Trash2 size={13} />
+            {submitLabel(summary.isFolder, force)}
           </button>
         </footer>
       </form>

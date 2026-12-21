@@ -23,25 +23,17 @@ const ProjectSettings = lazy(() =>
 );
 
 function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
-  const {
-    workspaceCreation,
-    removalNotices,
-    dismissRemovalNotice,
-    snapshot,
-    tasksSnap,
-    setSkillRun,
-  } = dashboard;
+  const { workspaceCreation, workspaceRemoval, snapshot, tasksSnap, setSkillRun } = dashboard;
 
   return (
     <>
       <WorkspaceNotices
         {...workspaceCreation}
-        removalNotices={removalNotices}
-        onDismissRemoval={dismissRemovalNotice}
+        removal={workspaceRemoval}
         onRetry={(taskId, workspaceId, previous) => {
           const workspace = snapshot?.workspaces.find((item) => item.id === workspaceId);
           const task = tasksSnap?.tasks.find((item) => item.id === taskId);
-          if (task && workspace)
+          if (task && workspace && !workspaceRemoval.isRemoving(workspaceId))
             setSkillRun({ projectId: selectedProject.id, task, workspace, previous });
         }}
       />

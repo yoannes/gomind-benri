@@ -67,18 +67,13 @@
     background 0.14s ease;
 }
 
-.remove-workspace-option:hover:not(.disabled) {
+.remove-workspace-option:hover {
   border-color: var(--border-hover, #3a465c);
 }
 
 .remove-workspace-option.highlight {
   border-color: rgba(251, 191, 36, 0.7);
   background: rgba(251, 191, 36, 0.08);
-}
-
-.remove-workspace-option.disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 
 .remove-workspace-option input[type="checkbox"] {

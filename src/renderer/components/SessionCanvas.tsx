@@ -265,6 +265,7 @@ interface Props {
     | 'sessionTabs'
     | 'snapshot'
     | 'canLaunchSessions'
+    | 'workspaceRemoval'
     | 'selectedWorkspaceId'
     | 'selectWorkspace'
     | 'selectedGomindUser'
@@ -285,6 +286,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
     sessionTabs: tabs,
     snapshot,
     canLaunchSessions,
+    workspaceRemoval,
     selectedWorkspaceId,
     allEnrichedWorkspaces,
     setLaunchTarget,
@@ -309,8 +311,9 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
   const current = allEnrichedWorkspaces.find(
     ({ workspace }) => workspace.id === selectedWorkspaceId
   );
+  const removing = workspaceRemoval.isRemoving(selectedWorkspaceId);
   const launch =
-    canLaunchSessions && current?.workspace.path
+    !removing && canLaunchSessions && current?.workspace.path
       ? (kind: 'terminal' | 'agent' | 'autopilot') =>
           setLaunchTarget({ projectId, kind, workspace: current.workspace, task: current.task })
       : undefined;
@@ -323,7 +326,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
           {tabs.visible.length > 0 && (
             <SessionTabs tabs={tabs} panelId={panelId} onClose={dashboard.closeSessionTab} />
           )}
-          {current && (
+          {current && !removing && (
             <button
               className="terminal-add"
               type="button"

@@ -13,6 +13,7 @@ function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLau
   if (!target || selectedProject?.id !== target.projectId || !config?.workspaceCreate.skill.enabled)
     return null;
   const { task, repoId, workspace } = target;
+  if (workspace && dashboard.workspaceRemoval.isRemoving(workspace.id)) return null;
   const choiceKey = skillChoiceKey(
     selectedProject,
     config.gomind.collection,
@@ -62,13 +63,12 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
     setPendingCloseAgent,
     handleConfirmCloseAgent,
     closeTabOnly,
-    pendingRemoveWorkspace,
-    setPendingRemoveWorkspace,
-    handleConfirmRemoveWorkspace,
+    workspaceRemoval,
     launchTarget,
     direct,
     setLaunchTarget,
   } = dashboard;
+  const pendingRemoveWorkspace = workspaceRemoval.pending;
   const skill = skillLaunch(dashboard, dashboard.skillRun);
 
   return (
@@ -117,8 +117,11 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           ])}
           choiceKey={pendingRemoveWorkspace.choiceKey}
           target={pendingRemoveWorkspace}
-          onCancel={() => setPendingRemoveWorkspace(null)}
-          onConfirm={handleConfirmRemoveWorkspace}
+          review={pendingRemoveWorkspace.review}
+          onCancel={() => workspaceRemoval.setPending(null)}
+          onConfirm={(choice, allowFailedHook) =>
+            void workspaceRemoval.confirm(choice, allowFailedHook)
+          }
         />
       )}
       {launchTarget && selectedProject && (

@@ -408,7 +408,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     tasksSnap,
     setInspector,
     setPendingCloseTerminal,
-    setPendingRemoveWorkspace,
+    workspaceRemoval,
     setSkillRun,
     snapshot,
     canLaunchSessions,
@@ -417,8 +417,9 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     prByUrl,
   } = dashboard;
   function renderWorkspace({ workspace: ws, task, attention, isMine, isRoot }: EnrichedWorkspace) {
-    const canLaunch = Boolean(canLaunchSessions && ws.path);
-    const canRemove = canRemoveWorkspace(ws, isRoot, snapshot);
+    const removing = workspaceRemoval.isRemoving(ws.id);
+    const canLaunch = Boolean(!removing && canLaunchSessions && ws.path);
+    const canRemove = !removing && canRemoveWorkspace(ws, isRoot, snapshot);
     const linkedContainers = ws.linkedContainerIds
       .map((id) => containersById.get(id))
       .filter((c): c is NonNullable<typeof c> => Boolean(c));
@@ -459,25 +460,27 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
           })
         }
         onRunSkill={
-          task && tasksSnap?.config?.workspaceCreate.skill.enabled && ws.kind !== 'folder'
+          !removing &&
+          task &&
+          tasksSnap?.config?.workspaceCreate.skill.enabled &&
+          ws.kind !== 'folder'
             ? () => setSkillRun({ projectId: selectedProject.id, workspace: ws, task })
             : undefined
         }
-        onRunAutopilot={autopilotHandlers.onRunAutopilot}
+        onRunAutopilot={removing ? undefined : autopilotHandlers.onRunAutopilot}
         onOpenAutopilot={autopilotHandlers.onOpenAutopilot}
         onCreateAgent={launch('agent')}
         onCreateTerminal={launch('terminal')}
         onRemoveWorkspace={
           canRemove
             ? () =>
-                setPendingRemoveWorkspace({
+                workspaceRemoval.setPending({
                   projectId: selectedProject.id,
                   workspace: ws,
                   task,
                   linkedContainers,
                   supportsArchiveHooks:
                     ws.kind !== 'git-worktree' || Boolean(snapshot?.gitWorktrees?.hasOrcaConfig),
-                  isStaleStack: attention.kind === 'stale_stack',
                 })
             : undefined
         }

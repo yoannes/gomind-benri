@@ -9,12 +9,14 @@ import type {
   ProjectTasksSnapshot,
   WorkspaceGroupBy,
 } from '../shared/types';
-import type { PendingRemoveWorkspace } from './components/ConfirmRemoveWorkspaceModal';
 import type { InspectorTarget } from './components/InspectorDrawer';
 import type { SettingsSection } from './components/ProjectSettings';
 import type { SkillTarget } from './components/SkillRun';
 import { useWorkspaceCreation } from './components/use-workspace-creation';
-import { useWorkspaceRemoval } from './components/use-workspace-removal';
+import {
+  type PendingRemoveWorkspace,
+  useWorkspaceRemoval,
+} from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useAutopilotConfig } from './use-autopilot-config';
 import { useProjectNavigation } from './use-project-navigation';
@@ -195,11 +197,14 @@ export function useDashboard() {
     setLaunchTarget((prev) =>
       prev?.projectId === target.projectId && prev.workspace.id === workspace.id ? null : prev
     );
-    setSkillRun((prev) => (prev?.workspace?.id === workspace.id ? null : prev));
+    setSkillRun((prev) =>
+      prev?.projectId === target.projectId && prev.workspace?.id === workspace.id ? null : prev
+    );
   };
   const workspaceRemoval = useWorkspaceRemoval(
     selectedProject,
     selectedGomindUser?.id,
+    snapshot,
     clearRemovedWorkspaceUi
   );
 
@@ -421,7 +426,6 @@ export function useDashboard() {
     query,
     containersById,
     setInspector,
-    setPendingRemoveWorkspace: workspaceRemoval.setPending,
     canLaunchSessions,
     setLaunchTarget,
     prByUrl,
@@ -438,10 +442,7 @@ export function useDashboard() {
     historyOpen,
     inspector,
     ...sessionClose,
-    pendingRemoveWorkspace: workspaceRemoval.pending,
-    handleConfirmRemoveWorkspace: workspaceRemoval.confirm,
-    removalNotices: workspaceRemoval.notices,
-    dismissRemovalNotice: workspaceRemoval.dismissNotice,
+    workspaceRemoval,
     launchTarget,
     skillRun,
     autopilot,

@@ -97,7 +97,9 @@ export function readAutopilotChoice(key: string): AutopilotChoice | null {
   };
 }
 
-type RemovalChoice = Required<Pick<WorkspaceRemoveRequest, 'runHooks' | 'deleteBranch' | 'force'>>;
+export type RemovalChoice = Required<
+  Pick<WorkspaceRemoveRequest, 'runHooks' | 'deleteBranch' | 'force'>
+>;
 
 export function readRemovalChoice(key: string): RemovalChoice {
   const saved = readChoice(key);

@@ -2,7 +2,7 @@ import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { useEffect } from 'react';
 import type { SkillSelection } from '../../shared/types';
 import type { Creation, WorkspaceCreation } from './use-workspace-creation';
-import type { WorkspaceRemovalNotice } from './use-workspace-removal';
+import type { WorkspaceRemoval, WorkspaceRemovalNotice } from './use-workspace-removal';
 
 type RetrySkill = (taskId: string, workspaceId: string, skill: SkillSelection) => void;
 
@@ -10,12 +10,10 @@ export function WorkspaceNotices({
   requests,
   dismiss,
   onRetry,
-  removalNotices = [],
-  onDismissRemoval,
+  removal,
 }: WorkspaceCreation & {
   onRetry: RetrySkill;
-  removalNotices?: WorkspaceRemovalNotice[];
-  onDismissRemoval?: (id: string) => void;
+  removal: Pick<WorkspaceRemoval, 'notices' | 'dismissNotice' | 'reviewNotice'>;
 }) {
   return (
     <div className="workspace-notices">
@@ -27,40 +25,70 @@ export function WorkspaceNotices({
           onRetry={onRetry}
         />
       ))}
-      {removalNotices.map((notice) => (
-        <RemovalNotice key={notice.id} notice={notice} onDismiss={onDismissRemoval} />
+      {removal.notices.map((notice) => (
+        <RemovalNotice
+          key={notice.id}
+          notice={notice}
+          onDismiss={removal.dismissNotice}
+          onReview={removal.reviewNotice}
+        />
       ))}
     </div>
   );
 }
 
+function removalTitle({ result, runHooks }: WorkspaceRemovalNotice) {
+  if (!result) return runHooks ? 'Running archive hooks & removing…' : 'Removing workspace…';
+  if (!result.ok) {
+    return result.code === 'unconfirmed' ? 'Removal unconfirmed' : 'Workspace removal stopped';
+  }
+  return result.branchDeleted ? 'Workspace & branch removed' : 'Workspace removed';
+}
+
 function RemovalNotice({
   notice,
   onDismiss,
+  onReview,
 }: {
   notice: WorkspaceRemovalNotice;
-  onDismiss?: (id: string) => void;
+  onDismiss: (id: string) => void;
+  onReview: (id: string) => void;
 }) {
+  const { id, label, result, canReview } = notice;
+  const message = result?.ok ? result.warning : result?.error;
+  const title = removalTitle(notice);
+
   useEffect(() => {
-    if (notice.warning || !onDismiss) return;
-    const timer = setTimeout(() => onDismiss(notice.id), 4500);
+    if (!result?.ok || message) return;
+    const timer = setTimeout(() => onDismiss(id), 4500);
     return () => clearTimeout(timer);
-  }, [notice.id, notice.warning, onDismiss]);
+  }, [id, result, message, onDismiss]);
 
   return (
-    <div className="workspace-notice" role={notice.warning ? 'alert' : 'status'}>
-      {notice.warning ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+    <div className="workspace-notice" role={message ? 'alert' : 'status'}>
+      {!result ? (
+        <Loader2 size={15} className="spin" />
+      ) : message ? (
+        <AlertCircle size={15} />
+      ) : (
+        <CheckCircle2 size={15} />
+      )}
       <div>
         <strong>
-          {notice.label} · {notice.title}
+          {label} · {title}
         </strong>
-        {notice.warning && <div>{notice.warning}</div>}
+        {message && <div>{message}</div>}
+        {canReview && (
+          <button type="button" className="workspace-notice-action" onClick={() => onReview(id)}>
+            Review options
+          </button>
+        )}
       </div>
-      {onDismiss && (
+      {result && (
         <button
           type="button"
-          aria-label={`Dismiss ${notice.label} notification`}
-          onClick={() => onDismiss(notice.id)}
+          aria-label={`Dismiss ${label} notification`}
+          onClick={() => onDismiss(id)}
         >
           <X size={14} />
         </button>
@@ -122,7 +150,7 @@ function WorkspaceNotice({
         {retry && (
           <button
             type="button"
-            className="retry-workspace-skill"
+            className="workspace-notice-action"
             onClick={() => onRetry(taskId, workspaceId, skill)}
           >
             Retry skill

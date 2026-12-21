@@ -281,7 +281,7 @@
   cursor: pointer;
 }
 
-.workspace-notice .retry-workspace-skill {
+.workspace-notice .workspace-notice-action {
   margin: 4px 0 0;
   padding: 0;
   color: var(--accent-hover);
