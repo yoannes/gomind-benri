@@ -412,6 +412,7 @@ export function useDashboard() {
     workspaceCreation,
     snapshot,
     tasksSnap,
+    tasksSnapshots,
     setSkillRun,
     gomindStatuses,
     pollingIds,

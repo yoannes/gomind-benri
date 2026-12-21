@@ -58,6 +58,7 @@ function sidebar(snapshots: Record<string, ProjectSnapshot>) {
           project('Studio'),
         ],
         snapshots,
+        tasksSnapshots: {},
         nowMs: Date.parse('2026-12-15T10:35:00Z'),
         gomindStatuses: {},
         pollingIds: new Set(['atlas']),

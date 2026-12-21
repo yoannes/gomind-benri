@@ -31,6 +31,12 @@ export function isRootWorkspace(workspace: OrcaWorkspaceInfo, project: ProjectCo
   );
 }
 
+export function workspaceTask(workspace: OrcaWorkspaceInfo, tasks: ProjectTasksSnapshot | null) {
+  const config = tasks?.config;
+  if (!config) return null;
+  return tasks.tasks.find((task) => matchTaskToWorkspace(task, workspace, config)) ?? null;
+}
+
 export interface EnrichedWorkspace {
   workspace: OrcaWorkspaceInfo;
   task: GomindTaskInfo | null;
@@ -193,12 +199,8 @@ export function useWorkspaceList({
   const allEnrichedWorkspaces = useMemo<EnrichedWorkspace[]>(() => {
     if (!snapshot) return [];
     const cfg = tasksSnap?.config ?? null;
-    const tasks = tasksSnap?.tasks ?? [];
     return snapshot.workspaces.map((ws) => {
-      const task =
-        cfg && tasks.length > 0
-          ? (tasks.find((t) => matchTaskToWorkspace(t, ws, cfg)) ?? null)
-          : null;
+      const task = workspaceTask(ws, tasksSnap);
       const linkedContainers = ws.linkedContainerIds
         .map((id) => containersById.get(id))
         .filter((c): c is ContainerInfo => Boolean(c));

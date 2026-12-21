@@ -1,7 +1,8 @@
 import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
+import { useMemo } from 'react';
 import type { ProjectConfig, ProjectSnapshot } from '../../shared/types';
 import type { Dashboard } from '../use-dashboard';
-import { isRootWorkspace } from '../use-workspace-list';
+import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
 import { SidebarBrand } from './BenriBrand';
 import { ProjectMenu } from './ProjectMenu';
 import { SidebarWorkspace } from './SidebarWorkspace';
@@ -61,6 +62,7 @@ type SidebarState = Pick<
   | 'selectWorkspace'
   | 'selectedWorkspaceId'
   | 'gomindStatuses'
+  | 'tasksSnapshots'
   | 'pollingIds'
   | 'setHistoryOpen'
   | 'setSettings'
@@ -72,9 +74,19 @@ type SidebarState = Pick<
 function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard: SidebarState }) {
   const { selectedWorkspaceId, selectProject, selectWorkspace } = dashboard;
   const snapshot = dashboard.snapshots[project.id];
+  const gomind = dashboard.gomindStatuses[project.id];
+  const tasks = gomind?.connected ? dashboard.tasksSnapshots[project.id] : null;
   const selected = dashboard.selectedId === project.id;
   const address = `${project.sshUser ? `${project.sshUser}@` : ''}${project.serverAddress}`;
-  const workspaces = snapshot?.connected ? snapshot.workspaces : [];
+  const workspaces = useMemo(() => {
+    if (!snapshot?.connected) return [];
+    return snapshot.workspaces.map((workspace) => {
+      const task = tasks?.fetchedAt ? workspaceTask(workspace, tasks) : null;
+      const title = task?.title.trim();
+      const displayName = title && title !== task?.id ? title : workspace.name;
+      return { workspace, displayName };
+    });
+  }, [snapshot, tasks]);
 
   return (
     <li>
@@ -101,7 +113,7 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
         <ProjectMenu
           project={project}
           snapshot={snapshot}
-          gomind={dashboard.gomindStatuses[project.id]}
+          gomind={gomind}
           polling={dashboard.pollingIds.has(project.id)}
           autoRefresh={dashboard.autoRefresh}
           onHistory={() => {
@@ -114,10 +126,11 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
       </div>
       {workspaces.length > 0 && (
         <ul className="sidebar-workspaces" aria-label={`Workspaces in ${project.name}`}>
-          {workspaces.map((workspace) => (
+          {workspaces.map(({ workspace, displayName }) => (
             <li key={workspace.id}>
               <SidebarWorkspace
                 workspace={workspace}
+                displayName={displayName}
                 projectName={project.name}
                 root={isRootWorkspace(workspace, project)}
                 nowMs={dashboard.nowMs}

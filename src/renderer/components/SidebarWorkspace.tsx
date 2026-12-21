@@ -17,6 +17,7 @@ import { ProviderIcon } from './ProviderIcon';
 
 interface Props {
   workspace: OrcaWorkspaceInfo;
+  displayName: string;
   projectName: string;
   root: boolean;
   nowMs: number;
@@ -127,6 +128,7 @@ function AutopilotSidebarBadge({ workspace }: { workspace: OrcaWorkspaceInfo }) 
 
 export function SidebarWorkspace({
   workspace,
+  displayName,
   projectName,
   root,
   nowMs,
@@ -139,12 +141,14 @@ export function SidebarWorkspace({
   const status = resolveSidebarStatus(workspace, agents);
   const age = activityAge(workspace.lastActivityAt, nowMs);
   const Icon = workspace.kind === 'folder' ? Folder : GitBranch;
+  const fullName =
+    displayName === workspace.name ? displayName : `${displayName} · ${workspace.name}`;
   const repo = workspace.repoName || projectName;
   const branch = workspace.branch || (workspace.kind === 'git-worktree' ? 'Detached HEAD' : null);
   const description = [
     root && 'Root',
     repo,
-    branch,
+    branch !== workspace.name && branch,
     age && `Last activity ${age === 'now' ? age : `${age} ago`}`,
     label,
     ...agents.map((agent) => agent.label),
@@ -156,15 +160,15 @@ export function SidebarWorkspace({
     <button
       type="button"
       className="sidebar-workspace"
-      aria-label={workspace.name}
+      aria-label={fullName}
       aria-description={description}
       aria-current={selected}
       onClick={onSelect}
-      title={[workspace.name, description, workspace.path].filter(Boolean).join('\n')}
+      title={[fullName, description, workspace.path].filter(Boolean).join('\n')}
     >
       <span className="sidebar-workspace-heading">
         <Icon size={14} />
-        <span className="sidebar-workspace-name">{workspace.name}</span>
+        <span className="sidebar-workspace-name">{displayName}</span>
         {root && <span className="sidebar-workspace-root">Root</span>}
         {status ? (
           <span className="sidebar-workspace-status" data-state={status.state} title={status.label}>
