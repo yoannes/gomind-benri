@@ -26,6 +26,12 @@ import type {
   SharedSetupResult,
 } from './shared-relay';
 import type { RepoSkill } from './skills';
+import type {
+  TaskChatHistoryResult,
+  TaskChatRequest,
+  TaskChatResult,
+  TaskChatView,
+} from './task-chat';
 import type { UsageSnapshot } from './usage';
 
 export type ConnectionType = 'ssh' | 'tailscale';
@@ -676,6 +682,29 @@ export interface OrcaWorkspaceInfo {
   linkedContainerIds: string[];
 }
 
+export interface WorkspaceCommitPage {
+  index: number;
+  /** Identifies the displayed snapshot. The host resolves the revisions independently. */
+  range: string;
+}
+
+export interface WorkspaceGitSummary {
+  branch: string | null;
+  upstream: string | null;
+  tracking: { ahead: number; behind: number } | null;
+  changedFiles: number;
+  /** A bounded preview, including untracked files. */
+  files: {
+    path: string;
+    status: 'M' | 'A' | 'D' | 'R' | 'C' | 'T' | 'U' | '?';
+    stage: 'staged' | 'partial' | null;
+  }[];
+  commitScope: 'recent' | 'since-branch-start' | 'estimated-start' | 'missing-start';
+  commitPage: WorkspaceCommitPage | null;
+  hasMoreCommits: boolean;
+  commits: { hash: string; subject: string; committedAt: string }[];
+}
+
 export interface OrcaRuntimeStatus {
   available: boolean;
   running: boolean;
@@ -1068,6 +1097,16 @@ export interface BenriApi {
   getProjectTasks: (projectId: string) => Promise<ProjectTasksSnapshot>;
   syncProjectTasks: (projectId: string) => Promise<ProjectTasksSnapshot>;
   createTaskWorkspace: (request: TaskWorkspaceRequest) => Promise<TaskWorkspaceResult>;
+  getWorkspaceGit: (
+    projectId: string,
+    workspaceId: string,
+    page?: WorkspaceCommitPage
+  ) => Promise<WorkspaceGitSummary | null>;
+  cancelWorkspaceGit: (projectId: string, workspaceId: string) => Promise<void>;
+  openTaskChat: (view: TaskChatView) => Promise<TaskChatHistoryResult>;
+  deleteTaskChat: (view: TaskChatView, conversationId: string) => Promise<TaskChatHistoryResult>;
+  sendTaskChat: (request: TaskChatRequest) => Promise<TaskChatResult>;
+  endTaskChat: (viewId: string) => Promise<void>;
   removeWorkspace: (request: WorkspaceRemoveRequest) => Promise<WorkspaceRemoveResult>;
   getTaskComments: (
     projectId: string,

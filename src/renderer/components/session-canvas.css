@@ -49,7 +49,7 @@
 .terminal-bar-actions button:enabled:hover,
 .terminal-location:enabled:hover,
 .terminal-actions button:enabled:hover,
-.terminal-menu button:hover,
+.session-choices button:hover,
 .terminal-tab:hover {
   color: var(--text-primary);
   background: var(--bg-card);
@@ -105,7 +105,7 @@
   height: 15px;
 }
 
-.terminal-tab-name[aria-selected="true"] > .lucide-terminal {
+.terminal-tab-name[aria-selected="true"] > :is(.lucide-terminal, .lucide-layout-dashboard) {
   color: var(--accent-hover);
 }
 
@@ -181,7 +181,13 @@
   letter-spacing: 0.06em;
 }
 
-.terminal-menu button {
+.session-choices button {
+  display: flex;
+  align-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
   width: 100%;
   gap: 10px;
   padding: 7px 9px;
@@ -189,11 +195,11 @@
   overflow-wrap: anywhere;
 }
 
-.terminal-menu button span {
+.session-choices button span {
   flex: 1;
 }
 
-.terminal-menu small {
+.session-choices small {
   display: block;
   margin-top: 2px;
   font-size: 11.5px;
@@ -252,21 +258,5 @@
 }
 
 .terminal-page .terminal-shortcuts {
-  flex-wrap: wrap;
-}
-
-.workspace-empty {
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-}
-
-.workspace-empty .btn {
-  max-width: 100%;
-  white-space: normal;
-}
-
-.workspace-empty-actions {
-  display: flex;
-  gap: 8px;
   flex-wrap: wrap;
 }

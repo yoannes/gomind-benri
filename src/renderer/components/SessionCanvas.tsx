@@ -1,4 +1,14 @@
-import { Bot, Check, CircleStop, Ellipsis, Plus, Terminal, Workflow, X } from 'lucide-react';
+import {
+  Bot,
+  Check,
+  CircleStop,
+  Ellipsis,
+  LayoutDashboard,
+  Plus,
+  Terminal,
+  Workflow,
+  X,
+} from 'lucide-react';
 import {
   type KeyboardEvent,
   lazy,
@@ -21,6 +31,7 @@ import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
 import { ProviderIcon } from './ProviderIcon';
 import { SharedActivityButton } from './SharedActivity';
 import { TerminalSession } from './TerminalSession';
+import { WorkspaceOverview } from './WorkspaceOverview';
 import './session-canvas.css';
 
 const AgentSession = lazy(() =>
@@ -32,6 +43,11 @@ const AutopilotRunView = lazy(() =>
 );
 
 type Tabs = Dashboard['sessionTabs'];
+
+function panelName({ active, view }: Tabs) {
+  if (active) return tabDetails(active).name;
+  return view ? 'Overview' : 'Dashboard';
+}
 
 function tabDetails(row: SessionRow) {
   if (row.kind === 'autopilot') {
@@ -87,15 +103,17 @@ const CLOSE_TITLE: Record<TabCloseAction['kind'], string> = {
 function SessionTabs({
   tabs,
   panelId,
+  onOverview,
   onClose,
 }: {
   tabs: Tabs;
   panelId: string;
+  onOverview?: () => void;
   /** Returns true when the tab closes now, false when a dialog opens instead. */
   onClose: (row: SessionRow) => boolean;
 }) {
   const selectedTab = useRef<HTMLDivElement>(null);
-  const selected = tabs.active?.key;
+  const selected = tabs.active?.key ?? (onOverview ? 'overview' : undefined);
   useLayoutEffect(() => {
     const tab = selectedTab.current;
     if (!selected || !tab?.parentElement) return;
@@ -114,6 +132,22 @@ function SessionTabs({
       aria-label="Workspace sessions"
       onKeyDown={navigate}
     >
+      {onOverview && (
+        <div className="terminal-tab" ref={selected === 'overview' ? selectedTab : undefined}>
+          <button
+            type="button"
+            className="terminal-tab-name"
+            role="tab"
+            aria-controls={panelId}
+            aria-selected={selected === 'overview'}
+            tabIndex={selected === 'overview' ? 0 : -1}
+            onClick={onOverview}
+          >
+            <LayoutDashboard size={15} />
+            <span>Overview</span>
+          </button>
+        </div>
+      )}
       {tabs.visible.map((row, index) => {
         const { name, status, icon } = tabDetails(row);
         const active = selected === row.key;
@@ -144,7 +178,10 @@ function SessionTabs({
               onClick={(event) => {
                 const bar = event.currentTarget.closest('.terminal-bar');
                 const buttons = bar?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                const next = buttons?.[index + 1] ?? buttons?.[index - 1];
+                const position = index + (onOverview ? 1 : 0);
+                const next = active
+                  ? (buttons?.[position + 1] ?? buttons?.[position - 1])
+                  : bar?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
                 // A confirmation dialog opened instead; it returns focus here on close.
                 if (!onClose(row)) return;
                 (next ?? bar?.querySelector<HTMLButtonElement>('.terminal-picker-toggle'))?.focus();
@@ -181,79 +218,37 @@ function SessionPicker({ tabs }: { tabs: Tabs }) {
         aria-label="All sessions"
       >
         <h2>All sessions</h2>
-        {tabs.available.map((row) => {
-          const { name, status, icon } = tabDetails(row);
-          return (
-            <button
-              key={row.key}
-              type="button"
-              onClick={() => {
-                popup.current?.hidePopover();
-                tabs.open(row);
-              }}
-            >
-              {icon}
-              <span>
-                {name}
-                <small>
-                  {row.workspaceName} · {status}
-                </small>
-              </span>
-              {row === tabs.active && <Check size={14} />}
-            </button>
-          );
-        })}
+        <SessionChoices tabs={tabs} onSelect={() => popup.current?.hidePopover()} />
       </section>
     </>
   );
 }
 
-function EmptyWorkspace({
-  name,
-  tabs,
-  onLaunch,
-  relayConnected,
-}: {
-  name: string;
-  tabs: Tabs;
-  onLaunch?: (kind: 'agent' | 'terminal' | 'autopilot') => void;
-  relayConnected?: boolean;
-}) {
-  const first = tabs.visible[0] ?? tabs.available[0];
+function SessionChoices({ tabs, onSelect }: { tabs: Tabs; onSelect?: () => void }) {
   return (
-    <div className="empty-state workspace-empty">
-      <Terminal size={26} />
-      <h2>{name}</h2>
-      {first ? (
-        <button type="button" className="btn" onClick={() => tabs.open(first)}>
-          {tabs.visible.length ? 'Open' : 'Reopen'} {tabDetails(first).name}
-        </button>
-      ) : (
-        <>
-          <p>No terminals, chats, or Autopilot runs in this workspace.</p>
-          {onLaunch ? (
-            <div className="workspace-empty-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => onLaunch('terminal')}
-              >
-                <Terminal size={14} /> New terminal
-              </button>
-              <button type="button" className="btn" onClick={() => onLaunch('agent')}>
-                <Bot size={14} /> New agent
-              </button>
-              {relayConnected && (
-                <button type="button" className="btn" onClick={() => onLaunch('autopilot')}>
-                  <Workflow size={14} /> Autopilot
-                </button>
-              )}
-            </div>
-          ) : (
-            <p>A workspace path and a connected runtime are required to start a session.</p>
-          )}
-        </>
-      )}
+    <div className="session-choices">
+      {tabs.available.map((row) => {
+        const { name, status, icon } = tabDetails(row);
+        return (
+          <button
+            key={row.key}
+            type="button"
+            onClick={() => {
+              onSelect?.();
+              tabs.open(row);
+            }}
+          >
+            {icon}
+            <span>
+              {name}
+              <small>
+                {row.workspaceName} · {status}
+              </small>
+            </span>
+            {row === tabs.active && <Check size={14} />}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -268,8 +263,15 @@ interface Props {
     | 'workspaceRemoval'
     | 'selectedWorkspaceId'
     | 'selectWorkspace'
+    | 'selectedProject'
+    | 'setSettings'
     | 'selectedGomindUser'
     | 'allEnrichedWorkspaces'
+    | 'gomindStatuses'
+    | 'tasksSnap'
+    | 'autoRefresh'
+    | 'nowMs'
+    | 'prByUrl'
     | 'showWorkspaceCard'
     | 'setLaunchTarget'
     | 'setPendingCloseTerminal'
@@ -301,8 +303,8 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
     event.preventDefault();
     event.stopPropagation();
     const buttons = bar.current.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    if (!buttons.length || (buttons.length === 1 && tabs.active)) return;
-    const index = tabs.active ? tabs.visible.indexOf(tabs.active) : event.shiftKey ? 0 : -1;
+    if (buttons.length < 2) return;
+    const index = Array.from(buttons).findIndex((tab) => tab.ariaSelected === 'true');
     const next = (index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length;
     buttons[next].focus();
     buttons[next].click();
@@ -323,9 +325,14 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
     <>
       {tabs.view && (
         <div className="terminal-bar" ref={bar} onKeyDownCapture={cycleTab}>
-          {tabs.visible.length > 0 && (
-            <SessionTabs tabs={tabs} panelId={panelId} onClose={dashboard.closeSessionTab} />
-          )}
+          <SessionTabs
+            tabs={tabs}
+            panelId={panelId}
+            onOverview={
+              current ? () => dashboard.selectWorkspace(projectId, current.workspace.id) : undefined
+            }
+            onClose={dashboard.closeSessionTab}
+          />
           {current && !removing && (
             <button
               className="terminal-add"
@@ -352,20 +359,41 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
       <section
         className="terminal-canvas"
         onKeyDownCapture={cycleTab}
-        role={tabs.visible.length ? 'tabpanel' : undefined}
+        role={tabs.view ? 'tabpanel' : undefined}
         id={panelId}
-        aria-label={tabs.active ? tabDetails(tabs.active).name : tabs.view ? name : 'Dashboard'}
+        aria-label={panelName(tabs)}
       >
         <div className="main-scroll" hidden={!!tabs.view}>
           {children}
         </div>
-        {tabs.view && !tabs.active && (
-          <EmptyWorkspace
-            name={name}
-            tabs={tabs}
+        {current && !tabs.active && dashboard.selectedProject && (
+          <WorkspaceOverview
+            key={JSON.stringify([
+              tabs.scope,
+              current.workspace.id,
+              current.workspace.path,
+              current.workspace.branch,
+              current.workspace.repoId,
+              dashboard.selectedGomindUser?.id,
+              snapshot?.relay?.sharedOwner,
+            ])}
+            project={dashboard.selectedProject}
+            sharedOwner={snapshot?.relay?.sharedOwner}
+            onManageAccounts={() =>
+              dashboard.setSettings({ project: dashboard.selectedProject, section: 'providers' })
+            }
+            current={current}
+            tasks={dashboard.tasksSnap}
+            gomind={dashboard.gomindStatuses[projectId]}
+            prByUrl={dashboard.prByUrl}
+            autoRefresh={dashboard.autoRefresh && !dashboard.settings}
+            nowMs={dashboard.nowMs}
             onLaunch={launch}
             relayConnected={snapshot?.relay?.state === 'connected'}
-          />
+            removing={removing}
+          >
+            {tabs.available.length > 0 && <SessionChoices tabs={tabs} />}
+          </WorkspaceOverview>
         )}
         {snapshot?.connected && (
           <SessionPages

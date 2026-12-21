@@ -36,6 +36,7 @@ import type {
   TerminalInputRequest,
   WorkspaceAgentCreateRequest,
   WorkspaceAgentCreateResult,
+  WorkspaceCommitPage,
   WorkspaceRemoveRequest,
   WorkspaceSkillRequest,
   WorkspaceTerminalCreateRequest,
@@ -75,10 +76,12 @@ import { type ConfirmSetup, cleanupPersonalRelay, sharedSetup } from './services
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
 import { ProjectFileError, ProjectStore } from './services/store';
 import { listTailscalePeers } from './services/tailscale';
+import { TaskChatService } from './services/task-chat';
 import { TaskChatStore } from './services/task-chat-store';
 import { TaskWorkspaceService } from './services/task-workspace';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
 import { readRepoWorkflow } from './services/workflow-file';
+import { isWorkspaceCommitPage } from './services/workspace-git';
 import { WorkspaceRemoveService } from './services/workspace-remove';
 import { setupTerminalWindow } from './setup-terminal-window';
 
@@ -89,7 +92,10 @@ let relayManager: RelayManager;
 let github: GitHubService;
 let gomindAuth: GomindAuthService;
 let gomindTasks: GomindTasksService;
+let taskChat: TaskChatService;
 let codeRules: CodeRulesService;
+// The main window has a single foreground workspace overview.
+let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
 // Closing the last macOS window suspends polling without changing this preference.
 let autoRefreshEnabled = true;
 const pullRequests = new PullRequestCache();
@@ -161,6 +167,8 @@ function openMainWindow(): void {
   void mainWindow.loadURL(rendererUrl());
 
   mainWindow.on('closed', () => {
+    gitRead?.controller.abort();
+    taskChat.clear();
     codeRules.clear();
     mainWindow = null;
   });
@@ -891,6 +899,59 @@ function registerMcpHandlers() {
   });
 }
 
+async function workspaceGit(
+  service: TaskWorkspaceService,
+  event: Electron.IpcMainInvokeEvent,
+  id: unknown,
+  workspaceId: unknown,
+  page?: WorkspaceCommitPage
+) {
+  if (
+    !isAuthorizedFrame(event) ||
+    typeof id !== 'string' ||
+    !id ||
+    id.length > 256 ||
+    typeof workspaceId !== 'string' ||
+    !workspaceId ||
+    workspaceId.length > 8192
+  )
+    return null;
+  const target = resolveWorkspace(id, workspaceId);
+  if (!target) return null;
+  const { project, workspace } = target;
+  const owner = () =>
+    project.sharedRelay ? relayManager.sharedOwner(id) : gomindAuth.getOwnerUser(id)?.id;
+  const account = owner();
+  if (project.sharedRelay && !account) return null;
+  const controller = new AbortController();
+  const current = () => {
+    const snapshot = monitor.getAllSnapshots()[id];
+    const selected = snapshot?.workspaces.find((ws) => ws.id === workspaceId);
+    return (
+      !controller.signal.aborted &&
+      isAuthorizedFrame(event) &&
+      store.get(id) === project &&
+      owner() === account &&
+      snapshot?.connected &&
+      selected?.path === workspace.path &&
+      selected.repoId === workspace.repoId &&
+      selected.kind === workspace.kind &&
+      selected.branch === workspace.branch
+    );
+  };
+  if (!current()) return null;
+  gitRead?.controller.abort();
+  gitRead = { id, workspaceId, controller };
+  try {
+    return await service.workspaceGit(project, workspace, current, controller.signal, page);
+  } catch {
+    // Keep remote errors and checkout paths out of IPC failures.
+    return null;
+  } finally {
+    if (gitRead?.controller === controller) gitRead = null;
+  }
+}
+
 function registerCodeRules(history: TaskChatStore, workspaces: TaskWorkspaceService) {
   codeRules = new CodeRulesService({
     history,
@@ -980,6 +1041,41 @@ function registerIpcHandlers(history: TaskChatStore): void {
     relayManager
   );
   registerCodeRules(history, taskWorkspaces);
+  taskChat = new TaskChatService({
+    history,
+    getProject: (id) => store.get(id),
+    monitor,
+    auth: gomindAuth,
+    tasks: gomindTasks,
+    workspaces: taskWorkspaces,
+    relay: relayManager,
+  });
+  ipcMain.handle('workspaces:open-task-chat', (event, view: unknown) =>
+    taskChat.open(view, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('workspaces:delete-task-chat', (event, view: unknown, id: unknown) =>
+    taskChat.remove(view, id, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('workspaces:task-chat', (event, request: unknown) =>
+    taskChat.send(request, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('workspaces:end-task-chat', (event, id: unknown) => {
+    if (isAuthorizedFrame(event)) taskChat.end(id);
+  });
+  ipcMain.handle('workspaces:git', (event, id: unknown, workspaceId: unknown, page: unknown) =>
+    page === undefined || isWorkspaceCommitPage(page)
+      ? workspaceGit(taskWorkspaces, event, id, workspaceId, page)
+      : null
+  );
+  ipcMain.handle('workspaces:cancel-git', (event, id: unknown, workspaceId: unknown) => {
+    if (
+      isAuthorizedFrame(event) &&
+      gitRead &&
+      gitRead.id === id &&
+      gitRead.workspaceId === workspaceId
+    )
+      gitRead.controller.abort();
+  });
   ipcMain.handle('workspaces:create-for-task', (_event, request: TaskWorkspaceRequest) =>
     taskWorkspaces.create(request)
   );

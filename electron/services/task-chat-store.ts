@@ -22,7 +22,7 @@ export interface TaskChatArchive {
   sessionOnly: boolean;
 }
 
-class HistoryReadError extends Error {
+export class HistoryReadError extends Error {
   readonly code: 'corrupt' | 'unsupported';
 
   constructor(code: HistoryReadError['code']) {
@@ -102,6 +102,18 @@ function revision(file: string) {
   if (!stat.isFile() || !stat.size || stat.size > 2 * maxBytes)
     throw new HistoryReadError('corrupt');
   return JSON.stringify([stat.dev, stat.ino, stat.ctimeMs, stat.size]);
+}
+
+export function capacityError(chats: TaskChatConversation[], chat?: TaskChatConversation) {
+  if (chat && chat.turns.length >= maxTurns) return 'long';
+  // Reserve room for a full reply, including the worst case for JSON escaping.
+  const reserve = 6 * (taskMessageLimit + taskReplyLimit) + 1024;
+  if (
+    (!chat && chats.length >= maxConversations) ||
+    Buffer.byteLength(JSON.stringify(chats)) > maxBytes - reserve
+  )
+    return 'full';
+  return null;
 }
 
 /** Files contain only encrypted, completed exchanges. Never persist the injected task prompt. */

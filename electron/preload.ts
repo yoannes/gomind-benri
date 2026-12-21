@@ -48,6 +48,14 @@ const api: BenriApi = {
   listOrcaEnvironments: () => ipcRenderer.invoke('orca:environments'),
   listOrcaRepos: (input: ProjectInput) => ipcRenderer.invoke('orca:repos', input),
   createTaskWorkspace: (request) => ipcRenderer.invoke('workspaces:create-for-task', request),
+  getWorkspaceGit: (projectId, workspaceId, page) =>
+    ipcRenderer.invoke('workspaces:git', projectId, workspaceId, page),
+  cancelWorkspaceGit: (projectId, workspaceId) =>
+    ipcRenderer.invoke('workspaces:cancel-git', projectId, workspaceId),
+  openTaskChat: (view) => ipcRenderer.invoke('workspaces:open-task-chat', view),
+  deleteTaskChat: (view, id) => ipcRenderer.invoke('workspaces:delete-task-chat', view, id),
+  sendTaskChat: (request) => ipcRenderer.invoke('workspaces:task-chat', request),
+  endTaskChat: (viewId) => ipcRenderer.invoke('workspaces:end-task-chat', viewId),
   removeWorkspace: (request) => ipcRenderer.invoke('workspaces:remove', request),
   getProjectUsage: (projectId: string, includeUnselected: boolean) =>
     ipcRenderer.invoke('relay:project-usage', projectId, includeUnselected),

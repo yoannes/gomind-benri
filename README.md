@@ -139,6 +139,26 @@ Benri keeps project settings in `projects.json` in its desktop app data director
 - Check the permissions or restore a known good backup, then click **Retry**.
 - Choose **Show File and Quit** to locate the file. Keep a copy before editing it. To start with an empty list, move the file out of the app data directory and reopen Benri.
 
+## Check a workspace
+
+Select a workspace in the sidebar to open its **Overview** tab. The working tree shows the branch and changed files. Ahead and behind counts use the checkout's local view of its upstream.
+
+**Branch commits** shows everything added since the branch started, including merge commits and the individual commits they brought in. Use **Older** and **Newer** to browse five commits at a time. Task chat gets the latest five. Merging the branch back into `main` leaves its history visible.
+
+Benri reads the starting commit from the branch's local Git reflog. If the creation entry is unavailable or the checkout started from an existing remote branch of the same name, Benri estimates the split by following the first parent of each commit on the branch and on `main` or the locally cached `origin/main`. The panel identifies estimates and reports when it can't find a starting point. On `main` or a detached checkout, **Recent commits** shows the latest five commits. Refreshing the panel doesn't fetch from a Git remote.
+
+If the [task workflow](#map-a-projects-task-workflow) links a GoMind task, the tab also shows its details, dependencies and up to three recent comments. To display a description, map `gomind.fields.description` to the corresponding predicate in your collection. It supports the same `predicate` and `locale` options as `title`.
+
+Choose **Ask agent** in the lower right of Overview to discuss the linked task. Use the agent menu below the message box to switch between saved project agents before or between questions. Select **Manage AI providers** to set up another agent. Each reply shows which agent answered.
+
+Choose **New** to start a separate conversation about the same task. Use **History** to resume a chat by its first question or delete it with the trash button. When you return to the workspace, **Ask agent** opens the conversation with the most recent reply. Closing the popup keeps drafts and pending questions active. Leaving Overview discards drafts and stops waiting for pending replies.
+
+Benri encrypts completed exchanges on this device using the operating system’s secure storage. History is separate for each GoMind user, project, workspace and task. If a save fails, a warning tells you which changes are temporary. Benri keeps up to 100 conversations per task and 200 replies per conversation, with a 4 MiB storage limit per task. It asks you to make room before reaching that limit.
+
+Switching agents keeps your draft and sends nothing until you submit your next question. The selected agent receives the task details, available recent comments, a Git summary when available and up to six recent exchanges from the **current conversation**, including replies from other agents. Long messages are shortened. Benri asks the agent to stay on this task and answer without making changes.
+
+Open a session from the list or start one from the header. Switching back to **Overview** leaves your sessions running.
+
 ## Keep a task up to date in GoMind
 
 If your team uses GoMind, [link the task to its workspace](#map-a-projects-task-workflow). On the workspace card, change the task status as work moves forward. Open **Comments** to read recent updates and, when the workflow allows it, post a handoff. Include what changed, why the team chose it, what you verified and what still needs attention.

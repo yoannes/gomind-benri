@@ -20,7 +20,7 @@ export interface GitRepository {
 }
 
 // Never allow git to walk up from a mistyped path and operate on a different repository.
-function enterCheckout(root: string): string {
+export function enterCheckout(root: string): string {
   if (!path.isAbsolute(root) || hasControlCharacters(root)) {
     throw new Error('Enter the absolute repository path on the project server.');
   }

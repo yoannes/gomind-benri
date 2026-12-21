@@ -16,11 +16,18 @@ import { GomindTasksService } from '../electron/services/gomind-tasks';
 import { FactoryMonitor, testProjectConnection } from '../electron/services/monitor';
 import * as ssh from '../electron/services/ssh';
 import { ProjectStore } from '../electron/services/store';
+import { TaskChatService } from '../electron/services/task-chat';
 import { TaskChatStore } from '../electron/services/task-chat-store';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
 import { readRepoDraftNotes } from '../electron/services/workflow-draft';
+import { isWorkspaceCommitPage, parseWorkspaceGit } from '../electron/services/workspace-git';
 import { skillPrompt } from '../src/shared/skills';
-import type { ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
+import { taskChatScope } from '../src/shared/task-chat';
+import type {
+  ProjectConfig,
+  RelayAccountsListResult,
+  WorkspaceCommitPage,
+} from '../src/shared/types';
 import {
   classifyWorkspaceAttention,
   getOpenTasksWithoutWorkspace,
@@ -371,6 +378,301 @@ describe('task chat boundaries', () => {
     await expect(store.load('second')).rejects.toThrow('corrupt');
     expect(await fs.readFile(copy, 'utf8')).toBe(content);
     expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('shares task history only with verified agents of the same owner and checkout', async () => {
+    const { parent, root, project, tasks, monitor, service, writes } = await fixture(yaml);
+    project.claudeAccountId = 'private';
+    project.codexAccountId = 'second';
+    git(root, 'switch', '-c', 'ex-110');
+    const {
+      tasks: [task],
+      collection,
+    } = await tasks.syncProject(project);
+    const [ws] = (await monitor.pollProject(project)).workspaces;
+    assert(task && ws && collection);
+    const user = { id: 'one', name: 'Demo', email: '', orgId: null, orgName: null };
+    const status = {
+      connected: true,
+      user,
+      sessionOnly: true,
+      mcpUrl: 'https://example.invalid/mcp',
+      collection,
+      clientId: null,
+      expiresAt: null,
+      hasRefreshToken: false,
+      scopes: [],
+      serverName: null,
+      serverVersion: null,
+      tools: [],
+      toolCount: null,
+      lastVerifiedAt: null,
+      error: null,
+    };
+    const account = {
+      id: 'private',
+      provider: 'claude',
+      ownerUserId: 'two',
+      loggedIn: true,
+      configDir: root,
+    };
+    const second = { ...account, id: 'second', provider: 'codex' };
+    const sent: string[] = [];
+    let changeOwner = false;
+    const createChat = () =>
+      new TaskChatService({
+        history: new TaskChatStore(parent, cipher),
+        getProject: () => project,
+        workspaces: service,
+        monitor,
+        tasks,
+        auth: { getStatus: () => status },
+        relay: {
+          isConnected: () => true,
+          sharedOwner: () => null,
+          listAccounts: async () =>
+            ({
+              ok: true,
+              accounts: [account, second],
+              ownerUserId: 'one',
+              error: null,
+            }) as RelayAccountsListResult,
+          runAccountPrompt: async ({ prompt, accountId }) => {
+            sent.push(prompt);
+            if (changeOwner) user.id = 'two';
+            return {
+              ok: true,
+              provider: accountId === second.id ? 'codex' : 'claude',
+              durationMs: 1,
+              output: `${accountId} reply`,
+              error: null,
+            };
+          },
+        },
+      });
+    let chat = createChat();
+    const view = {
+      projectId: project.id,
+      workspaceId: ws.id,
+      viewId: 'first',
+      scope: taskChatScope(project, ws, task, collection, status),
+    };
+    const question = {
+      ...view,
+      conversationId: null,
+      message: 'What changed?',
+      provider: 'claude',
+    };
+    const allowed = () => true;
+    expect(await chat.open(view, () => false)).toMatchObject({ ok: false });
+    expect(await chat.open(view, allowed)).toMatchObject({ ok: true, conversations: [] });
+    expect(await chat.send(question, () => false)).toEqual({ ok: false, code: 'invalid' });
+    expect(await chat.send({ ...question, scope: 'different' }, allowed)).toEqual({
+      ok: false,
+      code: 'changed',
+    });
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'account' });
+    account.ownerUserId = 'one';
+    git(root, 'switch', 'main');
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'checkout' });
+    expect(sent).toHaveLength(0);
+    git(root, 'switch', 'ex-110');
+    const first = chat.send(question, allowed);
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'busy' });
+    const answer = await first;
+    assert(answer.ok);
+    expect(answer.sessionOnly).toBe(false);
+    expect(answer.conversation.turns[0].reply).toBe('private reply');
+    const conversationId = answer.conversation.id;
+    const followUp = { ...question, conversationId, provider: 'codex', message: 'Do you agree?' };
+    expect(await chat.send(followUp, allowed)).toEqual({ ok: false, code: 'account' });
+    expect(await chat.send({ ...followUp, provider: 'antigravity' }, allowed)).toEqual({
+      ok: false,
+      code: 'changed',
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(task.id);
+    expect(sent[0]).toContain('"commitScope":"since-branch-start","commits":[]');
+    second.ownerUserId = 'one';
+    const secondAnswer = await chat.send(followUp, allowed);
+    assert(secondAnswer.ok);
+    expect(secondAnswer.conversation.turns[1].reply).toBe('second reply');
+    expect(sent[1]).toContain('private reply');
+    expect(sent[1]).toContain('"answeredBy":"claude"');
+    const fresh = await chat.send({ ...question, message: 'New question' }, allowed);
+    assert(fresh.ok);
+    expect(sent[2]).toContain('"earlierTurns":[]');
+    expect(sent[2]).not.toContain('second reply');
+    chat.end(view.viewId);
+    chat = createChat();
+    expect(await chat.open(view, allowed)).toEqual({
+      ok: true,
+      conversations: [fresh.conversation, secondAnswer.conversation],
+      sessionOnly: false,
+    });
+    changeOwner = true;
+    expect(await chat.send({ ...question, conversationId }, allowed)).toEqual({
+      ok: false,
+      code: 'changed',
+    });
+    expect(sent[3]).toContain('second reply');
+    expect(sent[3]).not.toContain('New question');
+    const newScope = taskChatScope(project, ws, task, collection, status);
+    expect(await chat.open(view, allowed)).toMatchObject({ ok: false });
+    const otherView = { ...view, scope: newScope };
+    expect(await chat.open(otherView, allowed)).toMatchObject({ ok: true, conversations: [] });
+    expect(await chat.remove(otherView, conversationId, allowed)).toMatchObject({ ok: false });
+    expect(await chat.send({ ...followUp, scope: newScope }, allowed)).toEqual({
+      ok: false,
+      code: 'changed',
+    });
+    expect(sent).toHaveLength(4);
+    user.id = 'one';
+    expect(await chat.open(view, allowed)).toMatchObject({
+      ok: true,
+      conversations: [fresh.conversation, secondAnswer.conversation],
+    });
+    expect(await chat.remove(view, conversationId, () => false)).toMatchObject({ ok: false });
+    expect(await chat.remove(view, fresh.conversation.id, allowed)).toMatchObject({
+      ok: true,
+      conversations: [secondAnswer.conversation],
+    });
+    expect(await createChat().open(view, allowed)).toMatchObject({
+      ok: true,
+      conversations: [secondAnswer.conversation],
+    });
+    expect(writes()).toHaveLength(0);
+  });
+});
+
+describe('workspace Git summaries', () => {
+  it('reads only the selected checkout and preserves unusual names across staged and unstaged changes', async () => {
+    const { root, parent, project, service } = await fixture();
+    const dir = path.join(parent, "Work's copy");
+    git(root, 'worktree', 'add', '-q', '--track', '-b', 'topic', dir, 'main');
+    await fs.writeFile(path.join(dir, 'one'), 'first');
+    git(dir, 'add', 'one');
+    git(dir, 'commit', '-qm', 'first change');
+    const name = 'two\nwith spaces';
+    git(dir, 'mv', 'one', name);
+    await fs.appendFile(path.join(dir, name), ' and second');
+    await fs.writeFile(path.join(dir, '三'), 'untracked');
+    const repo = await inspectGitRepository(project, root);
+    const ws = repo.workspaces.find((item) => item.path === dir);
+    assert(ws);
+    const summary = await service.workspaceGit(project, ws, () => true);
+    expect(summary).toMatchObject({
+      branch: 'topic',
+      upstream: 'main',
+      tracking: { ahead: 1, behind: 0 },
+      changedFiles: 2,
+      files: [
+        { path: name, status: 'R', stage: 'partial' },
+        { path: '三', status: '?', stage: null },
+      ],
+    });
+    expect(summary?.commitScope).toBe('since-branch-start');
+    expect(summary?.commits.map((entry) => entry.subject)).toEqual(['first change']);
+    expect(summary?.commits[0].hash).toBe(git(dir, 'rev-parse', 'HEAD'));
+    git(dir, 'switch', '--detach');
+    expect(await service.workspaceGit(project, ws, () => true)).toBeNull();
+    const detached = { ...ws, branch: null };
+    expect((await service.workspaceGit(project, detached, () => true))?.branch).toBeNull();
+    const other = await checkout(parent, 'other');
+    expect(
+      await service.workspaceGit(project, { ...ws, path: other, branch: 'main' }, () => true)
+    ).toBeNull();
+  });
+
+  it('keeps everything added since creation through merges in both directions', async () => {
+    const { root, project, service } = await fixture();
+    const read = async (page?: WorkspaceCommitPage) => {
+      const [ws] = (await inspectGitRepository(project, root)).workspaces;
+      return service.workspaceGit(project, ws, () => true, undefined, page);
+    };
+    expect(await read()).toMatchObject({
+      commitScope: 'recent',
+      commits: [{ subject: 'initial' }],
+    });
+    git(root, 'switch', '-c', 'feature');
+    expect(await read()).toMatchObject({ commitScope: 'since-branch-start', commits: [] });
+    git(root, 'commit', '--allow-empty', '-qm', 'branch change');
+    git(root, 'switch', 'main');
+    git(root, 'commit', '--allow-empty', '-qm', 'from main');
+    git(root, 'switch', 'feature');
+    git(root, 'merge', '--no-ff', 'main', '-m', 'sync main');
+    const merged = await read();
+    expect(merged?.commits.map((c) => c.subject).sort()).toEqual([
+      'branch change',
+      'from main',
+      'sync main',
+    ]);
+    git(root, 'switch', 'main');
+    git(root, 'merge', '--no-ff', 'feature', '-m', 'land feature');
+    git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(root, 'switch', 'feature');
+    expect((await read())?.commits).toEqual(merged?.commits);
+    for (let i = 0; i < 5; i++) git(root, 'commit', '--allow-empty', '-qm', `later ${i}`);
+    const first = await read();
+    assert(first?.commitPage);
+    expect(first.hasMoreCommits).toBe(true);
+    expect(first.commits).toHaveLength(5);
+    const older = { ...first.commitPage, index: 1 };
+    expect(await read(older)).toMatchObject({ commits: merged?.commits, hasMoreCommits: false });
+    git(root, 'commit', '--allow-empty', '-qm', 'new head');
+    const changed = await read(older);
+    expect(changed?.commitPage?.index).toBe(0);
+    expect(changed?.commits[0].subject).toBe('new head');
+    git(root, 'branch', '-m', 'main', 'trunk');
+    git(root, 'reflog', 'expire', '--expire=all', 'refs/heads/feature');
+    expect(await read()).toMatchObject({
+      commitScope: 'estimated-start',
+      commitPage: changed?.commitPage,
+    });
+    git(root, 'update-ref', '-d', 'refs/remotes/origin/main');
+    expect(await read()).toMatchObject({ commitScope: 'missing-start', commits: [] });
+  });
+
+  it('discards a Git read that loses access before the response', async () => {
+    const { root, project, service, transport } = await fixture();
+    const [ws] = (await inspectGitRepository(project, root)).workspaces;
+    const remote = transport.getMockImplementation();
+    assert(remote);
+    let allowed = true;
+    transport.mockImplementation(async (...args) => {
+      const result = await remote(...args);
+      if (args[1].includes('status --porcelain')) allowed = false;
+      return result;
+    });
+    expect(await service.workspaceGit(project, ws, () => allowed)).toBeNull();
+    expect(allowed).toBe(false);
+  });
+
+  it('distinguishes an unborn branch from truncated status and caps the file preview', () => {
+    const headers = '# branch.oid (initial)\0# branch.head trunk\0';
+    expect(parseWorkspaceGit(`${headers}\0`)).toMatchObject({ changedFiles: 0, commits: [] });
+    const large = parseWorkspaceGit(`${headers + '? a\0'.repeat(50)}\0`);
+    expect(large.changedFiles).toBe(50);
+    expect(large.files).toHaveLength(40);
+    expect(() => parseWorkspaceGit(headers)).toThrow();
+    expect(() => parseWorkspaceGit(`${headers}1 M.\0\0`)).toThrow();
+    const head = 'a'.repeat(40);
+    const status = `${headers.replace('(initial)', head)}\0`;
+    expect(() => parseWorkspaceGit(status)).toThrow();
+    const footer = `since-branch-start\0${head}\0`;
+    expect(() => parseWorkspaceGit(`${status}${footer}${head}`)).toThrow();
+    expect(() => parseWorkspaceGit(`${status}${footer}${'b'.repeat(40)}\0`)).toThrow();
+    expect(() => parseWorkspaceGit(`${status}unknown\0${head}\0${head}\0`)).toThrow();
+    expect(() => parseWorkspaceGit(`${status}estimated-start\0bad\0${head}\0`)).toThrow();
+  });
+
+  it('bounds the page index and only accepts a pair of full commit hashes', () => {
+    const range = `${'a'.repeat(40)}..${'b'.repeat(40)}`;
+    expect(isWorkspaceCommitPage({ range, index: 1 })).toBe(true);
+    for (const index of [-1, 1.5, 2 ** 31, '0', null])
+      expect(isWorkspaceCommitPage({ range, index })).toBe(false);
+    for (const invalid of ['main..HEAD', `${range} --all`, `${range}..HEAD`, null])
+      expect(isWorkspaceCommitPage({ range: invalid, index: 1 })).toBe(false);
   });
 });
 

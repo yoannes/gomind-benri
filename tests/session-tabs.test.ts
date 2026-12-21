@@ -5,6 +5,7 @@ import { parseGitWorktrees } from '../electron/services/git-worktrees';
 import { indexTerminals, parseAgents } from '../electron/services/orca-sessions';
 import { AgentSession } from '../src/renderer/components/AgentSession';
 import {
+  activateSession,
   closeTab,
   reconcileTabs,
   selectWorkspaceTabs,
@@ -66,12 +67,16 @@ function title(row: SessionRow) {
   return row.kind === 'terminal' ? row.terminal.title : row.agent.title;
 }
 
-it('selects a completed standalone chat even with no terminals and shows no session tabs on the dashboard', () => {
+it('opens Overview with a completed chat available and shows no session tabs on the dashboard', () => {
   const workspace = fixture().workspaces[1];
   const state = selectWorkspaceTabs(initial, workspace);
   const { active, visible } = workspaceTabs(rows, state);
   expect(visible.map(title)).toEqual(['Status check']);
-  expect(active).toMatchObject({ kind: 'agent', agent: { sessionId: 'done', state: 'done' } });
+  expect(active).toBeUndefined();
+  expect(workspaceTabs(rows, activateSession(state, visible[0])).active).toMatchObject({
+    kind: 'agent',
+    agent: { sessionId: 'done', state: 'done' },
+  });
   expect(workspaceTabs(rows, { ...state, view: null }).visible).toEqual([]);
 });
 
@@ -101,7 +106,16 @@ it('scopes tabs to the workspace, keeps exited terminals and avoids duplicating 
   const { active, visible } = workspaceTabs(rows, state);
   expect(visible.map(title)).toEqual(['Review', 'Shell', 'Setup']);
   expect(visible[0].key).not.toBe(visible[1].key);
-  expect(active).toMatchObject({ kind: 'terminal', terminal: { handle: 'dev' } });
+  expect(active).toBeUndefined();
+  expect(state.visited).toEqual([]);
+  const running = activateSession(state, visible[1]);
+  expect(workspaceTabs(rows, running).active).toMatchObject({
+    kind: 'terminal',
+    terminal: { handle: 'dev' },
+  });
+  const overview = selectWorkspaceTabs(running, workspace);
+  expect(overview.view?.selected).toBeNull();
+  expect(overview.visited).toEqual([visible[1].key]);
   expect(rows.filter((row) => row.workspaceId === null).map(title)).toEqual(['Logs']);
   expect(projectSessions({ ...fixture(), connected: false })).toBeNull();
 });
@@ -118,14 +132,15 @@ it('keeps dismissed tabs hidden across refreshes and switches to a neighbor on d
   const [workspace, other] = fixture().workspaces;
   const state = selectWorkspaceTabs(initial, workspace);
   const { visible } = workspaceTabs(rows, state);
-  const right = closeTab(state, visible, visible[1].key);
+  const right = closeTab(activateSession(state, visible[1]), visible, visible[1].key);
   expect(right.view?.selected).toBe(visible[2].key);
   const tabSwitch = selectWorkspaceTabs(selectWorkspaceTabs(right, other), workspace);
   const refreshed = reconcileTabs(tabSwitch, 'a', projectSessions(fixture()));
   const remaining = workspaceTabs(rows, refreshed);
   expect(remaining.visible.map(title)).toEqual(['Review', 'Setup']);
-  expect(remaining.active?.key).toBe(visible[2].key);
-  const left = closeTab(refreshed, remaining.visible, visible[2].key);
+  expect(remaining.active).toBeUndefined();
+  expect(refreshed.visited).toEqual([visible[2].key]);
+  const left = closeTab(activateSession(refreshed, visible[2]), remaining.visible, visible[2].key);
   expect(left.view?.selected).toBe(visible[0].key);
   const last = closeTab(left, workspaceTabs(rows, left).visible, visible[0].key);
   expect(last.view).toEqual({ workspaceId: workspace.id, selected: null });
@@ -137,8 +152,9 @@ it('does not redirect input or reactivate a stale handle after a refresh', () =>
   const snapshot = fixture();
   const state = selectWorkspaceTabs(initial, snapshot.workspaces[0]);
   const { visible } = workspaceTabs(rows, state);
-  const background = closeTab(state, visible, visible[0].key);
-  expect(background.view).toEqual(state.view);
+  const running = activateSession(state, visible[1]);
+  const background = closeTab(running, visible, visible[0].key);
+  expect(background.view).toEqual(running.view);
   snapshot.workspaces[0].terminals.shift();
   const pruned = reconcileTabs(background, 'a', projectSessions(snapshot));
   expect(pruned.view?.selected).toBeNull();

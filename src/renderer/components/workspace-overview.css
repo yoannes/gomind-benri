@@ -1,0 +1,335 @@
+.overview-page {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-overview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+
+.overview-content {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 3cqi, 36px) 32px;
+  display: grid;
+  gap: 20px;
+}
+
+.workspace-overview :is(h2, h3, h4, p, ol, ul) {
+  margin: 0;
+}
+
+.workspace-overview :is(.badge, .btn) {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.workspace-overview svg {
+  flex: none;
+}
+
+.workspace-overview button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.overview-header,
+.overview-actions,
+.overview-inline,
+.overview-heading,
+.workspace-overview :is(h2, h3, h4) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.overview-header,
+.overview-heading {
+  justify-content: space-between;
+}
+
+.overview-header {
+  gap: 16px;
+}
+
+.overview-header h2 {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.overview-header h2 > svg,
+.overview-panel h3 > svg,
+.overview-branch,
+.overview-panel strong.mono {
+  color: var(--accent-hover);
+}
+
+.overview-header h2 > span:first-of-type:not(.badge) {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.overview-header .mono {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.overview-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.overview-column,
+.overview-panel,
+.overview-comments,
+.overview-dependencies {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.overview-column {
+  gap: 18px;
+}
+
+.overview-panel {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-sidebar);
+  padding: 16px 18px;
+  color: var(--text-secondary);
+}
+
+.overview-heading {
+  gap: 6px;
+}
+
+.overview-heading .btn {
+  background: transparent;
+  border-color: transparent;
+}
+
+.overview-heading .btn:enabled:hover,
+.overview-panel .session-choices button:enabled:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.overview-panel h3,
+.overview-panel strong,
+.overview-note,
+.overview-panel .overview-task-title {
+  color: var(--text-primary);
+}
+
+.overview-panel h3 {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.overview-panel h4 {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.overview-panel .overview-task-title {
+  font-size: 17px;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.overview-inline {
+  font-size: 12px;
+  gap: 6px 10px;
+}
+
+.overview-inline .overview-inline {
+  gap: 4px;
+}
+
+.overview-note {
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.overview-comments,
+.overview-dependencies {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.overview-comments .overview-inline {
+  margin-bottom: 4px;
+}
+
+.overview-expand {
+  padding: 3px 0;
+  color: var(--accent-hover);
+  font-size: 12px;
+  cursor: pointer;
+  align-self: flex-start;
+  border: 0;
+  background: none;
+}
+
+.overview-expand:hover {
+  text-decoration: underline;
+}
+
+.overview-warning {
+  color: var(--amber);
+}
+
+.overview-panel .session-choices {
+  margin: -4px -8px;
+}
+
+.overview-panel .session-choices button {
+  color: var(--text-primary);
+}
+
+.overview-panel .session-choices svg {
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+}
+
+.overview-branch {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.overview-clean {
+  color: var(--green);
+}
+
+.overview-files,
+.overview-commits {
+  list-style: none;
+  padding: 0;
+}
+
+.overview-files li {
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  padding: 7px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.overview-filename {
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.overview-filename span {
+  color: var(--text-secondary);
+}
+
+.overview-change {
+  font-size: 11px;
+  text-align: center;
+  border-radius: 4px;
+  padding: 1px 0;
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.overview-change:is([data-code="A"], [data-code="?"]) {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.overview-change:is([data-code="U"], [data-code="D"]) {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.overview-commits li {
+  position: relative;
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  color: var(--text-primary);
+}
+
+.overview-commits li:not(:last-child) {
+  padding-bottom: 16px;
+}
+
+.overview-commits li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  top: 14px;
+  bottom: -6px;
+  border-left: 1px solid var(--border);
+}
+
+.overview-panel .overview-commits svg,
+.overview-commits .overview-inline {
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+
+.overview-commits code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent-hover);
+}
+
+.overview-commit-pages {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+@container (width < 850px) {
+  .overview-content {
+    padding: 16px;
+  }
+
+  .overview-content,
+  .overview-column,
+  .overview-columns {
+    gap: 12px;
+  }
+
+  .overview-panel {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .overview-commit-pages svg {
+    display: none;
+  }
+}
+
+@container (width < 660px) {
+  .overview-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.overview-page:has(.task-chat-trigger, .task-chat) .overview-content {
+  padding-bottom: 80px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-overview .spin {
+    animation: none;
+  }
+}

@@ -1,0 +1,258 @@
+import {
+  Brain,
+  CircleDot,
+  GitPullRequest,
+  Link2,
+  MessageSquare,
+  RefreshCw,
+  User,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { githubPullUrl, type PullRequestStatus } from '../../shared/pull-request';
+import type { GomindTaskComment, GomindTaskInfo, ProjectTasksSnapshot } from '../../shared/types';
+import type { EnrichedWorkspace } from '../use-workspace-list';
+import { PullRequestChip } from './PullRequestChip';
+import { TaskPriorityBadge } from './StatusBadge';
+
+interface Props {
+  projectId: string;
+  current: EnrichedWorkspace;
+  connected: boolean;
+  tasks: ProjectTasksSnapshot | null;
+  prByUrl: Record<string, PullRequestStatus>;
+}
+
+function TaskText({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > 450 || text.split('\n').length > 6;
+  const preview = text.slice(0, 450).split('\n', 6).join('\n');
+  return (
+    <div>
+      <p className="overview-note">{long && !expanded ? `${preview}…` : text}</p>
+      {long && (
+        <button
+          type="button"
+          className="overview-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? 'Show less' : 'Read more'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function RecentComments({
+  projectId,
+  taskId,
+  fetchedAt,
+}: {
+  projectId: string;
+  taskId: string;
+  fetchedAt: string | null;
+}) {
+  const [comments, setComments] = useState<GomindTaskComment[] | null>();
+  useEffect(() => {
+    if (!fetchedAt) return;
+    let closed = false;
+    const timer = window.setTimeout(async () => {
+      const result = await window.benri
+        .getTaskComments(projectId, taskId, 'recent')
+        .catch(() => null);
+      if (!closed) setComments(result?.ok ? result.comments.reverse() : null);
+    }, 100);
+    return () => {
+      closed = true;
+      window.clearTimeout(timer);
+    };
+  }, [projectId, taskId, fetchedAt]);
+  return (
+    <div className="overview-comments">
+      <h4>
+        <MessageSquare size={13} /> Recent comments
+      </h4>
+      {comments === undefined && <p role="status">Loading comments…</p>}
+      {comments === null && (
+        <p role="status" className="overview-warning">
+          Couldn’t load comments. Refresh the task to retry.
+        </p>
+      )}
+      {comments?.length === 0 && <p>No comments yet.</p>}
+      {comments?.map((comment) => (
+        <div key={comment.subject}>
+          <div className="overview-inline">
+            <strong>{comment.author || 'Unknown author'}</strong>
+            {comment.createdAt}
+          </div>
+          <TaskText text={comment.body || 'No comment text available.'} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Dependencies({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
+  if (!task.dependsOn.length) return null;
+  return (
+    <div className="overview-dependencies">
+      <h4>
+        <Link2 size={13} /> Depends on
+      </h4>
+      {task.dependsOn.map((id) => {
+        const dependency = tasks.tasks.find((other) => other.id === id);
+        return (
+          <div key={id} className="overview-inline">
+            <span className="mono">{id}</span>
+            {dependency && dependency.title !== id && dependency.title}
+            {dependency?.status && <span className="badge badge-gray">{dependency.status}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function TaskDetails({
+  task,
+  current,
+  prByUrl,
+}: Pick<Props, 'current' | 'prByUrl'> & { task: GomindTaskInfo }) {
+  const url = task.prUrl && githubPullUrl(task.prUrl);
+  return (
+    <>
+      <div className="overview-inline">
+        <strong className="mono">{task.id}</strong>
+        {task.status && (
+          <span className={`badge badge-${task.lifecycle === 'done' ? 'green' : 'blue'}`}>
+            <CircleDot size={11} />
+            {task.status}
+          </span>
+        )}
+        <TaskPriorityBadge priority={task.priority} />
+        {url ? (
+          <PullRequestChip
+            url={url}
+            status={prByUrl[url]}
+            onOpen={(link) => void window.benri.openExternalUrl(link)}
+          />
+        ) : (
+          current.workspace.prNumber !== null && (
+            <span>
+              <GitPullRequest size={12} /> PR #{current.workspace.prNumber}
+            </span>
+          )
+        )}
+      </div>
+      {task.title !== task.id && <h4 className="overview-task-title">{task.title}</h4>}
+      {(task.assignee || task.updatedAt) && (
+        <div className="overview-inline">
+          {task.assignee && (
+            <span className="overview-inline">
+              <User size={13} /> {task.assignee}
+              {current.isMine && ' (you)'}
+            </span>
+          )}
+          {task.updatedAt && <span>Updated {task.updatedAt}</span>}
+        </div>
+      )}
+      {task.description && <TaskText text={task.description} />}
+      {task.labels.length > 0 && (
+        <div className="overview-inline">
+          {task.labels.map((label) => (
+            <span key={label} className="badge badge-gray">
+              {label}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function taskMessage(connected: boolean, tasks: ProjectTasksSnapshot | null) {
+  if (!connected) return 'Connect GoMind in project settings to see linked tasks.';
+  if (!tasks || tasks.syncing || (tasks.configured && !tasks.fetchedAt))
+    return 'Checking for a linked task…';
+  if (!tasks.configured) return 'Set up a task workflow in project settings to link workspaces.';
+  return `No task in ${tasks.collection} matches this workspace.`;
+}
+
+function useTaskRefresh(projectId: string, tasks: ProjectTasksSnapshot | null, enabled: boolean) {
+  const [failed, setFailed] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [openedAt] = useState(Date.now);
+  const refresh = useCallback(async () => {
+    setPending(true);
+    try {
+      await window.benri.syncProjectTasks(projectId);
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  }, [projectId]);
+
+  // Reuse a recent project sync across workspace clicks.
+  const stale = !tasks?.fetchedAt || openedAt - Date.parse(tasks.fetchedAt) > 60_000;
+  const initial = enabled && stale && !tasks?.syncing && !tasks?.error;
+  useEffect(() => {
+    if (!initial) return;
+    const timer = window.setTimeout(refresh, 100);
+    return () => window.clearTimeout(timer);
+  }, [initial, refresh]);
+
+  return { refresh, failed, busy: pending || tasks?.syncing };
+}
+
+export function WorkspaceTask({ current, projectId, tasks, connected, prByUrl }: Props) {
+  const task = connected && tasks?.fetchedAt ? current.task : null;
+  const sync = connected && !!tasks?.configured;
+  const { refresh, failed, busy } = useTaskRefresh(projectId, tasks, sync);
+  const error = connected && (failed || !!tasks?.error);
+  return (
+    <section className="overview-panel">
+      <div className="overview-heading">
+        <h3>
+          <Brain size={15} /> GoMind task
+        </h3>
+        {sync && (
+          <button
+            type="button"
+            className="btn btn-sm btn-icon"
+            disabled={busy}
+            aria-label="Refresh GoMind task"
+            title="Refresh GoMind task"
+            onClick={refresh}
+          >
+            <RefreshCw size={13} className={busy ? 'spin' : ''} />
+          </button>
+        )}
+      </div>
+      {error && (
+        <p role="status" className="overview-warning">
+          {task
+            ? 'Showing the last synced task. GoMind sync failed.'
+            : 'Couldn’t sync tasks. Check GoMind and the task workflow in project settings.'}
+        </p>
+      )}
+      {task && tasks ? (
+        <>
+          <TaskDetails task={task} current={current} prByUrl={prByUrl} />
+          <Dependencies task={task} tasks={tasks} />
+          {tasks.config?.gomind.fields.comments && (
+            <RecentComments
+              key={task.subject}
+              projectId={projectId}
+              taskId={task.id}
+              fetchedAt={tasks.fetchedAt}
+            />
+          )}
+        </>
+      ) : (
+        !error && <p role="status">{taskMessage(connected, tasks)}</p>
+      )}
+    </section>
+  );
+}

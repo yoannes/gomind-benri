@@ -1,0 +1,272 @@
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  FileDiff,
+  GitBranch,
+  GitCommitHorizontal,
+  History,
+  RefreshCw,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  OrcaWorkspaceInfo,
+  WorkspaceCommitPage,
+  WorkspaceGitSummary,
+} from '../../shared/types';
+import { formatIdleDuration } from '../../shared/workflow';
+
+type FileChange = WorkspaceGitSummary['files'][number];
+
+const changeNames: Record<FileChange['status'], string> = {
+  A: 'Added',
+  C: 'Copied',
+  D: 'Deleted',
+  M: 'Modified',
+  R: 'Renamed',
+  T: 'Type changed',
+  U: 'Conflict',
+  '?': 'Untracked',
+};
+
+function Change({ file }: { file: FileChange }) {
+  const { path, status: code, stage } = file;
+  const split = path.lastIndexOf('/') + 1;
+  return (
+    <li>
+      <span className="overview-change mono" data-code={code} aria-hidden="true">
+        {code}
+      </span>
+      <span className="overview-filename mono">
+        <span>{path.slice(0, split)}</span>
+        {path.slice(split)}
+      </span>
+      <span>
+        {changeNames[code]}
+        {stage === 'partial' && ' · Partially staged'}
+        {stage === 'staged' && ' · Staged'}
+      </span>
+    </li>
+  );
+}
+
+function WorkingTree({ git }: { git: WorkspaceGitSummary }) {
+  const [expanded, setExpanded] = useState(false);
+  const { changedFiles, files, upstream, tracking } = git;
+  const visible = expanded ? files : files.slice(0, 6);
+  return (
+    <>
+      {upstream && (
+        <div className="overview-inline">
+          <span className="mono">{upstream}</span>
+          {tracking && (
+            <span>
+              {tracking.ahead} ahead · {tracking.behind} behind
+            </span>
+          )}
+        </div>
+      )}
+      {changedFiles === 0 ? (
+        <p className="overview-inline overview-clean">
+          <CheckCircle2 size={14} /> Working tree clean
+        </p>
+      ) : (
+        <>
+          <div className="overview-inline">
+            <FileDiff size={14} />
+            {changedFiles} changed {changedFiles === 1 ? 'file' : 'files'}
+          </div>
+          <ul className="overview-files">
+            {visible.map((file) => (
+              <Change key={`${file.status}:${file.path}`} file={file} />
+            ))}
+          </ul>
+          {files.length > 6 && (
+            <button
+              className="overview-expand"
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? 'Show fewer files' : `Show ${files.length - visible.length} more files`}
+            </button>
+          )}
+          {expanded && files.length < changedFiles && (
+            <p>Showing the first {files.length} files.</p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+interface CommitProps {
+  git: WorkspaceGitSummary;
+  nowMs: number;
+  loading: boolean;
+  onPage: (page: WorkspaceCommitPage) => void;
+}
+
+function RecentCommits({ git, nowMs, loading, onPage }: CommitProps) {
+  const { commitScope, commits, commitPage, hasMoreCommits } = git;
+  return (
+    <section className="overview-panel" aria-busy={loading}>
+      <div className="overview-heading">
+        <h3>
+          <History size={15} /> {commitScope === 'recent' ? 'Recent commits' : 'Branch commits'}
+        </h3>
+        {commitScope === 'since-branch-start' && (
+          <span className="overview-inline">Since branch creation</span>
+        )}
+        {commitScope === 'estimated-start' && (
+          <span className="overview-inline">Since estimated branch start</span>
+        )}
+      </div>
+      {commitScope === 'missing-start' ? (
+        <p>Git couldn’t determine where this branch started.</p>
+      ) : commits.length ? (
+        <CommitList commits={commits} nowMs={nowMs} />
+      ) : (
+        <p>
+          {commitScope === 'recent'
+            ? 'No commits yet.'
+            : 'No new commits since the branch started.'}
+        </p>
+      )}
+      {commitPage && (commitPage.index > 0 || hasMoreCommits) && (
+        <nav className="overview-inline overview-commit-pages" aria-label="Branch commit pages">
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Newer commits"
+            disabled={loading || commitPage.index === 0}
+            onClick={() => onPage({ ...commitPage, index: commitPage.index - 1 })}
+          >
+            <ChevronLeft size={13} /> Newer
+          </button>
+          <span aria-live="polite">Page {commitPage.index + 1}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Older commits"
+            disabled={loading || !hasMoreCommits}
+            onClick={() => onPage({ ...commitPage, index: commitPage.index + 1 })}
+          >
+            Older <ChevronRight size={13} />
+          </button>
+        </nav>
+      )}
+    </section>
+  );
+}
+
+function CommitList({
+  commits,
+  nowMs,
+}: {
+  commits: WorkspaceGitSummary['commits'];
+  nowMs: number;
+}) {
+  return (
+    <ol className="overview-commits">
+      {commits.map(({ hash, subject, committedAt }) => {
+        const minutes = (nowMs - Date.parse(committedAt)) / 60_000;
+        return (
+          <li key={hash}>
+            <GitCommitHorizontal size={16} />
+            <div>
+              {subject || 'Untitled commit'}
+              <div className="overview-inline">
+                <code title={hash}>{hash.slice(0, 8)}</code>
+                <time dateTime={committedAt} title={new Date(committedAt).toLocaleString()}>
+                  {minutes < 1 ? 'Just now' : `${formatIdleDuration(minutes)} ago`}
+                </time>
+              </div>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function useWorkspaceGit(projectId: string, workspaceId: string, autoRefresh: boolean) {
+  const [git, setGit] = useState<WorkspaceGitSummary | null>();
+  const [loading, setLoading] = useState(true);
+  const request = useRef(0);
+  const refresh = useCallback(
+    async (page?: WorkspaceCommitPage) => {
+      const id = ++request.current;
+      setLoading(true);
+      const summary = await window.benri
+        .getWorkspaceGit(projectId, workspaceId, page)
+        .catch(() => null);
+      if (request.current !== id) return;
+      setGit(summary);
+      setLoading(false);
+    },
+    [projectId, workspaceId]
+  );
+
+  useEffect(() => {
+    // Skip intermediate selections while moving quickly between workspaces.
+    const timer = window.setTimeout(refresh, 100);
+    return () => {
+      request.current++;
+      window.clearTimeout(timer);
+      void window.benri.cancelWorkspaceGit(projectId, workspaceId).catch(() => {});
+    };
+  }, [refresh, projectId, workspaceId]);
+
+  const page = git?.commitPage;
+  useEffect(() => {
+    if (!autoRefresh || loading) return;
+    const timer = window.setTimeout(() => refresh(page ?? undefined), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [autoRefresh, loading, refresh, page]);
+
+  return { git, loading, refresh };
+}
+
+interface Props {
+  projectId: string;
+  workspace: OrcaWorkspaceInfo;
+  nowMs: number;
+  autoRefresh: boolean;
+}
+
+export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Props) {
+  const { git, loading, refresh } = useWorkspaceGit(projectId, workspace.id, autoRefresh);
+  return (
+    <>
+      <section className="overview-panel">
+        <div className="overview-heading">
+          <h3>
+            <GitBranch size={15} /> Working tree
+          </h3>
+          <button
+            type="button"
+            className="btn btn-sm btn-icon"
+            aria-label="Refresh Git status"
+            title="Refresh Git status"
+            onClick={() => refresh(git?.commitPage ?? undefined)}
+            disabled={loading}
+          >
+            <RefreshCw size={13} className={loading ? 'spin' : ''} />
+          </button>
+        </div>
+        <div className="overview-branch mono">{workspace.branch || 'Detached HEAD'}</div>
+        {git ? (
+          <WorkingTree git={git} />
+        ) : loading ? (
+          <p role="status">Reading Git status…</p>
+        ) : (
+          <p role="status" className="overview-warning">
+            Couldn’t read Git status. Check the checkout and refresh.
+          </p>
+        )}
+      </section>
+      {git && <RecentCommits git={git} nowMs={nowMs} loading={loading} onPage={refresh} />}
+    </>
+  );
+}

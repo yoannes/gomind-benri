@@ -1,16 +1,10 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
 import type { OrcaWorkspaceInfo, ProjectConfig, ProjectSnapshot } from '../shared/types';
-import {
-  autopilotRow,
-  projectSessions,
-  type SessionRow,
-  sessionRow,
-  workspaceSessions,
-} from './workspace-sessions';
+import { autopilotRow, projectSessions, type SessionRow, sessionRow } from './workspace-sessions';
 
 interface TabState {
   scope: string;
-  // A null view is the dashboard. Unassigned sessions have a view without a workspace.
+  // A null view is the dashboard. A workspace with no selected session shows Overview.
   view: { workspaceId: string | null; selected: string | null } | null;
   dismissed: string[];
   visited: string[];
@@ -26,7 +20,7 @@ function emptyTabs(scope: string): TabState {
   return { scope, view: null, dismissed: [], visited: [], extra: [] };
 }
 
-function activate(tabs: TabState, row: SessionRow): TabState {
+export function activateSession(tabs: TabState, row: SessionRow): TabState {
   return {
     ...tabs,
     view: { workspaceId: row.workspaceId, selected: row.key },
@@ -36,20 +30,6 @@ function activate(tabs: TabState, row: SessionRow): TabState {
 }
 
 export function selectWorkspaceTabs(tabs: TabState, workspace: OrcaWorkspaceInfo): TabState {
-  const rows = [...workspaceSessions(workspace), ...tabs.extra].filter(
-    (row) => row.workspaceId === workspace.id && !tabs.dismissed.includes(row.key)
-  );
-  const recent = tabs.visited.find((id) => rows.some((row) => row.key === id));
-  const first =
-    rows.find((row) => row.key === recent) ??
-    rows.find(
-      (row) =>
-        row.kind === 'autopilot' && (row.run.status === 'running' || row.run.status === 'failed')
-    ) ??
-    rows.find((row) => row.kind === 'terminal' && row.terminal.status === 'running') ??
-    rows.find((row) => row.kind === 'agent' && row.agent.state === 'working') ??
-    rows[0];
-  if (first) return activate(tabs, first);
   return { ...tabs, view: { workspaceId: workspace.id, selected: null } };
 }
 
@@ -70,7 +50,7 @@ export function closeTab(tabs: TabState, visible: SessionRow[], key: string): Ta
   if (tabs.view?.selected !== key) return next;
   const index = visible.findIndex((row) => row.key === key);
   const neighbor = index >= 0 ? (visible[index + 1] ?? visible[index - 1]) : undefined;
-  if (neighbor) return activate(next, neighbor);
+  if (neighbor) return activateSession(next, neighbor);
   const view = tabs.view.workspaceId === null ? null : { ...tabs.view, selected: null };
   return { ...next, view };
 }
@@ -137,7 +117,7 @@ export function useSessionTabs(
     if (!sessions) return;
     setState((prev) => {
       if (prev.scope !== scope) return prev;
-      const next = activate(prev, row);
+      const next = activateSession(prev, row);
       if (!sessions.rows.has(row.key)) {
         next.extra = [...next.extra.filter((item) => item.key !== row.key), row];
       }

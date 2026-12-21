@@ -10,6 +10,7 @@ import type {
   TaskWorkspaceRequest,
   TaskWorkspaceResult,
   WorkflowConfig,
+  WorkspaceCommitPage,
   WorkspaceSkillRequest,
 } from '../../src/shared/types';
 import {
@@ -31,6 +32,7 @@ import {
 import type { RelayManager } from './relay-manager';
 import { accountEnvironment, installedCliAgents, isCliAgent, launchCliAgent } from './skill-agents';
 import { copySkillIntoWorkspace, listProjectSkills, resolveProjectRoot } from './skills';
+import { readWorkspaceGit } from './workspace-git';
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -80,7 +82,7 @@ async function registeredRepo(project: ProjectConfig, target: { id: string } | {
   return matches[0];
 }
 
-async function prepareWorkspace(project: ProjectConfig, config: WorkflowConfig, repoId?: string) {
+async function selectedRepository(project: ProjectConfig, repoId?: string) {
   // Resolve paths from saved settings or the host's registry, never from the renderer.
   if (
     project.repositoryPath
@@ -95,6 +97,11 @@ async function prepareWorkspace(project: ProjectConfig, config: WorkflowConfig, 
   if (selected && project.orcaRepoPath && selected.path && selected.path !== project.orcaRepoPath) {
     throw new Error('The repository moved. Reselect it in Settings → Workspaces.');
   }
+  return selected;
+}
+
+async function prepareWorkspace(project: ProjectConfig, config: WorkflowConfig, repoId?: string) {
+  const selected = await selectedRepository(project, repoId);
   if (selected && config.workspaceCreate.provider === 'orca') {
     // A paired Orca environment can manage its own worktrees without Git access over SSH.
     const worktrees = await listRepoWorktrees(project, selected.id);
@@ -197,6 +204,57 @@ export class TaskWorkspaceService {
     const checkout = git.workspaces.find((ws) => ws.path === git.root);
     if (!checkout || signal.aborted || this.getProject(project.id) !== project) return null;
     return { root: git.root, branch: checkout.branch };
+  }
+
+  async workspaceGit(
+    project: ProjectConfig,
+    workspace: OrcaWorkspaceInfo,
+    current: () => boolean,
+    signal?: AbortSignal,
+    page?: WorkspaceCommitPage
+  ) {
+    if (workspace.kind === 'folder' || !workspace.path) return null;
+    const saved =
+      project.orcaRepoId && project.orcaRepoId === workspace.repoId && project.orcaRepoPath;
+    const root =
+      saved ||
+      project.repositoryPath ||
+      (await selectedRepository(project, workspace.repoId ?? undefined))?.path;
+    if (!root || !current()) return null;
+    const git = await inspectGitRepository(project, root, undefined, signal);
+    const target = git.workspaces.find((ws) => ws.path === workspace.path);
+    if (!target || target.branch !== workspace.branch || !current()) return null;
+    const summary = await readWorkspaceGit(project, git.root, target.path, signal, page);
+    return current() && summary?.branch === target.branch ? summary : null;
+  }
+
+  async chatCheckout(
+    project: ProjectConfig,
+    workspace: OrcaWorkspaceInfo,
+    current: () => boolean,
+    signal: AbortSignal
+  ) {
+    if (workspace.kind !== 'folder') {
+      const git = await this.workspaceGit(project, workspace, current, signal);
+      return git && { git };
+    }
+    // A folder has no Git worktree list. Require an exact match in the host registry.
+    if (project.repositoryPath || !workspace.path.startsWith('/') || workspace.branch) return null;
+    const { repos, error } = await listOrcaRepos(project);
+    if (error || !current()) return null;
+    const folder = repos.find(
+      (repo) =>
+        repo.kind === 'folder' &&
+        repo.id === (workspace.repoId ?? workspace.id) &&
+        repo.path === workspace.path
+    );
+    if (
+      !folder ||
+      (project.orcaRepoId && project.orcaRepoId !== folder.id) ||
+      (project.orcaRepoPath && project.orcaRepoPath !== folder.path)
+    )
+      return null;
+    return { git: null };
   }
 
   async listSkills(projectId: string, repoId?: string): ReturnType<BenriApi['listProjectSkills']> {

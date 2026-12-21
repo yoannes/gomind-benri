@@ -1,0 +1,92 @@
+.task-chat-history {
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.task-chat-history li,
+.task-chat-row span,
+.task-chat-confirm {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.task-chat-history li {
+  padding-right: 6px;
+  border-radius: 9px;
+}
+
+.task-chat-confirm {
+  flex-direction: row-reverse;
+}
+
+.task-chat-history li:has([aria-current="true"]) {
+  background: var(--accent-soft);
+}
+
+.task-chat-history li:hover {
+  background: var(--bg-card-hover);
+}
+
+.task-chat-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  text-align: left;
+  padding: 11px 6px 11px 12px;
+  border: 0;
+  background: transparent;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.task-chat-row strong {
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.task-chat-row:focus-visible strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.task-chat-row[aria-current="true"] {
+  color: var(--accent-hover);
+}
+
+.task-chat-row span {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.task-chat-row > svg {
+  grid-area: 1 / 2;
+}
+
+.task-chat-row span svg {
+  width: 14px;
+  height: 14px;
+}
+
+.task-chat-row time {
+  margin-left: auto;
+}
+
+.task-chat-history .btn-icon {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.task-chat-delete:hover:enabled {
+  color: var(--red);
+}
