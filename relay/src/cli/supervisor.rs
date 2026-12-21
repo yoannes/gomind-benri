@@ -10,12 +10,7 @@ use std::time::{Duration, Instant};
 
 fn command(scope: &Scope, job: &Launch) -> Result<Command> {
     let mut cmd = Command::new(&job.argv[0]);
-    cmd.args(&job.argv[1..])
-        .current_dir(&scope.workspace)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    cmd.args(&job.argv[1..]).current_dir(&scope.workspace);
     crate::shell_env::apply(&mut cmd);
     if let Some(provider) = &scope.provider {
         let vars = crate::accounts::AccountManager::new()
@@ -174,6 +169,17 @@ pub(super) fn run(socket: &mut UnixStream, scope: Scope, job: Launch) -> Result<
     let mut child_scope = scope.clone();
     child_scope.parent_job = Some(lease.id.clone());
     let _endpoint = endpoint::bind_job(&mut cmd, child_scope)?;
+    let mut cmd = match crate::sandbox::protect(cmd, Some(scope.workspace.as_ref())) {
+        Ok(cmd) => cmd,
+        Err(error) => {
+            lease.finish(None, Some(error))?;
+            return Err(Error::Sandbox);
+        }
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
     let output = socket.try_clone()?;
     let input = socket.try_clone()?;
     transport::ready(socket)?;

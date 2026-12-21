@@ -54,11 +54,12 @@ async function readLocalWorkflow(root: string): Promise<RepoWorkflowFile> {
   }
 }
 
-function remoteReadScript(root: string): string {
+function remoteReadScript(root: string, regularOnly: boolean): string {
   return `
 set -eu
 root=${shellQuote(root)}
 file="$root/benri.yaml"
+${regularOnly ? 'if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then exit 2; fi' : ''}
 if [ ! -f "$file" ]; then exit 0; fi
 bytes=$(wc -c < "$file" | tr -d '[:space:]')
 if [ "$bytes" -gt ${MAX_WORKFLOW_BYTES} ]; then
@@ -88,8 +89,18 @@ export async function readRepoWorkflow(project: ProjectConfig): Promise<RepoWork
     }
   }
 
+  return readHostWorkflow(project, root);
+}
+
+/** Use the same checkout as host-side tools even when the desktop has a namesake. */
+export async function readHostWorkflow(
+  project: ProjectConfig,
+  root: string,
+  signal?: AbortSignal,
+  regularOnly = false
+): Promise<RepoWorkflowFile> {
   const filePath = `${root.replace(/\/+$/, '')}/benri.yaml`;
-  const res = await execRemote(project, remoteReadScript(root), 20000);
+  const res = await execRemote(project, remoteReadScript(root, regularOnly), 20000, signal);
   if (!res.ok) {
     return failed(root, filePath, res.error ?? 'Could not read benri.yaml.');
   }

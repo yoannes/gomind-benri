@@ -9,6 +9,7 @@ import {
   type AutopilotSaveResult,
   type AutopilotSaveTarget,
   type AutopilotStep,
+  reviewRoundError,
   slugifyFlowId,
   validExpectedOutput,
   validFlowName,
@@ -16,17 +17,22 @@ import {
 import { isSkillName, validSkillArguments } from '../../shared/skills';
 import { PROVIDER_KINDS, type ProviderKind, providerLabel } from '../../shared/types';
 import { readAutopilotChoice, rememberAutopilotChoice } from '../workspace-preferences';
+import { ReviewRoundField } from './ReviewRoundField';
 import './autopilot.css';
 
 interface StepDraft {
   key: string;
-  stepType: 'skill' | 'depend_on';
+  stepType: AutopilotStep['type'];
   harness: ProviderKind;
   skill: string;
   arguments: string;
   expectedOutput: string;
   workspace: string;
   label: string;
+  autoFix?: boolean;
+  maxIterations?: number;
+  maxRounds?: number;
+  baseBranch?: string;
 }
 
 interface Props {
@@ -45,7 +51,7 @@ function makeStepDraft(
   skill = '',
   args = '',
   expectedOutput = '',
-  stepType: 'skill' | 'depend_on' = 'skill',
+  stepType: AutopilotStep['type'] = 'skill',
   workspace = '',
   label = ''
 ): StepDraft {
@@ -74,7 +80,15 @@ function initialSteps(flow: AutopilotFlow | null, harness?: ProviderKind): StepD
           step.workspace ?? '',
           step.label ?? ''
         )
-      : makeStepDraft(step.harness, step.skill, step.arguments ?? '', step.expectedOutput ?? '')
+      : step.type === 'code_review'
+        ? {
+            ...makeStepDraft(step.harness, '', '', '', 'code_review'),
+            autoFix: step.autoFix,
+            maxIterations: step.maxIterations,
+            maxRounds: step.maxRounds,
+            baseBranch: step.baseBranch,
+          }
+        : makeStepDraft(step.harness, step.skill, step.arguments ?? '', step.expectedOutput ?? '')
   );
 }
 
@@ -84,6 +98,17 @@ function defaultSaveTarget(configSnap: AutopilotConfigSnapshot | null): Autopilo
 }
 
 function draftToStep(step: StepDraft): AutopilotStep {
+  if (step.stepType === 'code_review') {
+    const baseBranch = step.baseBranch?.trim();
+    return {
+      type: 'code_review',
+      harness: step.harness,
+      ...(step.autoFix !== undefined && { autoFix: step.autoFix }),
+      ...(step.maxIterations !== undefined && { maxIterations: step.maxIterations }),
+      ...(step.maxRounds !== undefined && { maxRounds: step.maxRounds }),
+      ...(baseBranch && { baseBranch }),
+    };
+  }
   if (step.stepType === 'depend_on') {
     const workspace = step.workspace.trim();
     const label = step.label.trim();
@@ -234,23 +259,31 @@ function destinationLabel(
     : `Creates: ${configSnap.repoPath ?? 'benri.yaml'} (root workspace)`;
 }
 
+function validateStepDraft(step: StepDraft, number: number): string | null {
+  if (step.stepType === 'depend_on') {
+    return step.label.trim() && !validFlowName(step.label)
+      ? `Step ${number} label must be a single line (max 120 characters).`
+      : null;
+  }
+  if (step.stepType === 'code_review') return null;
+  if (!isSkillName(step.skill.trim())) return `Select a skill for step ${number}.`;
+  if (!validSkillArguments(step.arguments)) {
+    return `Step ${number} arguments must be a single line (max 4096 characters).`;
+  }
+  if (!validExpectedOutput(step.expectedOutput)) {
+    return `Step ${number} expected output must be a single line (max 1000 characters).`;
+  }
+  return null;
+}
+
 function validateStepDrafts(steps: StepDraft[]): string | null {
   if (steps.length === 0) return 'Add at least one step.';
+  const flowSteps = steps.map(draftToStep);
   for (let i = 0; i < steps.length; i += 1) {
-    const step = steps[i];
-    if (step.stepType === 'depend_on') {
-      if (step.label.trim() && !validFlowName(step.label)) {
-        return `Step ${i + 1} label must be a single line (max 120 characters).`;
-      }
-      continue;
-    }
-    if (!isSkillName(step.skill.trim())) return `Select a skill for step ${i + 1}.`;
-    if (!validSkillArguments(step.arguments)) {
-      return `Step ${i + 1} arguments must be a single line (max 4096 characters).`;
-    }
-    if (!validExpectedOutput(step.expectedOutput)) {
-      return `Step ${i + 1} expected output must be a single line (max 1000 characters).`;
-    }
+    const error = validateStepDraft(steps[i], i + 1);
+    if (error) return error;
+    const roundError = reviewRoundError(flowSteps, i);
+    if (roundError) return `Step ${i + 1}. ${roundError}`;
   }
   return null;
 }
@@ -258,7 +291,7 @@ function validateStepDrafts(steps: StepDraft[]): string | null {
 interface StepRowProps {
   step: StepDraft;
   index: number;
-  total: number;
+  flowSteps: AutopilotStep[];
   catalog: AutopilotCatalogResult | null;
   disabled: boolean;
   onChange: (patch: Partial<StepDraft>) => void;
@@ -266,7 +299,7 @@ interface StepRowProps {
   onRemove: () => void;
 }
 
-function SkillStepFields({
+function AgentStepFields({
   step,
   index,
   catalog,
@@ -286,7 +319,7 @@ function SkillStepFields({
     <>
       <select
         aria-label={`Step ${index + 1} harness`}
-        disabled={disabled}
+        disabled={disabled || (step.stepType === 'code_review' && step.autoFix === false)}
         value={step.harness}
         onChange={(e) => onChange({ harness: e.target.value as ProviderKind })}
       >
@@ -300,44 +333,90 @@ function SkillStepFields({
           );
         })}
       </select>
-      <select
-        aria-label={`Step ${index + 1} skill`}
-        disabled={disabled}
-        value={step.skill}
-        onChange={(e) => onChange({ skill: e.target.value })}
-        required
-      >
-        <option value="" disabled>
-          Choose skill…
-        </option>
-        {step.skill && !knownSkill && (
-          <option value={step.skill}>{step.skill} (missing in root)</option>
-        )}
-        {skills.map((item) => (
-          <option key={item.name} value={item.name} title={item.summary || item.name}>
-            {item.name}
-          </option>
-        ))}
-      </select>
-      <input
-        type="text"
-        className="mono"
-        aria-label={`Step ${index + 1} arguments`}
-        disabled={disabled}
-        maxLength={4096}
-        value={step.arguments}
-        onChange={(e) => onChange({ arguments: e.target.value })}
-        placeholder="Arguments (optional)"
-      />
-      <input
-        type="text"
-        aria-label={`Step ${index + 1} expected output`}
-        disabled={disabled}
-        maxLength={1000}
-        value={step.expectedOutput}
-        onChange={(e) => onChange({ expectedOutput: e.target.value })}
-        placeholder="Expected output (optional)"
-      />
+      {step.stepType === 'code_review' ? (
+        <>
+          <select
+            aria-label={`Step ${index + 1} review mode`}
+            value={step.autoFix === false ? 'check' : 'fix'}
+            disabled={disabled}
+            onChange={(e) =>
+              onChange(
+                e.target.value === 'fix'
+                  ? { autoFix: true }
+                  : { autoFix: false, maxRounds: undefined }
+              )
+            }
+          >
+            <option value="fix">Fix and commit</option>
+            <option value="check">Review only</option>
+          </select>
+          <input
+            type="text"
+            aria-label={`Step ${index + 1} base branch`}
+            placeholder="Default branch"
+            title="Base branch (defaults to origin’s default branch)"
+            maxLength={120}
+            disabled={disabled}
+            value={step.baseBranch ?? ''}
+            onChange={(e) => onChange({ baseBranch: e.target.value })}
+          />
+          <select
+            className="autopilot-step-outcome"
+            aria-label={`Step ${index + 1} edit limit`}
+            value={step.maxIterations ?? 2}
+            disabled={disabled || step.autoFix === false}
+            onChange={(e) => onChange({ maxIterations: Number(e.target.value) })}
+          >
+            {[1, 2, 3].map((n) => (
+              <option key={n} value={n}>
+                {n} edit{n === 1 ? '' : 's'} per file
+              </option>
+            ))}
+          </select>
+        </>
+      ) : (
+        <>
+          <select
+            aria-label={`Step ${index + 1} skill`}
+            disabled={disabled}
+            value={step.skill}
+            onChange={(e) => onChange({ skill: e.target.value })}
+            required
+          >
+            <option value="" disabled>
+              Choose skill…
+            </option>
+            {step.skill && !knownSkill && (
+              <option value={step.skill}>{step.skill} (missing in root)</option>
+            )}
+            {skills.map((item) => (
+              <option key={item.name} value={item.name} title={item.summary || item.name}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            className="mono"
+            aria-label={`Step ${index + 1} arguments`}
+            disabled={disabled}
+            maxLength={4096}
+            value={step.arguments}
+            onChange={(e) => onChange({ arguments: e.target.value })}
+            placeholder="Arguments (optional)"
+          />
+          <input
+            type="text"
+            className="autopilot-step-outcome"
+            aria-label={`Step ${index + 1} expected output`}
+            disabled={disabled}
+            maxLength={1000}
+            value={step.expectedOutput}
+            onChange={(e) => onChange({ expectedOutput: e.target.value })}
+            placeholder="Expected output (optional)"
+          />
+        </>
+      )}
     </>
   );
 }
@@ -387,13 +466,14 @@ function DependOnStepFields({
 function StepRowEditor({
   step,
   index,
-  total,
+  flowSteps,
   catalog,
   disabled,
   onChange,
   onMove,
   onRemove,
 }: StepRowProps) {
+  const total = flowSteps.length;
   return (
     <div className="autopilot-step-row">
       <span className="autopilot-step-num">{index + 1}</span>
@@ -401,15 +481,16 @@ function StepRowEditor({
         aria-label={`Step ${index + 1} type`}
         disabled={disabled}
         value={step.stepType}
-        onChange={(e) => onChange({ stepType: e.target.value as 'skill' | 'depend_on' })}
+        onChange={(e) => onChange({ stepType: e.target.value as AutopilotStep['type'] })}
       >
         <option value="skill">Skill</option>
+        <option value="code_review">Code review</option>
         <option value="depend_on">Depend on</option>
       </select>
       {step.stepType === 'depend_on' ? (
         <DependOnStepFields step={step} index={index} disabled={disabled} onChange={onChange} />
       ) : (
-        <SkillStepFields
+        <AgentStepFields
           step={step}
           index={index}
           catalog={catalog}
@@ -446,6 +527,65 @@ function StepRowEditor({
           <Trash2 size={12} />
         </button>
       </div>
+      {step.stepType === 'code_review' && step.autoFix !== false && (
+        <ReviewRoundField
+          steps={flowSteps}
+          index={index}
+          disabled={disabled}
+          onChange={(maxRounds) => onChange({ maxRounds })}
+        />
+      )}
+    </div>
+  );
+}
+
+function StepHeaders({ steps }: { steps: StepDraft[] }) {
+  const review = steps.some((s) => s.stepType === 'code_review');
+  const mixed = review && steps.some((s) => s.stepType === 'skill');
+  const labels = mixed
+    ? ['Skill or mode', 'Args or base', 'Output or edit limit']
+    : review
+      ? ['Mode', 'Base branch', 'Edit limit']
+      : ['Skill', 'Arguments', 'Expected output'];
+  return (
+    <div className="autopilot-step-col-headers" aria-hidden="true">
+      <span>#</span>
+      <span>Type</span>
+      <span>{review && !mixed ? 'Editor' : 'Harness'}</span>
+      {labels.map((label) => (
+        <span key={label}>{label}</span>
+      ))}
+      <span />
+    </div>
+  );
+}
+
+function CatalogNotice({
+  catalog,
+  loading,
+  steps,
+}: {
+  catalog: AutopilotCatalogResult | null;
+  loading: boolean;
+  steps: StepDraft[];
+}) {
+  if (!steps.some((s) => s.stepType === 'skill')) return null;
+  if (loading)
+    return (
+      <div className="skill-loading" role="status">
+        <Loader2 size={14} className="spin" /> Loading project skills and harnesses…
+      </div>
+    );
+  if (!catalog?.ok)
+    return (
+      <div className="skill-warn" role="alert">
+        {catalog?.error}
+      </div>
+    );
+  if (catalog.skills.length) return null;
+  return (
+    <div className="skill-warn" role="status">
+      No skills found under <code>.agents/skills/</code> in the root checkout.
     </div>
   );
 }
@@ -533,9 +673,9 @@ export function AutopilotFlowDialog({
     setSteps((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const addStep = (stepType: 'skill' | 'depend_on' = 'skill') => {
+  const addStep = (stepType: AutopilotStep['type'] = 'skill') => {
     const lastHarness =
-      [...steps].reverse().find((s) => s.stepType === 'skill')?.harness ??
+      [...steps].reverse().find((s) => s.stepType !== 'depend_on')?.harness ??
       saved?.harness ??
       'claude';
     setSteps((prev) => [...prev, makeStepDraft(lastHarness, '', '', '', stepType)]);
@@ -570,7 +710,7 @@ export function AutopilotFlowDialog({
       expectedRepoHash: configSnap.repoHash,
     });
     const lastSkillHarness =
-      [...steps].reverse().find((s) => s.stepType === 'skill')?.harness ??
+      [...steps].reverse().find((s) => s.stepType !== 'depend_on')?.harness ??
       saved?.harness ??
       'claude';
     const res = await rememberAutopilotChoice(
@@ -590,6 +730,7 @@ export function AutopilotFlowDialog({
     setConflict(res.code === 'conflict' || res.code === 'drift');
   };
 
+  const flowSteps = steps.map(draftToStep);
   return (
     <dialog
       ref={dialog}
@@ -605,8 +746,8 @@ export function AutopilotFlowDialog({
           <div>
             <h2 id={id}>{initialFlow ? 'Edit Autopilot flow' : 'New Autopilot flow'}</h2>
             <p>
-              Define a deterministic sequence of skills. Each step runs in its own Benri agent and
-              is verified by an output evaluator agent before advancing.
+              Steps run in order. The evaluator checks skill outputs. Benri coordinates code review
+              using the project's Code Rules.
             </p>
           </div>
           <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
@@ -633,31 +774,8 @@ export function AutopilotFlowDialog({
 
         <div className="field">
           <label htmlFor={`${id}-add-step`}>Steps (one per line, executed in order)</label>
-          {catalogLoading && (
-            <div className="skill-loading" role="status">
-              <Loader2 size={14} className="spin" /> Loading project skills and harnesses…
-            </div>
-          )}
-          {catalog && !catalog.ok && (
-            <div className="skill-warn" role="alert">
-              {catalog.error}
-            </div>
-          )}
-          {catalog?.ok && catalog.skills.length === 0 && (
-            <div className="skill-warn" role="status">
-              No skills found under <code>.agents/skills/</code> in the root checkout.
-            </div>
-          )}
-
-          <div className="autopilot-step-col-headers" aria-hidden="true">
-            <span>#</span>
-            <span>Type</span>
-            <span>Harness</span>
-            <span>Skill</span>
-            <span>Arguments</span>
-            <span>Expected output</span>
-            <span />
-          </div>
+          <CatalogNotice catalog={catalog} loading={catalogLoading} steps={steps} />
+          <StepHeaders steps={steps} />
 
           <div className="autopilot-steps-list">
             {steps.map((step, index) => (
@@ -665,7 +783,7 @@ export function AutopilotFlowDialog({
                 key={step.key}
                 step={step}
                 index={index}
-                total={steps.length}
+                flowSteps={flowSteps}
                 catalog={catalog}
                 disabled={saving}
                 onChange={(patch) => updateStep(index, patch)}
@@ -689,6 +807,14 @@ export function AutopilotFlowDialog({
               type="button"
               className="btn btn-sm"
               disabled={saving || steps.length >= 50}
+              onClick={() => addStep('code_review')}
+            >
+              <Plus size={13} /> Add code review
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving || steps.length >= 50}
               onClick={() => addStep('depend_on')}
             >
               <Link2 size={13} /> Add depend on
@@ -696,13 +822,21 @@ export function AutopilotFlowDialog({
           </div>
         </div>
 
-        <EvaluatorField
-          id={id}
-          saving={saving}
-          projectEvalHarness={existingConfig?.evaluator.harness}
-          evaluatorChoice={evaluatorChoice}
-          onChoiceChange={setEvaluatorChoice}
-        />
+        {steps.some((s) => s.stepType === 'code_review') && (
+          <div className="autopilot-chain-sub">
+            Code review sends matching files and rules to TypeSafe Jev using the server’s API key.
+            Start with a clean branch. Automatic fixes are committed locally.
+          </div>
+        )}
+        {steps.some((s) => s.stepType === 'skill') && (
+          <EvaluatorField
+            id={id}
+            saving={saving}
+            projectEvalHarness={existingConfig?.evaluator.harness}
+            evaluatorChoice={evaluatorChoice}
+            onChoiceChange={setEvaluatorChoice}
+          />
+        )}
 
         <SaveTargetField
           configSnap={configSnap}

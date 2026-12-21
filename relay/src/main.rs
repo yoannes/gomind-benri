@@ -6,6 +6,7 @@ mod docker;
 mod orca;
 mod protocol;
 mod pty;
+mod sandbox;
 mod sessions;
 mod shared;
 mod shell_env;
@@ -159,6 +160,7 @@ fn relay_command(raw: &str, mcp_only: bool) -> Option<Value> {
 }
 
 fn main() -> std::process::ExitCode {
+    autopilot::capture_key();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|arg| arg == "--shared-mcp-login") {
         let [_, _, repository, installation] = args.as_slice() else {
@@ -215,6 +217,7 @@ fn run(mcp_only: bool) {
         "githubApp": shared::owner().is_some(),
         "mcpLogin": true,
         "mcpLoginTerminal": true,
+        "agentSandbox": cfg!(target_os = "linux").then_some("bubblewrap"),
         "arch": std::env::consts::ARCH,
         "hostname": get_hostname(),
         "os": os_name(),
@@ -464,38 +467,8 @@ fn run(mcp_only: bool) {
                     .to_string();
                 accounts.handle_delete(req_id, owner_user_id, acc_id);
             }
-            "account_run_prompt" => {
-                let req_id = msg
-                    .get("reqId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let owner_user_id = msg
-                    .get("ownerUserId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let acc_id = msg
-                    .get("accountId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let cwd = msg
-                    .get("cwd")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let prompt = msg
-                    .get("prompt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let timeout_sec = msg
-                    .get("timeoutSec")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(120);
-                accounts.handle_run_prompt(req_id, owner_user_id, acc_id, cwd, prompt, timeout_sec);
-            }
+            "account_run_prompt" => accounts.handle_run_prompt(&msg),
+            "account_stop_rule_prompt" => accounts.stop_rule_prompt(&msg),
             "account_login_start" => {
                 let login_id = msg
                     .get("loginId")

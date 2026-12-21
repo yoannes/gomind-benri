@@ -1,13 +1,12 @@
 use super::{
     is_pid_alive, is_session_read_only_for, meta_path, random_hex, read_meta, session_dir_for,
-    spawn_detached_worker, unix_ts_secs, validate_worktree_path, write_json_atomic, AccountManager,
-    AgentTurnSpec, Queue, SessionMeta,
+    spawn_detached_worker, unix_ts_secs, write_json_atomic, AccountManager, AgentTurnSpec, Queue,
+    SessionMeta,
 };
-use crate::protocol::{run_cmd_limited, send, sha256_hex};
+use crate::autopilot::preflight::workspace_identity;
+use crate::protocol::{send, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -183,45 +182,7 @@ pub(super) fn snapshot(meta: &SessionMeta, read_only: bool) -> Option<Value> {
 }
 
 fn checkout(worktree: &str) -> Result<String, String> {
-    let path = validate_worktree_path(worktree).map_err(|_| WORKSPACE_CHANGED)?;
-    crate::shared::check_workspace(&path).map_err(|_| WORKSPACE_CHANGED)?;
-    let inode = fs::metadata(&path).map_err(|_| WORKSPACE_CHANGED)?;
-    let (code, output, _) = run_cmd_limited(
-        "git",
-        &[
-            "-C",
-            worktree,
-            "rev-parse",
-            "--absolute-git-dir",
-            "--abbrev-ref",
-            "HEAD",
-        ],
-        5,
-        None,
-        8192,
-    );
-    if code != 0 || output.lines().count() != 2 {
-        return Err(WORKSPACE_CHANGED.into());
-    }
-    let mut detached = String::new();
-    if output.lines().last() == Some("HEAD") {
-        let (code, head, _) = run_cmd_limited(
-            "git",
-            &["-C", worktree, "rev-parse", "--verify", "HEAD"],
-            5,
-            None,
-            256,
-        );
-        if code != 0 {
-            return Err(WORKSPACE_CHANGED.into());
-        }
-        detached = head;
-    }
-    Ok(format!(
-        "{}:{}:{output}{detached}",
-        inode.dev(),
-        inode.ino()
-    ))
+    workspace_identity(worktree).ok_or_else(|| WORKSPACE_CHANGED.into())
 }
 
 fn resumed_spec(meta: &SessionMeta, limit: &UsageLimit) -> Result<AgentTurnSpec, String> {
@@ -380,6 +341,7 @@ fn change(request: &Value) -> Result<(), String> {
         .filter(|limit| request["limitId"].as_str() == Some(&limit.id))
         .ok_or(STALE)?;
     if request["action"] != "cancel" {
+        crate::sandbox::check()?;
         return schedule(&dir, meta, limit, request);
     }
     if limit.retry_at.is_none() {

@@ -9,8 +9,9 @@ terminals and agents run under that Linux account and use its tools.
 > **Use a dedicated development VM with trusted teammates.** Sharing a
 > project gives each member shell access as the host, including access to
 > other repositories, saved credentials and session data. Members can also
-> change the host’s files and access rules. There is no sandbox. Keep
-> unrelated secrets off this account.
+> change the host’s files and access rules. [Bubblewrap](../README.md#protect-code-rules-on-linux)
+> protects agent launches. Shared terminals retain full host access.
+> Keep unrelated secrets off this account.
 
 ```mermaid
 flowchart LR

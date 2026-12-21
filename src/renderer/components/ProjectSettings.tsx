@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { SidebarBrand } from './BenriBrand';
+import { CodeRulesSettings } from './CodeRulesSettings';
 import { ConnectionSettings } from './ConnectionSettings';
 import { GitHubSettings } from './GitHubSettings';
 import { GomindSettings } from './GomindSettings';
@@ -51,11 +52,13 @@ function SettingsNotice({ settings }: SettingsProps) {
           <button className="settings-pending" type="button" onClick={() => setSection(pending)}>
             {login
               ? 'Finish or cancel account sign-in to save'
-              : deletingAccount
-                ? 'Removing account…'
-                : workflowDrafting
-                  ? 'Drafting workflow…'
-                  : 'Connecting to Gomind…'}
+              : pending === 'codeRules'
+                ? 'Working on code rules…'
+                : deletingAccount
+                  ? 'Removing account…'
+                  : workflowDrafting
+                    ? 'Drafting workflow…'
+                    : 'Connecting to Gomind…'}
             <ChevronRight size={14} />
           </button>
         )}
@@ -149,6 +152,7 @@ function SettingsActions({ settings }: SettingsProps) {
         className="btn btn-primary"
         disabled={
           saving ||
+          settings.rules.dirty ||
           settings.onboarding.noAccess ||
           settings.onboarding.searching ||
           !!pending ||
@@ -201,7 +205,7 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             type="button"
             className="settings-back"
             onClick={leaveSettings}
-            disabled={saving}
+            disabled={saving || settings.rules.busy === 'save'}
             title="Back to dashboard (Esc)"
           >
             <ArrowLeft size={16} /> Back to dashboard
@@ -247,7 +251,10 @@ export function ProjectSettings(props: ProjectSettingsProps) {
         <SettingsNotice settings={settings} />
 
         <div className="settings-scroll" ref={scroll}>
-          <fieldset disabled={saving} className="settings-content">
+          <fieldset
+            disabled={saving}
+            className={section === 'codeRules' ? 'settings-content rules-wide' : 'settings-content'}
+          >
             <div className="settings-title">
               <h1 aria-live="polite">{selectedSection.label}</h1>
               {section === 'providers' && initial && (
@@ -271,6 +278,8 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             <ConnectionSettings settings={settings} />
 
             <WorkspaceSettings settings={settings} />
+
+            <CodeRulesSettings settings={settings} />
 
             <ProviderSettings settings={settings} />
 

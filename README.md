@@ -33,7 +33,7 @@ Connect to a Git checkout over **SSH** or **Tailscale**. You can monitor worktre
 | Find branches and worktrees, including ones created outside Benri | Git on the server and the absolute path to a checkout |
 | Share a worktree and an existing preview with trusted teammates | A [shared Linux relay](docs/shared-relay.md#set-up-the-first-project) and a personal SSH login for each teammate |
 | Fetch, push or open a pull request on GitHub | [Connect the GitHub App](docs/shared-relay.md#connect-github) once per shared checkout. No GoMind account or personal access token is required. |
-| Run a sequence of agent skills | A connected relay, the project's skills and the agent CLIs used by the flow |
+| Run a sequence of agent skills | A connected relay, the project's skills, the agent CLIs used by the flow and [Bubblewrap on Linux](#protect-code-rules-on-linux) |
 | Inspect container health, resource usage, restarts, ports and live logs | Access to Docker or Podman on the server |
 | Follow Orca terminals, agents and listening ports | A running Orca environment with the project registered |
 | Link tasks to worktrees and create workspaces from tasks | A GoMind collection and a [task workflow](#map-a-projects-task-workflow) |
@@ -77,6 +77,45 @@ Here is a fictional SSH project. Replace these values with your own.
 | Git repository on the server | `/srv/git/atlas` |
 
 Benri runs `git worktree list --porcelain -z` on each refresh. If you use Orca, choose **Workspaces → Orca projects** to select a registered project or monitor all of them. Use the remote CLI or a local environment paired with the same server. Benri also checks registered Git roots for external worktrees.
+
+## Manage code rules
+
+Open **Project settings → Code Rules** in a saved Git project. Benri looks for Markdown files under `code-rules/` on the project server. The file browser needs Python 3.7 or later on that server. You can browse, create and edit rules without a GoMind collection or an AI account.
+
+To use a different folder, add the following optional section to `benri.yaml`. The project copy saved in Benri takes precedence over the repository copy.
+
+```yaml
+codeRules:
+  directory: docs/review
+```
+
+Each rule can declare its scope in YAML frontmatter. For example, a rule for React components might start with the following lines.
+
+```markdown
+---
+applies-to:
+  - "ui/src/**/*.tsx"
+---
+# Form labels
+
+Give every input an accessible label.
+```
+
+Patterns are relative to the repository root. Omit `applies-to` to cover all files. Use `applies-to: []` for an index page that matches none. Expand the match count to see example paths from the checkout.
+
+For help drafting, save a Claude or Codex account in **AI providers** and open **Rule assistant**. The agent can inspect project files and search public documentation. Ask it to suggest rules for the stack or check an existing rule. Review the detected versions, scope and cited recommendations before saving. Benri checks for a documentation link. The agent is responsible for choosing the official source.
+
+**Review draft** opens a proposal in the editor. **Save rule** writes one Markdown file to the displayed checkout and leaves it uncommitted. If a file changed elsewhere, copy your draft and refresh before reconciling the changes. **Clear chat** removes the conversation from Benri and keeps all saved rules.
+
+### Protect code rules on Linux
+
+Install the `bubblewrap` package on the Linux project server. The relay needs `/usr/bin/bwrap` and permission to create user and mount namespaces. Benri checks this at launch and has no unsandboxed Linux fallback. An older shared relay must be updated before starting agents. Stop and restart any agents or Autopilot runs that were already active during the upgrade.
+
+Every new Linux agent runs in Bubblewrap, including Autopilot steps, evaluators, chat prompts and commands started by `benri job run`. Work agents can edit the checkout and use Git. Benri mounts the checkout's `code-rules/` read-only, creating an empty directory if needed. Use ordinary files and directories there. Symbolic links, hard links and trees over 4,096 entries prevent launch.
+
+To update a rule, open **Project settings → Code Rules**, edit it or review an assistant draft, and click **Save rule**. The assistant only reads the checkout. Benri saves the approved file outside the agent process.
+
+This first policy protects the literal `code-rules/` directory. A custom `codeRules.directory` changes the Settings location only. Keep repository hooks and CI checks for Git changes, other rules paths and edits made outside Benri. Interactive terminals and macOS project servers retain their existing access. The sandbox allows network access and can read host files, so continue using a dedicated account.
 
 ## Remove the remote relay
 
@@ -216,8 +255,8 @@ Set `workspaceCreate.skill.default` to the skill directory name to preselect it 
 
 - With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true` and a default skill, it shows **Create & run** with the configured skill name. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
 - In **shared mode**, select your account under **AI providers** for each agent you use. Choose **Create & run skill…** to launch with your account through the shared relay. Server and Orca defaults are available only in personal mode.
-- **Orca default** launches an installed agent through Orca in the verified worktree. Benri checks the launch and prompt delivery receipts. The workspace card shows the resulting chat or terminal.
-- **Server default** uses the server's configuration for Claude, Codex or Antigravity. Choosing a Benri account uses that account's provider configuration. If Benri runs the CLI directly over SSH without the relay, keep the desktop connected for the duration of the run.
+- **Orca default** can launch an installed agent when the connected relay confirms a macOS project server. On Linux, select the Benri runtime even for Orca worktrees so the relay can apply Bubblewrap.
+- **Server default** uses the server's configuration for Claude, Codex or Antigravity. Choosing a Benri account uses that account's provider configuration. Linux launches require the relay. For a direct SSH launch on macOS, keep the desktop connected for the duration of the run.
 
 If startup fails, **Retry skill** targets the existing checkout. If prompt delivery is uncertain, inspect the workspace before sending another request. Benri never automatically repeats a launch.
 
@@ -237,14 +276,66 @@ If browser sign-in fails to start or Claude presents a different link, choose **
 
 ## Coordinate agents with Autopilot
 
-Autopilot runs a sequence of skills in an existing workspace. Today you choose the steps and agents. The goal is for Benri to propose a plan from the task and coordinate the work through one conversation.
+Autopilot runs an ordered sequence of repository skills, workspace waits and built-in code reviews in an existing workspace.
 
-1. Open **Autopilot → New flow** in the project. Choose the agent and repository skill for each step. For example, have one agent implement the retry behavior and another run the regression tests.
-2. Give each step a concrete expected output. For the test step, ask for the results of the timeout, retry and empty search cases. Choose an evaluator agent and save the flow.
+1. Open **Autopilot → New flow** in the project. Choose the steps and the agents that should run them. For example, have one agent implement the retry behavior and another run the regression tests.
+2. Give each skill step a concrete expected output. For the test step, ask for the results of the timeout, retry and empty search cases. Choose an evaluator agent and save the flow.
 3. On the workspace card, choose **Autopilot** and select the flow. Check the account shown for each provider. In personal mode, choose **Server default** to use the same MCP configuration as a Server default chat in that workspace. A named Benri account has its own sign-ins. Shared projects require named accounts.
 4. Add the task and any relevant decisions under **Initial prompt / context**, then click **Start Autopilot**. Account choices apply to this run, including the evaluator and retries. They leave project settings unchanged.
 
 The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the evaluator checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If a step fails or needs input, inspect its output before deciding whether to retry or continue.
+
+### Review a branch with Code Rules
+
+Open **Autopilot → New flow** and set the first step’s type to **Code review**, or choose **Add code review** in an existing flow. Put review after a step that leaves its implementation committed and before your tests. It works without a repository skill, GoMind account or separate workflow file.
+
+The project server needs Git, Python 3, `/usr/bin/curl` and `TYPESAFE_API_KEY` in the environment of the relay process. Configure the key on the host and restart the relay. An export in a terminal that the relay never starts won’t reach it. Keep the key out of the repository, prompts and `benri.yaml`. The relay sends matching source files and rule text to [TypeSafe Jev](https://docs.typesafe.ai/api/system-one). Only enable the step for code you can share with that service.
+
+A minimal review flow in the existing `benri.yaml` looks like this.
+
+```yaml
+autopilot:
+  flows:
+    - id: branch-review
+      name: Branch review
+      steps:
+        - type: code_review
+          harness: codex
+          autoFix: true
+          maxIterations: 2
+```
+
+- **Scope.** Commit the Markdown rules in the selected worktree’s `code-rules/` folder or the folder chosen by `codeRules.directory`. Benri reads their `applies-to` scopes at launch and verifies their hashes against the reviewed commit. Start a new run if you change the rules. Each review needs a clean, attached branch.
+- **Base branch.** Set `baseBranch` to a branch name to override the default. With an origin, Benri uses the branch recorded by `origin/HEAD`, falling back to `main`. Personal relays fetch the base first. On shared projects, refresh the remote references through the project bridge before review. Without an origin, the default is the primary checkout’s branch.
+- **Selection.** Benri compares the merge base to the current commit. On the base branch with no commits ahead it reviews the last commit. It skips deleted files, submodules, rule files, protected lint configuration, generated lockfiles, translation catalogs, images, fonts and files touched only by prior `fix(pr-review):` commits. Sensitive paths, unexpected binaries and symbolic links block review. These filters cannot detect every secret.
+- **Scoring.** Jev judges whether each rule applies and whether the file follows it. Benri flags a rule when the first probability is at least 0.5 and the second is below 0.5. Up to 20 requests run at once. A missing or invalid score stops the run. Benri makes the decision directly, without a skill evaluator.
+- **Fix and commit** is the default. One editor handles all missed rules for its file. Up to six editors work at once. Requests for related files wait until the first queue drains and run only with disjoint edit paths. Benri rescores the assigned rules after the first edit and sends remaining misses to a fresh editor. `maxIterations` allows one to three editing passes and defaults to two. The last allowed edit is left unscored and labeled in the report.
+- **Review only** sets `autoFix: false`. Findings stop the flow without launching editors or creating commits. No coding agent account is needed for this step in that mode.
+
+Expand the review in the run view to inspect files, rules, editor chats and local `fix(pr-review):` commits. A linked task supplies the commit’s `Task` trailer. Benri checks the branch, commit and allowed paths before committing. If review stops, inspect any remaining edits before retrying. The step leaves testing, tracker updates, publishing and deployment to separate actions.
+
+### Repeat review after failed checks
+
+Set **Maximum review rounds** in the flow editor or add `maxRounds` to a `code_review` step. The limit includes the first round and defaults to 1. Use 2 or 3 to repeat the skill immediately before Code review, Code review itself and the skill immediately after it. Choose **Fix and commit** and use skills that are safe to repeat. Keep preparation, publishing and deployment outside those three steps. Repeating reviews cannot share a skill step.
+
+```yaml
+steps:
+  - type: skill
+    harness: claude
+    skill: check-coverage
+  - type: code_review
+    harness: claude
+    autoFix: true
+    maxIterations: 2
+    maxRounds: 3
+  - type: skill
+    harness: claude
+    skill: verify
+```
+
+The first skill handles coverage and local repairs. The last skill tests the exact reviewed commit without editing it. Benri asks it to flag a confirmed branch failure with a final line of `BENRI_REVIEW_BRANCH_FAILURE <full SHA>`. The judge must independently confirm the failure is repairable without user input. The relay checks the branch, clean checkout and SHA before passing the diagnosis back to the repair skill. Later rounds review only the changes since the failed commit. Run verification against the full branch each time.
+
+Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. A manual step retry keeps the current round number. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
 
 ## Remove a workspace
 

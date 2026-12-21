@@ -336,6 +336,33 @@ function LaunchStepItem({
       />
     );
   }
+  if (step.type === 'code_review') {
+    return (
+      <div className="autopilot-invoke-step">
+        <div className="autopilot-invoke-step-top">
+          <span className="autopilot-step-num">{displayNumber}</span>
+          <strong>Code review</strong>
+          <span className="badge badge-gray">
+            {step.autoFix === false ? 'Review only' : 'Fix and commit locally'}
+          </span>
+          {step.autoFix !== false && (
+            <>
+              <ProviderIcon provider={step.harness} />
+              <span>{providerLabel(step.harness)}</span>
+              <span className="autopilot-account-pill">{accountLabel(step.harness)}</span>
+            </>
+          )}
+        </div>
+        <div className="autopilot-chain-sub">
+          Requires a clean branch. Sends matching source files and rules to TypeSafe Jev.
+          {step.baseBranch && ` Base branch ${step.baseBranch}.`}
+          {step.maxRounds && step.maxRounds > 1
+            ? ` Up to ${step.maxRounds} rounds including the adjacent repair and verification skills. Stops on success.`
+            : null}
+        </div>
+      </div>
+    );
+  }
   const raw = override !== undefined ? override : (step.arguments ?? '');
   const expanded = expandAutopilotArguments(raw, taskId, depBranch);
   const needsOverride = hasTaskPlaceholders(expanded);
@@ -566,7 +593,7 @@ function LaunchSequenceList({
   candidates,
   autoNotes,
   submitting,
-  hasSkillSteps,
+  hasWorkSteps,
   evaluatorHarness,
   onRefreshDeps,
   onPreWaitChange,
@@ -588,7 +615,7 @@ function LaunchSequenceList({
   candidates: OrcaWorkspaceInfo[];
   autoNotes: string[];
   submitting: boolean;
-  hasSkillSteps: boolean;
+  hasWorkSteps: boolean;
   evaluatorHarness: ProviderKind;
   onRefreshDeps: () => void;
   onPreWaitChange: (ids: string[]) => void;
@@ -619,14 +646,11 @@ function LaunchSequenceList({
         const sig =
           step.type === 'depend_on'
             ? `depend_on:${step.workspace ?? ''}:${step.label ?? ''}`
-            : `${step.harness}:${step.skill}`;
+            : `${step.harness}:${step.type === 'skill' ? step.skill : step.type}`;
         const count = (seen.get(sig) ?? 0) + 1;
         seen.set(sig, count);
         const chosen = stepDeps[stepIdx] ?? [];
-        if (
-          hasSkillSteps &&
-          !isAutoDependStepVisible(step, chosen, manualDependOnOpen, autoNotes)
-        ) {
+        if (hasWorkSteps && !isAutoDependStepVisible(step, chosen, manualDependOnOpen, autoNotes)) {
           return null;
         }
         visibleNum += 1;
@@ -654,7 +678,7 @@ function LaunchSequenceList({
           />
         );
       })}
-      {hasSkillSteps && (
+      {selectedFlow.steps.some((step) => step.type === 'skill') && (
         <div className="autopilot-invoke-step">
           <div className="autopilot-invoke-step-top">
             <ShieldCheck size={14} style={{ color: 'var(--accent-hover)' }} />
@@ -795,9 +819,9 @@ function computeFlowLaunchFlags(
   taskId: string | null
 ) {
   const hasExplicitDependOn = flow.steps.some((step) => step.type === 'depend_on');
-  const hasSkillSteps = flow.steps.some((step) => step.type === 'skill');
+  const hasWorkSteps = flow.steps.some((step) => step.type !== 'depend_on');
   const hasHiddenAutoDependOn =
-    hasSkillSteps &&
+    hasWorkSteps &&
     flow.steps.some(
       (step, idx) =>
         step.type === 'depend_on' &&
@@ -810,7 +834,7 @@ function computeFlowLaunchFlags(
     const raw = overrides[idx] !== undefined ? overrides[idx] : (step.arguments ?? '');
     return hasTaskPlaceholders(expandAutopilotArguments(raw, taskId));
   });
-  return { hasExplicitDependOn, hasSkillSteps, showAddDependBar, hasMissingTaskArgs };
+  return { hasExplicitDependOn, hasWorkSteps, showAddDependBar, hasMissingTaskArgs };
 }
 
 export function AutopilotLaunchForm({
@@ -888,7 +912,7 @@ export function AutopilotLaunchForm({
       ? 'Server default'
       : accountDisplay(project, provider);
   const taskId = task?.id ?? null;
-  const { hasExplicitDependOn, hasSkillSteps, showAddDependBar, hasMissingTaskArgs } =
+  const { hasExplicitDependOn, hasWorkSteps, showAddDependBar, hasMissingTaskArgs } =
     computeFlowLaunchFlags(
       selectedFlow,
       stepDeps,
@@ -980,7 +1004,7 @@ export function AutopilotLaunchForm({
           candidates={candidates}
           autoNotes={liveDeps.notes}
           submitting={submitting}
-          hasSkillSteps={hasSkillSteps}
+          hasWorkSteps={hasWorkSteps}
           evaluatorHarness={evaluatorHarness}
           onRefreshDeps={() => {
             userEditedDeps.current = false;
@@ -1030,7 +1054,7 @@ export function AutopilotLaunchForm({
           disabled={submitting}
           value={context}
           onChange={(e) => setContext(e.target.value)}
-          placeholder="Optional instructions or focus area passed to each skill step in this run…"
+          placeholder="Optional context for skill agents and code review editors…"
         />
       </div>
 

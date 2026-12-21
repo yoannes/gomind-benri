@@ -105,11 +105,21 @@ async function fixture(options: Partial<ProjectConfig> = {}, status = 'todo') {
     throw new Error('Unexpected CLI call');
   });
   const pollProject = mock(async () => ({ workspaces: state.refreshed }) as ProjectSnapshot);
-  const service = new TaskWorkspaceService(() => selected, tasks, {
-    pollProject,
-    applyCliAgent: mock(() => {}),
-    observeOrcaRepo: mock(() => {}),
-  });
+  const service = new TaskWorkspaceService(
+    () => selected,
+    tasks,
+    {
+      pollProject,
+      applyCliAgent: mock(() => {}),
+      observeOrcaRepo: mock(() => {}),
+    },
+    {
+      allowsOrcaAgent: () => true,
+      listAccounts: async () => {
+        throw new Error('No account selected');
+      },
+    }
+  );
   const creates = () => local.mock.calls.filter(([, args]) => args[1] === 'create');
   const writes = () => callTool.mock.calls.filter(([, tool]) => tool !== 'recall');
   return {

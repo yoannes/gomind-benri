@@ -24,6 +24,7 @@ import { formatTime } from '../format-time';
 import type { AutopilotRow } from '../workspace-sessions';
 import { JobList } from './JobList';
 import { ProviderIcon } from './ProviderIcon';
+import { ReviewDetails } from './ReviewDetails';
 import { StepProgress } from './StepProgress';
 import './autopilot.css';
 
@@ -65,7 +66,7 @@ function stepStateLabel(step: AutopilotStepRun): string {
     case 'waiting':
       return step.needsInput ? 'Upstream needs input' : 'Waiting on dependency…';
     case 'running':
-      return 'Running skill…';
+      return step.stepType === 'code_review' ? 'Reviewing…' : 'Running skill…';
     case 'evaluating':
       return 'Evaluating output…';
     case 'passed':
@@ -140,6 +141,8 @@ interface StepCardProps {
 }
 
 function passVerdictHeading(step: AutopilotStepRun): string {
+  if (step.stepType === 'code_review')
+    return step.state === 'bypassed' ? 'Review bypassed' : 'Review complete';
   if (step.stepType === 'depend_on') {
     return step.state === 'bypassed' ? 'Wait skipped' : 'Dependency satisfied';
   }
@@ -147,6 +150,7 @@ function passVerdictHeading(step: AutopilotStepRun): string {
 }
 
 function failVerdictHeading(step: AutopilotStepRun): string {
+  if (step.stepType === 'code_review') return 'Code review stopped';
   if (step.stepType === 'depend_on') return 'Dependency failed';
   if (step.evaluatorSessionId) {
     return `Judge (${providerLabel(step.evaluatorHarness)}): ${step.needsInput ? 'NEEDS INPUT' : 'FAIL'}`;
@@ -156,6 +160,13 @@ function failVerdictHeading(step: AutopilotStepRun): string {
 }
 
 function StepVerdictBox({ step }: { step: AutopilotStepRun }) {
+  if (step.stepType === 'code_review' && step.state === 'running' && step.waitSummary) {
+    return (
+      <div role="status" className="autopilot-verdict-box info">
+        {step.waitSummary}
+      </div>
+    );
+  }
   if (step.state === 'waiting') {
     return (
       <div className={`autopilot-verdict-box ${step.needsInput ? 'warn' : 'info'}`}>
@@ -295,6 +306,37 @@ function StepAttemptsDetails({
   );
 }
 
+function StepTitle({ step }: { step: AutopilotStepRun }) {
+  if (step.stepType === 'depend_on')
+    return (
+      <>
+        <Link2 size={14} style={{ color: 'var(--amber)' }} />
+        <span>{step.skill || 'Depend on workspace'}</span>
+      </>
+    );
+  if (step.stepType === 'code_review')
+    return (
+      <>
+        <span>Code review</span>
+        <span className="badge badge-gray">TypeSafe Jev</span>
+        {step.reviewRound && (
+          <span className="badge badge-blue">
+            Round {step.reviewRound.number} of {step.reviewRound.limit}
+          </span>
+        )}
+        <span>{step.arguments}</span>
+      </>
+    );
+  return (
+    <>
+      <ProviderIcon provider={step.harness} />
+      <span>{providerLabel(step.harness)}</span>
+      <span className="mono">{step.skill}</span>
+      {step.arguments && <span className="badge badge-gray mono">{step.arguments}</span>}
+    </>
+  );
+}
+
 function StepCard({
   projectId,
   step,
@@ -329,19 +371,7 @@ function StepCard({
         <div className="autopilot-step-card-id">
           {stepStateIcon(step.state, step.needsInput)}
           <strong>Step {step.index + 1}</strong>
-          {step.stepType === 'depend_on' ? (
-            <>
-              <Link2 size={14} style={{ color: 'var(--amber)' }} />
-              <span>{step.skill || 'Depend on workspace'}</span>
-            </>
-          ) : (
-            <>
-              <ProviderIcon provider={step.harness} />
-              <span>{providerLabel(step.harness)}</span>
-              <span className="mono">{step.skill}</span>
-              {step.arguments && <span className="badge badge-gray mono">{step.arguments}</span>}
-            </>
-          )}
+          <StepTitle step={step} />
           <span className="badge badge-gray">{stepStateLabel(step)}</span>
         </div>
 
@@ -408,6 +438,12 @@ function StepCard({
         readOnly={busy || run.readOnly || step.state !== 'running'}
       />
       <StepVerdictBox step={step} />
+      {step.review && (
+        <ReviewDetails
+          report={step.review}
+          onOpen={(id, path) => openChat(id, `[Code review] ${path}`, step.harness)}
+        />
+      )}
 
       {canRecover && (
         <div className="autopilot-recovery-bar">

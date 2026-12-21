@@ -130,6 +130,7 @@ describe('Benri-native sessions', () => {
     const applyWorkspaceAgent = mock(() => {});
     const pollProject = mock(async () => ({ workspaces: [worktree] }) as ProjectSnapshot);
     let relayConnected = true;
+    let darwinHost = false;
     const service = new TaskWorkspaceService(
       () => baseProject,
       tasks,
@@ -147,6 +148,7 @@ describe('Benri-native sessions', () => {
           error: null,
         })),
         isConnected: () => relayConnected,
+        allowsOrcaAgent: () => relayConnected && darwinHost,
         startBenriAgent,
       }
     );
@@ -194,7 +196,19 @@ describe('Benri-native sessions', () => {
     expect(resOffline.ok).toBe(false);
     relayConnected = true;
 
-    // 3. Explicit runtime: 'orca' still routes through Orca
+    // 3. Linux skills cannot launch outside the sandbox via explicit Orca selection.
+    const rejected = await service.runSkill({
+      projectId: 'p',
+      taskId: 'EX-110',
+      workspaceId: worktree.id,
+      skill: { ...skill, runtime: 'orca' },
+    });
+    expect(rejected).toMatchObject({ ok: false, error: expect.stringContaining('Bubblewrap') });
+    expect(local.mock.calls.filter(([, args]) => args[1] === 'launch')).toHaveLength(0);
+    expect(startBenriAgent).toHaveBeenCalledTimes(1);
+
+    // 4. Explicit Orca launch on a macOS server still routes through Orca.
+    darwinHost = true;
     const resOrca = await service.runSkill({
       projectId: 'p',
       taskId: 'EX-110',

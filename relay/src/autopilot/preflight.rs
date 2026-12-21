@@ -1,7 +1,9 @@
-use crate::protocol::run_cmd;
+use crate::protocol::{run_cmd, run_cmd_limited};
+use crate::sessions::validate_worktree_path;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub fn is_valid_skill_name(name: &str) -> bool {
@@ -72,6 +74,48 @@ pub fn verify_worktree_belongs_to_repo(repo_root: &Path, worktree: &Path) -> Res
         );
     }
     Ok(())
+}
+
+pub(crate) fn workspace_identity(worktree: &str) -> Option<String> {
+    let path = validate_worktree_path(worktree).ok()?;
+    crate::shared::check_workspace(&path).ok()?;
+    let inode = fs::metadata(&path).ok()?;
+    let (code, output, _) = run_cmd_limited(
+        "git",
+        &[
+            "-C",
+            worktree,
+            "rev-parse",
+            "--absolute-git-dir",
+            "--abbrev-ref",
+            "HEAD",
+        ],
+        5,
+        None,
+        8192,
+    );
+    if code != 0 || output.lines().count() != 2 {
+        return None;
+    }
+    let mut detached = String::new();
+    if output.lines().last() == Some("HEAD") {
+        let (code, head, _) = run_cmd_limited(
+            "git",
+            &["-C", worktree, "rev-parse", "--verify", "HEAD"],
+            5,
+            None,
+            256,
+        );
+        if code != 0 {
+            return None;
+        }
+        detached = head;
+    }
+    Some(format!(
+        "{}:{}:{output}{detached}",
+        inode.dev(),
+        inode.ino()
+    ))
 }
 
 fn unquote_frontmatter(value: &str) -> &str {

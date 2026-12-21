@@ -19,13 +19,22 @@ interface AutopilotSkillStep {
   expectedOutput?: string;
 }
 
+export interface AutopilotCodeReviewStep {
+  type: 'code_review';
+  harness: ProviderKind;
+  autoFix?: boolean;
+  maxIterations?: number;
+  maxRounds?: number;
+  baseBranch?: string;
+}
+
 interface AutopilotDependOnStep {
   type: 'depend_on';
   workspace?: string;
   label?: string;
 }
 
-export type AutopilotStep = AutopilotSkillStep | AutopilotDependOnStep;
+export type AutopilotStep = AutopilotSkillStep | AutopilotDependOnStep | AutopilotCodeReviewStep;
 
 interface AutopilotEvaluatorConfig {
   harness: ProviderKind;
@@ -75,11 +84,25 @@ export interface AutopilotStepAttempt {
   finishedAt: number | null;
 }
 
+export interface CodeReviewReport {
+  base: string;
+  head: string;
+  files: Array<{
+    path: string;
+    rules: string[];
+    sessions: string[];
+    commit: string | null;
+    finalEdit: boolean;
+  }>;
+}
+
 export interface AutopilotStepRun {
+  review?: CodeReviewReport;
+  reviewRound?: { number: number; limit: number };
   progress?: StageProgress[] | null;
   jobs?: BenriJob[] | null;
   index: number;
-  stepType: 'skill' | 'depend_on';
+  stepType: AutopilotStep['type'];
   harness: ProviderKind;
   skill: string;
   arguments: string;
@@ -283,9 +306,10 @@ export function effectiveEvaluatorHarness(
 export function autopilotProviders(flow: AutopilotFlow, evaluator: ProviderKind): ProviderKind[] {
   const providers = new Set<ProviderKind>();
   for (const step of flow.steps) {
-    if (step.type === 'skill') providers.add(step.harness);
+    if (step.type === 'skill' || (step.type === 'code_review' && step.autoFix !== false))
+      providers.add(step.harness);
   }
-  if (providers.size > 0) providers.add(evaluator);
+  if (flow.steps.some((step) => step.type === 'skill')) providers.add(evaluator);
   return [...providers];
 }
 
@@ -347,16 +371,64 @@ function parseDependOnStep(obj: Record<string, unknown>, path: string): Autopilo
   return step;
 }
 
+function parseReviewStep(
+  obj: Record<string, unknown>,
+  path: string,
+  harness: ProviderKind
+): AutopilotCodeReviewStep {
+  // A misspelled opt-out must never enable automatic commits.
+  const fields = ['type', 'harness', 'autoFix', 'maxIterations', 'maxRounds', 'baseBranch'];
+  if (Object.keys(obj).some((key) => !fields.includes(key))) {
+    throw new AutopilotConfigError(`${path} contains an unsupported code review setting.`);
+  }
+  const step: AutopilotCodeReviewStep = { type: 'code_review', harness };
+  if (obj.autoFix !== undefined) {
+    if (typeof obj.autoFix !== 'boolean')
+      throw new AutopilotConfigError(`${path}.autoFix must be true or false.`);
+    step.autoFix = obj.autoFix;
+  }
+  for (const key of ['maxIterations', 'maxRounds'] as const) {
+    const value = obj[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 3)
+      throw new AutopilotConfigError(`${path}.${key} must be 1, 2 or 3.`);
+    step[key] = value;
+  }
+  if (obj.baseBranch !== undefined) {
+    const base = parseOptionalSingleLine(obj.baseBranch, `${path}.baseBranch`);
+    if (!base || base.startsWith('-') || base.includes('..') || !/^[\p{L}\p{N}._/-]+$/u.test(base))
+      throw new AutopilotConfigError(`${path}.baseBranch must be a branch name.`);
+    step.baseBranch = base;
+  }
+  return step;
+}
+
+export function reviewRoundError(steps: AutopilotStep[], index: number): string | null {
+  const step = steps[index];
+  if (step?.type !== 'code_review' || (step.maxRounds ?? 1) === 1) return null;
+  if (step.autoFix === false) return 'Multiple rounds require Fix and commit mode.';
+  if (steps[index - 1]?.type !== 'skill' || steps[index + 1]?.type !== 'skill')
+    return 'Place Code review between a repair skill and a verification skill to repeat rounds.';
+  for (const other of [steps[index - 2], steps[index + 2]]) {
+    if (other?.type === 'code_review' && (other.maxRounds ?? 1) > 1)
+      return 'Two repeating reviews cannot share a skill step.';
+  }
+  return null;
+}
+
 function parseStep(raw: unknown, path: string): AutopilotStep {
   const obj = asObject(raw, path);
   const type = obj.type === undefined ? 'skill' : obj.type;
+  if (type !== 'code_review' && obj.maxRounds !== undefined)
+    throw new AutopilotConfigError(`${path}.maxRounds is only supported on code_review steps.`);
   if (type === 'depend_on') return parseDependOnStep(obj, path);
-  if (type !== 'skill') {
-    throw new AutopilotConfigError(`${path}.type must be "skill" or "depend_on".`);
+  if (type !== 'skill' && type !== 'code_review') {
+    throw new AutopilotConfigError(`${path}.type must be "skill", "code_review" or "depend_on".`);
   }
   if (!isAutopilotHarness(obj.harness)) {
     throw new AutopilotConfigError(`${path}.harness must be claude, codex or antigravity.`);
   }
+  if (type === 'code_review') return parseReviewStep(obj, path, obj.harness);
   const skill = typeof obj.skill === 'string' ? obj.skill.trim() : '';
   if (!isSkillName(skill)) {
     throw new AutopilotConfigError(`${path}.skill must be a valid skill directory name.`);
@@ -393,6 +465,10 @@ function parseFlow(raw: unknown, index: number, seenIds: Set<string>): Autopilot
     name: obj.name.trim(),
     steps: obj.steps.map((step, stepIndex) => parseStep(step, `${path}.steps[${stepIndex}]`)),
   };
+  for (const [i] of flow.steps.entries()) {
+    const error = reviewRoundError(flow.steps, i);
+    if (error) throw new AutopilotConfigError(`${path}.steps[${i}].maxRounds: ${error}`);
+  }
   if (obj.evaluator !== undefined && obj.evaluator !== null) {
     flow.evaluator = parseEvaluator(obj.evaluator, `${path}.evaluator`);
   }
@@ -465,6 +541,7 @@ export function parseAutopilotYaml(rawYaml: string): AutopilotYamlResult {
 }
 
 function serializeStep(step: AutopilotStep): Record<string, unknown> {
+  if (step.type === 'code_review') return { ...step };
   if (step.type === 'depend_on') {
     const out: Record<string, unknown> = { type: 'depend_on' };
     if (step.workspace?.trim()) out.workspace = step.workspace.trim();

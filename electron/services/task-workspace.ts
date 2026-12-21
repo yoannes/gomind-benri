@@ -26,10 +26,11 @@ import {
   installedOrcaAgents,
   listOrcaRepos,
   listRepoWorktrees,
+  orcaAgentUnavailable,
 } from './orca';
 import type { RelayManager } from './relay-manager';
 import { accountEnvironment, installedCliAgents, isCliAgent, launchCliAgent } from './skill-agents';
-import { copySkillIntoWorkspace, listProjectSkills } from './skills';
+import { copySkillIntoWorkspace, listProjectSkills, resolveProjectRoot } from './skills';
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -172,7 +173,9 @@ export class TaskWorkspaceService {
   > &
     Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent' | 'applyWorkspaceTerminal'>>;
   private readonly relay?: Pick<RelayManager, 'listAccounts'> &
-    Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent' | 'sharedEvent'>>;
+    Partial<
+      Pick<RelayManager, 'isConnected' | 'startBenriAgent' | 'sharedEvent' | 'allowsOrcaAgent'>
+    >;
 
   constructor(
     getProject: (id: string) => ProjectConfig | undefined,
@@ -184,6 +187,16 @@ export class TaskWorkspaceService {
     this.tasks = tasks;
     this.monitor = monitor;
     this.relay = relay;
+  }
+
+  /** Project-level editing targets the saved checkout, independent of the task workflow. */
+  async rulesCheckout(project: ProjectConfig, signal: AbortSignal) {
+    const root = await resolveProjectRoot(project);
+    if (!root || signal.aborted || this.getProject(project.id) !== project) return null;
+    const git = await inspectGitRepository(project, root, project.orcaRepoId, signal);
+    const checkout = git.workspaces.find((ws) => ws.path === git.root);
+    if (!checkout || signal.aborted || this.getProject(project.id) !== project) return null;
+    return { root: git.root, branch: checkout.branch };
   }
 
   async listSkills(projectId: string, repoId?: string): ReturnType<BenriApi['listProjectSkills']> {
@@ -291,11 +304,13 @@ export class TaskWorkspaceService {
       );
     }
     const orca = shouldUseOrca(target, ws, skill, relayReady, worktreeId);
+    if (orca && !this.relay?.allowsOrcaAgent?.(project.id)) throw new Error(orcaAgentUnavailable);
     const environment = await accountEnvironment(project, skill, this.relay);
     checkProject();
     await copySkillIntoWorkspace(project, target.root, ws.path, ws.branch, skill.name);
     checkProject();
     if (orca && target.provider === 'orca' && worktreeId) {
+      if (!this.relay?.allowsOrcaAgent?.(project.id)) throw new Error(orcaAgentUnavailable);
       return this.launchOrcaSkill(project, ws, skill, target.repoId, worktreeId);
     }
     if (relayReady && this.relay?.startBenriAgent && isCliAgent(skill.agent)) {

@@ -34,6 +34,7 @@ import type {
 } from '../../src/shared/types';
 import { matchTaskToWorkspace } from '../../src/shared/workflow';
 import { resolveAutopilotAccounts } from './autopilot-accounts';
+import { type PlanStep, type ReviewScope, reviewScope } from './autopilot-review';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import type { RelayManager } from './relay-manager';
@@ -623,7 +624,7 @@ export class AutopilotService {
     workspaces: ProjectSnapshot['workspaces'],
     step: Extract<AutopilotStep, { type: 'depend_on' }>,
     targetIds: string[] | undefined,
-    hasSkillSteps: boolean
+    hasWorkSteps: boolean
   ):
     | {
         ok: true;
@@ -637,7 +638,7 @@ export class AutopilotService {
     | { ok: false; error: string } {
     const depRes = this.resolveDependencyTargets(project, workspaceId, targetIds, workspaces);
     if (!depRes.ok) return depRes;
-    if (depRes.targets.length === 0 && hasSkillSteps) {
+    if (depRes.targets.length === 0 && hasWorkSteps) {
       return { ok: true, step: null, depBranch: null };
     }
     return {
@@ -656,20 +657,12 @@ export class AutopilotService {
     evaluatorHarness: ProviderKind;
     taskId: string | null;
     latestDepBranch: string | null;
-    hasSkillSteps: boolean;
+    hasWorkSteps: boolean;
     request: AutopilotStartRequest;
   }):
     | {
         ok: true;
-        step: {
-          stepType: 'skill' | 'depend_on';
-          harness?: ProviderKind;
-          skill?: string;
-          arguments?: string;
-          expectedOutput?: string;
-          evaluatorHarness?: ProviderKind;
-          dependsOn?: AutopilotDependencyTarget[];
-        } | null;
+        step: PlanStep | null;
         nextDepBranch: string | null;
       }
     | { ok: false; error: string } {
@@ -680,13 +673,21 @@ export class AutopilotService {
         params.workspaces,
         params.step,
         params.request.stepDependencies?.[params.stepIndex],
-        params.hasSkillSteps
+        params.hasWorkSteps
       );
       if (!dep.ok) return dep;
       return {
         ok: true,
         step: dep.step,
         nextDepBranch: dep.depBranch ?? params.latestDepBranch,
+      };
+    }
+    if (params.step.type === 'code_review') {
+      const { type, ...settings } = params.step;
+      return {
+        ok: true,
+        step: { stepType: type, ...settings },
+        nextDepBranch: params.latestDepBranch,
       };
     }
     const builtSkill = this.resolveSkillPlanStep(
@@ -712,26 +713,10 @@ export class AutopilotService {
   ):
     | {
         ok: true;
-        steps: Array<{
-          stepType: 'skill' | 'depend_on';
-          harness?: ProviderKind;
-          skill?: string;
-          arguments?: string;
-          expectedOutput?: string;
-          evaluatorHarness?: ProviderKind;
-          dependsOn?: AutopilotDependencyTarget[];
-        }>;
+        steps: Array<PlanStep>;
       }
     | { ok: false; error: string } {
-    const resolvedSteps: Array<{
-      stepType: 'skill' | 'depend_on';
-      harness?: ProviderKind;
-      skill?: string;
-      arguments?: string;
-      expectedOutput?: string;
-      evaluatorHarness?: ProviderKind;
-      dependsOn?: AutopilotDependencyTarget[];
-    }> = [];
+    const resolvedSteps: Array<PlanStep> = [];
     const preWait = this.buildPreWaitStep(
       project,
       workspace.id,
@@ -742,7 +727,7 @@ export class AutopilotService {
     let latestDepBranch = preWait.depBranch;
     if (preWait.step) resolvedSteps.push(preWait.step);
 
-    const hasSkillSteps = steps.some((step) => step.type === 'skill');
+    const hasWorkSteps = steps.some((step) => step.type !== 'depend_on');
     for (let i = 0; i < steps.length; i += 1) {
       const next = this.resolveSinglePlanStep({
         project,
@@ -753,7 +738,7 @@ export class AutopilotService {
         evaluatorHarness,
         taskId,
         latestDepBranch,
-        hasSkillSteps,
+        hasWorkSteps,
         request,
       });
       if (!next.ok) return next;
@@ -798,7 +783,7 @@ export class AutopilotService {
     if (!target.ok) return target;
     const { project, workspace, workspaces, context } = target;
 
-    const configSnap = await this.getConfig(project.id);
+    const { snapshot: configSnap, benriYaml, repoYaml } = await this.inspectBothSources(project);
     const flow = configSnap.ok
       ? configSnap.config?.flows.find((item) => item.id === request.flowId)
       : undefined;
@@ -816,7 +801,11 @@ export class AutopilotService {
 
     const evaluatorHarness = effectiveEvaluatorHarness(configSnap.config, flow);
     let accounts: Partial<Record<ProviderKind, string>>;
+    let review: ReviewScope | undefined;
     try {
+      if (flow.steps.some((step) => step.type === 'code_review')) {
+        review = await reviewScope(project, repoRoot, workspace, benriYaml ?? repoYaml);
+      }
       accounts = await resolveAutopilotAccounts(
         project,
         autopilotProviders(flow, evaluatorHarness),
@@ -852,6 +841,7 @@ export class AutopilotService {
       accounts,
       context: context || undefined,
       steps: built.steps,
+      ...(review && { review: { ...review, taskId: taskId ?? undefined } }),
     });
     if (!started.ok) return started;
 

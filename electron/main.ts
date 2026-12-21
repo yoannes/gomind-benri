@@ -44,6 +44,7 @@ import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
 import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
 import { AutopilotService } from './services/autopilot';
+import { CodeRulesService } from './services/code-rules';
 import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
 import { GitHubService, type GitHubTarget } from './services/github';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
@@ -58,6 +59,7 @@ import {
   installedOrcaAgents,
   listOrcaRepos,
   openTerminalInOrca,
+  orcaAgentUnavailable,
   sendAgentMessage,
 } from './services/orca';
 import { readPendingChat } from './services/orca-pending-chat';
@@ -73,6 +75,7 @@ import { type ConfirmSetup, cleanupPersonalRelay, sharedSetup } from './services
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
 import { ProjectFileError, ProjectStore } from './services/store';
 import { listTailscalePeers } from './services/tailscale';
+import { TaskChatStore } from './services/task-chat-store';
 import { TaskWorkspaceService } from './services/task-workspace';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
 import { readRepoWorkflow } from './services/workflow-file';
@@ -86,6 +89,7 @@ let relayManager: RelayManager;
 let github: GitHubService;
 let gomindAuth: GomindAuthService;
 let gomindTasks: GomindTasksService;
+let codeRules: CodeRulesService;
 // Closing the last macOS window suspends polling without changing this preference.
 let autoRefreshEnabled = true;
 const pullRequests = new PullRequestCache();
@@ -157,6 +161,7 @@ function openMainWindow(): void {
   void mainWindow.loadURL(rendererUrl());
 
   mainWindow.on('closed', () => {
+    codeRules.clear();
     mainWindow = null;
   });
 
@@ -172,6 +177,7 @@ function applyAutoRefresh(): void {
 }
 
 function stopServices(): void {
+  codeRules?.clear();
   github?.stop();
   monitor?.stop();
   gomindTasks?.stop();
@@ -202,6 +208,7 @@ async function startOrcaWorkspaceAgent(
   if (!orcaAvailable) {
     return { ok: false, error: 'Orca is not available for this project.' };
   }
+  if (!relayManager.allowsOrcaAgent(project.id)) return { ok: false, error: orcaAgentUnavailable };
   const created = await createOrcaWorkspaceAgent(project, workspace, agent, prompt || undefined);
   if (created.ok) {
     if (created.surface === 'chat') {
@@ -884,7 +891,41 @@ function registerMcpHandlers() {
   });
 }
 
-function registerIpcHandlers(): void {
+function registerCodeRules(history: TaskChatStore, workspaces: TaskWorkspaceService) {
+  codeRules = new CodeRulesService({
+    history,
+    workspaces,
+    relay: relayManager,
+    getProject: (id) => store.get(id),
+    owner: (project) =>
+      project.sharedRelay
+        ? relayManager.sharedOwner(project.id)
+        : (gomindAuth.getOwnerUser(project.id)?.id ?? null),
+  });
+  ipcMain.handle('code-rules:open', (event, id: unknown, revision: unknown, view: unknown) =>
+    codeRules.open(id, revision, view, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('code-rules:close', (event, view: unknown) => {
+    if (isAuthorizedFrame(event)) codeRules.close(view);
+  });
+  ipcMain.handle('code-rules:match', (event, view: unknown, markdown: unknown) =>
+    codeRules.match(view, markdown, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('code-rules:save', (event, view: unknown, file: unknown, original: unknown) =>
+    codeRules.save(view, file, original, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('code-rules:ask', (event, view: unknown, question: unknown) =>
+    codeRules.ask(view, question, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('code-rules:clear-chat', (event, view: unknown) =>
+    codeRules.clearChat(view, () => isAuthorizedFrame(event))
+  );
+  ipcMain.handle('code-rules:stop', (event, view: unknown) => {
+    if (isAuthorizedFrame(event)) codeRules.stop(view);
+  });
+}
+
+function registerIpcHandlers(history: TaskChatStore): void {
   registerMcpHandlers();
   registerGitHubHandlers();
   registerSharedHandlers();
@@ -938,6 +979,7 @@ function registerIpcHandlers(): void {
     monitor,
     relayManager
   );
+  registerCodeRules(history, taskWorkspaces);
   ipcMain.handle('workspaces:create-for-task', (_event, request: TaskWorkspaceRequest) =>
     taskWorkspaces.create(request)
   );
@@ -1540,7 +1582,7 @@ function startApplication(): void {
     monitor.setAutopilotRunsProvider((projectId) => relayManager.listAutopilotRuns(projectId));
 
     github = new GitHubService(relayManager);
-    registerIpcHandlers();
+    registerIpcHandlers(new TaskChatStore(userDataDir, cipher));
     openMainWindow();
     installAppUpdates();
 

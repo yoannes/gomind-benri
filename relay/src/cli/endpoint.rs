@@ -40,6 +40,7 @@ pub(crate) struct Endpoint {
     stop: Arc<AtomicBool>,
     path: PathBuf,
     listener: Option<thread::JoinHandle<()>>,
+    owned_temp: Option<PathBuf>,
 }
 
 impl Drop for Endpoint {
@@ -49,6 +50,9 @@ impl Drop for Endpoint {
         if let Some(handle) = self.listener.take() {
             handle.thread().unpark();
             let _ = handle.join();
+        }
+        if let Some(dir) = self.owned_temp.take() {
+            let _ = fs::remove_dir_all(dir);
         }
     }
 }
@@ -132,6 +136,28 @@ fn command_path() -> io::Result<PathBuf> {
     Ok(link)
 }
 
+fn turn_temp(turn: &str) -> io::Result<PathBuf> {
+    if turn.len() != 32 || !turn.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(term_socket_dir().join(format!("tmp-{turn}")))
+}
+
+// A killed worker doesn't run the endpoint's Drop implementation.
+pub(crate) fn cleanup_turn(meta: &SessionMeta) {
+    if cfg!(target_os = "linux") && meta.kind == "agent" {
+        if let Some(dir) = meta
+            .turn_id
+            .as_deref()
+            .and_then(|turn| turn_temp(turn).ok())
+        {
+            if ensure_socket_dir().is_ok() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
 fn open(scope: Scope, env: &mut HashMap<String, String>) -> io::Result<Endpoint> {
     ensure_socket_dir().map_err(io::Error::other)?;
     let link = command_path()?;
@@ -172,7 +198,18 @@ fn open(scope: Scope, env: &mut HashMap<String, String>) -> io::Result<Endpoint>
         stop: stop.clone(),
         path,
         listener: None,
+        owned_temp: None,
     };
+    // A skill and its CLI jobs run in separate mount namespaces. Let them
+    // exchange temporary files for this turn without sharing the host's /tmp.
+    if let Some(turn) = scope.turn.as_deref().filter(|_| cfg!(target_os = "linux")) {
+        let dir = turn_temp(turn)?;
+        if scope.parent_job.is_none() {
+            fs::create_dir(&dir)?;
+            endpoint.owned_temp = Some(dir.clone());
+        }
+        env.insert("TMPDIR".into(), dir.to_string_lossy().into_owned());
+    }
     endpoint.listener =
         Some(thread::Builder::new().spawn(move || listen(listener, scope, key, stop))?);
     Ok(endpoint)

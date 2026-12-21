@@ -16,6 +16,7 @@ import { GomindTasksService } from '../electron/services/gomind-tasks';
 import { FactoryMonitor, testProjectConnection } from '../electron/services/monitor';
 import * as ssh from '../electron/services/ssh';
 import { ProjectStore } from '../electron/services/store';
+import { TaskChatStore } from '../electron/services/task-chat-store';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
 import { readRepoDraftNotes } from '../electron/services/workflow-draft';
 import { skillPrompt } from '../src/shared/skills';
@@ -318,6 +319,58 @@ describe('Git skill sessions', () => {
     ).toMatchObject({ ok: false, error: expect.stringContaining('Install codex') });
     expect(f.getAgent()).toBeUndefined();
     expect(f.writes()).toHaveLength(0);
+  });
+});
+
+describe('task chat boundaries', () => {
+  const cipher = {
+    encrypt: async (plain: string) => Buffer.from(plain).toString('base64'),
+    decrypt: async (data: string) => Buffer.from(data, 'base64').toString(),
+  };
+
+  it('rejects substituted, corrupt or unsupported history and never falls back to plaintext', async () => {
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-history-'));
+    directories.push(parent);
+    const directory = path.join(parent, 'task-chats');
+    const store = new TaskChatStore(parent, cipher);
+    const archive = await store.load('first');
+    const other = await store.load('second');
+    const turn = {
+      id: crypto.randomUUID(),
+      question: 'Private question',
+      provider: 'codex' as const,
+      reply: 'Test reply',
+    };
+    const chat = { id: crypto.randomUUID(), updatedAtMs: Date.now(), turns: [turn] };
+    const current = () => true;
+    const memory = new TaskChatStore(parent, { ...cipher, encrypt: async () => null });
+    expect((await memory.save(archive, [chat], current))?.sessionOnly).toBe(true);
+    expect((await memory.load('first')).conversations).toEqual([chat]);
+    expect((await memory.load('second')).conversations).toEqual([]);
+    expect(await fs.readdir(directory)).toEqual([]);
+    const saved = await store.save(archive, [chat], current);
+    assert(saved && !saved.sessionOnly);
+    const file = path.join(directory, `${archive.key}.enc`);
+    const original = await fs.readFile(file, 'utf8');
+    expect((await fs.stat(file)).mode & 0o077).toBe(0);
+    expect(original).not.toContain(turn.question);
+    expect(await store.save(saved, [], () => false)).toBeNull();
+    const copy = path.join(directory, `${other.key}.enc`);
+    await fs.symlink(file, copy);
+    await expect(store.load('second')).rejects.toThrow('corrupt');
+    await fs.unlink(copy);
+    await fs.copyFile(file, copy);
+    await expect(store.load('second')).rejects.toThrow('corrupt');
+    await fs.writeFile(copy, await cipher.encrypt('{"version":2}'));
+    await expect(store.load('second')).rejects.toThrow('unsupported');
+    const bad = { ...chat, turns: [{ ...turn, provider: 'unknown' }] };
+    const content = await cipher.encrypt(
+      JSON.stringify({ version: 1, key: other.key, conversations: [bad] })
+    );
+    await fs.writeFile(copy, content);
+    await expect(store.load('second')).rejects.toThrow('corrupt');
+    expect(await fs.readFile(copy, 'utf8')).toBe(content);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
   });
 });
 

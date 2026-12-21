@@ -125,6 +125,14 @@ const api: BenriApi = {
   getDefaultWorkflowYaml: (collection?: string) =>
     ipcRenderer.invoke('gomind:workflow-default', collection),
   readRepoWorkflow: (projectId: string) => ipcRenderer.invoke('workflow:read', projectId),
+  openCodeRules: (id, revision, view) => ipcRenderer.invoke('code-rules:open', id, revision, view),
+  closeCodeRules: (view) => ipcRenderer.invoke('code-rules:close', view),
+  saveCodeRule: (view, file, original) =>
+    ipcRenderer.invoke('code-rules:save', view, file, original),
+  matchCodeRule: (view, markdown) => ipcRenderer.invoke('code-rules:match', view, markdown),
+  askCodeRules: (view, question) => ipcRenderer.invoke('code-rules:ask', view, question),
+  stopCodeRules: (view) => ipcRenderer.invoke('code-rules:stop', view),
+  clearRuleChat: (view) => ipcRenderer.invoke('code-rules:clear-chat', view),
   onTasksUpdate: (callback: (snapshot: ProjectTasksSnapshot) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: ProjectTasksSnapshot) => {
       callback(snapshot);

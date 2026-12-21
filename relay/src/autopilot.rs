@@ -1,5 +1,8 @@
 mod depend;
 pub(crate) mod preflight;
+mod review;
+mod rounds;
+pub(crate) use review::{capture_key, pass_key};
 mod verdict;
 mod worker;
 
@@ -98,6 +101,8 @@ pub struct AutopilotDependencyTarget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutopilotPlanStep {
+    #[serde(flatten)]
+    review_options: review::Options,
     #[serde(default = "default_step_type")]
     pub step_type: String,
     #[serde(default)]
@@ -128,6 +133,8 @@ pub struct AutopilotPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     pub steps: Vec<AutopilotPlanStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<review::Scope>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -156,6 +163,10 @@ pub struct AutopilotStepAttempt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutopilotStepMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_round: Option<rounds::Round>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) review_active: Vec<String>,
     pub index: usize,
     #[serde(default = "default_step_type")]
     pub step_type: String,
@@ -243,6 +254,12 @@ pub(super) fn read_reconciled_run_meta(dir: &Path) -> Option<AutopilotRunMeta> {
             if let Some(idx) = meta.current_step_index {
                 if let Some(step) = meta.steps.get_mut(idx) {
                     if matches!(step.state.as_str(), "waiting" | "running" | "evaluating") {
+                        for session in step.review_active.drain(..) {
+                            let _ = force_stop_agent_session(
+                                &session,
+                                Some("Code review worker exited."),
+                            );
+                        }
                         step.state = "failed".to_string();
                         step.wait_summary = None;
                         step.error = Some("Autopilot worker exited unexpectedly.".to_string());
@@ -265,13 +282,14 @@ pub(super) fn read_reconciled_run_meta(dir: &Path) -> Option<AutopilotRunMeta> {
 pub(super) fn run_to_wire(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> Value {
     let mut wire = run_summary(meta, caller_owner_user_id);
     crate::cli::progress::enrich(meta, caller_owner_user_id, &mut wire);
+    review::enrich(meta, caller_owner_user_id, &mut wire);
     wire
 }
 
 // The project list refreshes every run. Load job and progress details only
 // for the selected run, including the first snapshot after reconnecting.
 fn run_summary(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> Value {
-    json!({
+    let mut summary = json!({
         "runId": meta.run_id,
         "flowId": meta.flow_id,
         "flowName": meta.flow_name,
@@ -286,7 +304,14 @@ fn run_summary(meta: &AutopilotRunMeta, caller_owner_user_id: &str) -> Value {
         "steps": meta.steps,
         "createdAt": meta.created_at,
         "updatedAt": meta.updated_at,
-    })
+    });
+    // The run list needs the counters. Keep commit evidence in the owner-scoped CLI.
+    for (index, step) in meta.steps.iter().enumerate() {
+        if let Some(round) = &step.review_round {
+            summary["steps"][index]["reviewRound"] = round.progress();
+        }
+    }
+    summary
 }
 
 fn has_active_run_on_worktree(worktree_path: &str, ignore_run_id: Option<&str>) -> bool {
@@ -337,6 +362,7 @@ fn kill_process_group(pid: i32) {
 fn collect_run_agent_ids(meta: &AutopilotRunMeta) -> Vec<String> {
     let mut ids = Vec::new();
     for step in &meta.steps {
+        ids.extend(step.review_active.iter().cloned());
         if let Some(ref sid) = step.step_session_id {
             ids.push(sid.clone());
         }
@@ -347,17 +373,14 @@ fn collect_run_agent_ids(meta: &AutopilotRunMeta) -> Vec<String> {
     ids
 }
 
-fn validate_skill_step(
+fn validate_harnesses(
     accounts: &AccountManager,
     plan: &AutopilotPlan,
-    step: &AutopilotPlanStep,
+    harnesses: &[&String],
     validated: &mut HashSet<String>,
 ) -> Result<bool, String> {
-    if !preflight::is_valid_skill_name(&step.skill) {
-        return Err(format!("Invalid skill name: {}", step.skill));
-    }
     let mut uses_private = false;
-    for harness in [&step.harness, &step.evaluator_harness] {
+    for &harness in harnesses {
         // One plan has exactly one selected account per provider.
         if !validated.insert(harness.clone()) {
             continue;
@@ -402,13 +425,32 @@ fn validate_start_plan(
             }
             "skill" | "" => {
                 step.step_type = "skill".to_string();
-                if validate_skill_step(accounts, &plan_snapshot, step, &mut validated)? {
-                    uses_private = true;
+                if !preflight::is_valid_skill_name(&step.skill) {
+                    return Err(format!("Invalid skill name: {}", step.skill));
                 }
+                uses_private |= validate_harnesses(
+                    accounts,
+                    &plan_snapshot,
+                    &[&step.harness, &step.evaluator_harness],
+                    &mut validated,
+                )?;
+            }
+            "code_review" => {
+                review::validate(step, plan.review.as_ref())?;
+                if step.review_options.auto_fix() {
+                    uses_private |= validate_harnesses(
+                        accounts,
+                        &plan_snapshot,
+                        &[&step.harness],
+                        &mut validated,
+                    )?;
+                }
+                uses_private |= crate::shared::owner().is_some();
             }
             other => return Err(format!("Unsupported Autopilot step type: {other}")),
         }
     }
+    rounds::validate(&plan.steps)?;
     Ok(uses_private)
 }
 
@@ -417,6 +459,8 @@ fn initial_steps(steps: &[AutopilotPlanStep]) -> Vec<AutopilotStepMeta> {
         .iter()
         .enumerate()
         .map(|(index, step)| AutopilotStepMeta {
+            review_round: rounds::Round::first(step),
+            review_active: Vec::new(),
             index,
             step_type: step.step_type.clone(),
             harness: step.harness.clone(),
@@ -445,6 +489,7 @@ pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg
         // CLI checks use the login PATH; read it before taking the run locks.
         crate::shell_env::wait();
         let run = || -> Result<Value, String> {
+            crate::sandbox::check()?;
             let run_id = format!("{}{}", AUTOPILOT_PREFIX, random_hex(8));
             let mut plan: AutopilotPlan = serde_json::from_value(json!({
                 "runId": run_id,
@@ -455,11 +500,15 @@ pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg
                 "ownerUserId": msg.get("ownerUserId").and_then(Value::as_str).unwrap_or(""),
                 "accounts": msg.get("accounts").cloned().unwrap_or_else(|| json!({})),
                 "context": msg.get("context").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+                "review": msg.get("review"),
                 "steps": msg.get("steps").cloned().unwrap_or_else(|| json!([])),
             }))
             .map_err(|e| format!("Invalid autopilot start request: {e}"))?;
 
             let uses_private = validate_start_plan(&accounts, &mut plan)?;
+            if plan.steps.iter().any(|s| s.step_type == "code_review") {
+                review::check_server()?;
+            }
             let wt = validate_worktree_path(&plan.worktree_path)?;
             plan.worktree_path = wt.to_string_lossy().into_owned();
 
@@ -571,6 +620,7 @@ pub fn handle_autopilot_stop(req_id: String, owner_user_id: String, run_id: Stri
             let now = unix_ts_secs();
             for step in &mut meta.steps {
                 if matches!(step.state.as_str(), "waiting" | "running" | "evaluating") {
+                    step.review_active.clear();
                     step.state = "cancelled".to_string();
                     step.wait_summary = None;
                     step.error = Some("Stopped by user.".to_string());
@@ -592,7 +642,10 @@ pub fn handle_autopilot_stop(req_id: String, owner_user_id: String, run_id: Stri
 }
 
 fn archive_current_attempt(step: &mut AutopilotStepMeta, outcome: &str) {
-    if step.step_session_id.is_none() && step.evaluator_session_id.is_none() {
+    if step.step_type != "code_review"
+        && step.step_session_id.is_none()
+        && step.evaluator_session_id.is_none()
+    {
         return;
     }
     let attempt_num = u32::try_from(step.attempts.len() + 1).unwrap_or(u32::MAX);
@@ -640,19 +693,27 @@ fn prepare_resume_steps(
         }
         _ => return Err("Resume mode must be retry or continue.".to_string()),
     };
-    for step in meta.steps.iter_mut().skip(start_step) {
+    reset_steps(&mut meta.steps[start_step..]);
+    Ok(start_step)
+}
+
+fn reset_steps(steps: &mut [AutopilotStepMeta]) {
+    for step in steps {
+        if let Some(round) = &mut step.review_round {
+            round.reviewed_head = None;
+        }
         step.state = "pending".to_string();
         step.error = None;
         step.wait_summary = None;
         step.needs_input = false;
         step.verdict_reason = None;
+        step.review_active.clear();
         step.step_session_id = None;
         step.evaluator_session_id = None;
         step.exit_code = None;
         step.started_at = None;
         step.finished_at = None;
     }
-    Ok(start_step)
 }
 
 fn apply_skip_wait(
@@ -753,6 +814,7 @@ pub fn handle_autopilot_resume(
             if mode == "skip_wait" {
                 return apply_skip_wait(&dir, &mut meta, step_index, &owner_user_id);
             }
+            crate::sandbox::check()?;
             resume_stopped_run(&accounts, &dir, &mut meta, &mut plan, &mode, step_index)?;
             Ok(json!({ "ok": true, "run": run_to_wire(&meta, &owner_user_id) }))
         };
@@ -868,6 +930,8 @@ mod tests {
             error: Some("Step failed".to_string()),
             steps: vec![
                 AutopilotStepMeta {
+                    review_round: None,
+                    review_active: Vec::new(),
                     index: 0,
                     step_type: "skill".to_string(),
                     harness: "claude".to_string(),
@@ -889,6 +953,8 @@ mod tests {
                     attempts: Vec::new(),
                 },
                 AutopilotStepMeta {
+                    review_round: None,
+                    review_active: Vec::new(),
                     index: 1,
                     step_type: "skill".to_string(),
                     harness: "codex".to_string(),

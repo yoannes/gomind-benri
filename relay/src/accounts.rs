@@ -10,10 +10,11 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -244,9 +245,58 @@ impl LoginSession {
     }
 }
 
+struct RulePrompt {
+    owner: String,
+    id: String,
+    stopped: AtomicBool,
+}
+
+fn stop_prompt(child: &mut std::process::Child, group: bool) {
+    if group {
+        if let Ok(pid) = i32::try_from(child.id()) {
+            if pid > 1 {
+                // SAFETY: only rule prompts use process_group(0). The child
+                // is still unreaped, so its process group cannot be reused.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn wait_for_prompt(
+    child: &mut std::process::Child,
+    limit: Duration,
+    group: bool,
+    stopped: impl Fn() -> bool,
+) -> (i32, bool) {
+    let deadline = Instant::now() + limit;
+    loop {
+        if SHUTDOWN.load(Ordering::SeqCst) || stopped() {
+            stop_prompt(child, group);
+            return (-1, false);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return (status.code().unwrap_or(1), false),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(80)),
+            result => {
+                stop_prompt(child, group);
+                return (-1, result.is_ok());
+            }
+        }
+    }
+}
+
 pub struct AccountManager {
     index_lock: Mutex<()>,
     sessions: Mutex<HashMap<String, Arc<LoginSession>>>,
+    // One foreground settings assistant per connection. The worker releases
+    // its registration on every exit, including account and spawn failures.
+    rule_prompt: Mutex<Weak<RulePrompt>>,
+    rule_worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl AccountManager {
@@ -254,6 +304,8 @@ impl AccountManager {
         Arc::new(Self {
             index_lock: Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
+            rule_prompt: Mutex::default(),
+            rule_worker: Mutex::default(),
         })
     }
 
@@ -811,10 +863,15 @@ impl AccountManager {
         work_dir: Option<&Path>,
         timeout_sec: u64,
         prompt: &str,
+        rules: bool,
+        account_dir: &Path,
     ) -> (Command, Option<PathBuf>) {
         let mut tmp_out_file: Option<PathBuf> = None;
 
         let mut cmd = Command::new(bin_path);
+        if let Some(wd) = work_dir {
+            cmd.current_dir(wd);
+        }
         if provider == "claude" {
             cmd.args([
                 "-p",
@@ -822,10 +879,19 @@ impl AccountManager {
                 "text",
                 "--no-session-persistence",
                 "--tools",
-                "Read,Glob,Grep",
+                if rules {
+                    "Read,Glob,Grep,WebSearch,WebFetch"
+                } else {
+                    "Read,Glob,Grep"
+                },
             ]);
-            if let Some(wd) = work_dir {
-                cmd.current_dir(wd);
+            if rules {
+                cmd.args([
+                    "--disable-slash-commands",
+                    "--strict-mcp-config",
+                    "--allowedTools",
+                    "WebSearch,WebFetch",
+                ]);
             }
         } else if provider == "antigravity" {
             let print_timeout = format!("{}s", timeout_sec.clamp(15, 240));
@@ -838,12 +904,18 @@ impl AccountManager {
                 print_timeout.as_str(),
             ]);
             cmd.arg(format!("--print={prompt}"));
-            if let Some(wd) = work_dir {
-                cmd.current_dir(wd);
-            }
         } else {
-            let out_path =
-                std::env::temp_dir().join(format!("benri-codex-out-{}.txt", random_hex(8)));
+            // The sandbox has a private /tmp. The selected CLI home is the
+            // writable directory shared with the relay for this response.
+            let output_dir = if cfg!(target_os = "linux") {
+                account_dir.to_path_buf()
+            } else {
+                std::env::temp_dir()
+            };
+            let out_path = output_dir.join(format!("benri-codex-out-{}.txt", random_hex(8)));
+            if rules {
+                cmd.arg("--search");
+            }
             cmd.args([
                 "exec",
                 "--sandbox",
@@ -852,6 +924,9 @@ impl AccountManager {
                 "-o",
             ]);
             cmd.arg(&out_path);
+            if rules {
+                cmd.arg("--ephemeral");
+            }
             if let Some(wd) = work_dir {
                 cmd.arg("-C");
                 cmd.arg(wd);
@@ -862,17 +937,65 @@ impl AccountManager {
         (cmd, tmp_out_file)
     }
 
-    pub fn handle_run_prompt(
-        self: &Arc<Self>,
-        req_id: String,
-        owner_user_id: String,
-        account_id: String,
-        cwd: String,
-        prompt: String,
-        timeout_sec: u64,
-    ) {
+    pub fn stop_rule_prompt(&self, msg: &Value) {
+        let active = self.rule_prompt.lock().expect("rule prompt mutex poisoned");
+        if let Some(turn) = active.upgrade() {
+            if msg["rulePromptId"] == turn.id && msg["ownerUserId"] == turn.owner {
+                turn.stopped.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn register_rule_prompt(&self, msg: &Value) -> Result<Option<Arc<RulePrompt>>, &'static str> {
+        let Some(value) = msg.get("rulePromptId") else {
+            return Ok(None);
+        };
+        let id = value.as_str().ok_or("Invalid request.")?;
+        if id.is_empty()
+            || id.len() > 64
+            || msg["prompt"]
+                .as_str()
+                .is_none_or(|s| s.is_empty() || s.len() > 96 * 1024)
+        {
+            return Err("Invalid rule prompt.");
+        }
+        let mut active = self.rule_prompt.lock().expect("rule prompt mutex poisoned");
+        if active.upgrade().is_some() {
+            return Err("Rule assistant busy.");
+        }
+        let turn = Arc::new(RulePrompt {
+            owner: crate::str_field(msg, "ownerUserId"),
+            id: id.to_owned(),
+            stopped: AtomicBool::new(false),
+        });
+        *active = Arc::downgrade(&turn);
+        Ok(Some(turn))
+    }
+
+    pub fn handle_run_prompt(self: &Arc<Self>, msg: &Value) {
+        let req_id = crate::str_field(msg, "reqId");
+        let owner_user_id = crate::str_field(msg, "ownerUserId");
+        let account_id = crate::str_field(msg, "accountId");
+        let cwd = crate::str_field(msg, "cwd");
+        let prompt = crate::str_field(msg, "prompt");
+        let timeout_sec = msg["timeoutSec"].as_u64().unwrap_or(120);
+        let turn = match self.register_rule_prompt(msg) {
+            Ok(turn) => turn,
+            Err(error) => {
+                send(&json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":error}));
+                return;
+            }
+        };
+        let rules = turn.is_some();
         let mgr = Arc::clone(self);
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
+            let stopped = || {
+                turn.as_ref().is_some_and(|t| {
+                    t.stopped.load(Ordering::SeqCst)
+                        || SHUTDOWN.load(Ordering::SeqCst)
+                        || crate::shared::revoked()
+                })
+            };
             crate::shell_env::wait();
             let started = Instant::now();
             let safe_owner = match sanitize_owner_id(&owner_user_id) {
@@ -938,25 +1061,42 @@ impl AccountManager {
             let work_dir = (!cwd.trim().is_empty())
                 .then(|| PathBuf::from(cwd.trim()))
                 .filter(|p| p.is_dir());
+            if rules
+                && (stopped()
+                    || !matches!(rec.provider.as_str(), "claude" | "codex")
+                    || work_dir
+                        .as_ref()
+                        .is_none_or(|p| !p.is_absolute() || !p.join(".git").exists()))
+            {
+                send(
+                    &json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":"Rule checkout unavailable."}),
+                );
+                return;
+            }
             let (mut cmd, tmp_out_file) = Self::prompt_command(
                 &bin_path,
                 &rec.provider,
                 work_dir.as_deref(),
                 timeout_sec,
                 &prompt,
+                rules,
+                &cdir,
             );
+            crate::sessions::apply_account_env(&mut cmd, &env_overrides);
+            let mut cmd = match crate::sandbox::protect(cmd, None) {
+                Ok(cmd) => cmd,
+                Err(error) => {
+                    send(&json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":error}));
+                    return;
+                }
+            };
+            if rules {
+                cmd.process_group(0);
+            }
 
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-
-            for (key, value) in &env_overrides {
-                if let Some(v) = value {
-                    cmd.env(key, v);
-                } else {
-                    cmd.env_remove(key);
-                }
-            }
 
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
@@ -980,53 +1120,24 @@ impl AccountManager {
                 });
             }
 
-            let stdout_handle = child.stdout.take().map(|mut s| {
+            let limit_bytes = if rules { 256 * 1024 } else { u64::MAX };
+            let stdout_handle = child.stdout.take().map(|s| {
                 thread::spawn(move || {
                     let mut buf = String::new();
-                    let _ = s.read_to_string(&mut buf);
+                    let _ = s.take(limit_bytes).read_to_string(&mut buf);
                     buf
                 })
             });
-            let stderr_handle = child.stderr.take().map(|mut s| {
+            let stderr_handle = child.stderr.take().map(|s| {
                 thread::spawn(move || {
                     let mut buf = String::new();
-                    let _ = s.read_to_string(&mut buf);
+                    let _ = s.take(limit_bytes).read_to_string(&mut buf);
                     buf
                 })
             });
 
             let limit = Duration::from_secs(timeout_sec.clamp(15, 240));
-            let deadline = Instant::now() + limit;
-            let mut timed_out = false;
-            let mut exit_code: i32 = -1;
-
-            loop {
-                if SHUTDOWN.load(Ordering::SeqCst) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                match child.try_wait() {
-                    Ok(Some(st)) => {
-                        exit_code = st.code().unwrap_or(1);
-                        break;
-                    }
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            timed_out = true;
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(80));
-                    }
-                    Err(_) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                }
-            }
+            let (exit_code, timed_out) = wait_for_prompt(&mut child, limit, rules, stopped);
 
             let stdout_text = stdout_handle
                 .and_then(|h| h.join().ok())
@@ -1036,13 +1147,22 @@ impl AccountManager {
                 .unwrap_or_default();
 
             let file_text = tmp_out_file.as_ref().and_then(|p| {
-                let txt = fs::read_to_string(p).ok();
+                let txt = fs::metadata(p)
+                    .ok()
+                    .filter(|m| m.len() <= limit_bytes)
+                    .and_then(|_| fs::read_to_string(p).ok());
                 let _ = fs::remove_file(p);
                 txt
             });
 
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
+            if rules && (stopped() || exit_code != 0) {
+                send(
+                    &json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":"Rule prompt interrupted."}),
+                );
+                return;
+            }
             if timed_out {
                 send(&json!({
                     "type": "rpc_result",
@@ -1055,7 +1175,13 @@ impl AccountManager {
 
             let final_output = file_text
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(stdout_text);
+                .unwrap_or_else(|| {
+                    if rules && tmp_out_file.is_some() {
+                        String::new()
+                    } else {
+                        stdout_text
+                    }
+                });
 
             if exit_code != 0 && final_output.trim().is_empty() {
                 let err_detail = strip_ansi(&stderr_text)
@@ -1082,6 +1208,7 @@ impl AccountManager {
                 "ok": true,
                 "result": {
                     "output": final_output,
+                    "rulePromptId": turn.as_ref().map(|t| &t.id),
                     "provider": rec.provider,
                     "accountId": rec.id,
                     "ownerUserId": safe_owner,
@@ -1089,6 +1216,9 @@ impl AccountManager {
                 },
             }));
         });
+        if rules {
+            *self.rule_worker.lock().expect("rule worker mutex poisoned") = Some(worker);
+        }
     }
 
     pub fn send_input(&self, owner_user_id: &str, login_id: &str, text: &str) {
@@ -1129,6 +1259,16 @@ impl AccountManager {
     }
 
     pub fn cancel_all(&self) {
+        // The dispatcher sets SHUTDOWN before calling here. Wait for the
+        // foreground prompt to signal and reap its child before exiting.
+        let worker = self
+            .rule_worker
+            .lock()
+            .expect("rule worker mutex poisoned")
+            .take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
         let all: Vec<Arc<LoginSession>> = self
             .sessions
             .lock()
@@ -1622,6 +1762,55 @@ fn spawn_in_pty(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_owner_can_cancel_the_current_rule_request() {
+        let manager = AccountManager::new();
+        let request =
+            json!({"rulePromptId":"request-1","ownerUserId":"user-a","prompt":"question"});
+        let turn = manager.register_rule_prompt(&request).unwrap().unwrap();
+        assert!(manager.register_rule_prompt(&request).is_err());
+        manager.stop_rule_prompt(&json!({"rulePromptId":"request-1","ownerUserId":"user-b"}));
+        manager.stop_rule_prompt(&json!({"rulePromptId":"request-2","ownerUserId":"user-a"}));
+        assert!(!turn.stopped.load(Ordering::SeqCst));
+        manager.stop_rule_prompt(&request);
+        assert!(turn.stopped.load(Ordering::SeqCst));
+        drop(turn);
+        assert!(manager.register_rule_prompt(&request).is_ok());
+    }
+
+    #[test]
+    fn rule_lookup_keeps_read_only_permissions_and_is_opt_in() {
+        for provider in ["claude", "codex"] {
+            for rules in [true, false] {
+                let (cmd, _) = AccountManager::prompt_command(
+                    provider,
+                    provider,
+                    None,
+                    30,
+                    "private",
+                    rules,
+                    Path::new("/profile"),
+                );
+                let args = cmd
+                    .get_args()
+                    .map(|s| s.to_string_lossy())
+                    .collect::<Vec<_>>();
+                let permission = match (provider, rules) {
+                    ("claude", true) => "Read,Glob,Grep,WebSearch,WebFetch",
+                    ("claude", false) => "Read,Glob,Grep",
+                    _ => "read-only",
+                };
+                assert!(args.iter().any(|arg| arg == permission));
+                assert_eq!(
+                    args.iter()
+                        .any(|arg| arg.contains("WebSearch") || arg == "--search"),
+                    rules
+                );
+                assert!(!args.iter().any(|arg| arg.contains("private")));
+            }
+        }
+    }
 
     #[test]
     fn reads_claude_email_and_ignores_blank_addresses() {

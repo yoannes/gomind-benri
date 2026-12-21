@@ -48,6 +48,14 @@ The list includes up to 100 recent unarchived runs in your workspace.
 An active step can inspect its own run and its own attempt's jobs.
 A terminal can inspect your retained jobs across attempts in that workspace.
 
+For a repeating Code review, `benri autopilot status --json` includes
+`reviewRound` on the `code_review` entry in `result.steps`. Its `number`
+starts at 1 and `limit` includes that first round. The `since` field in a
+later round identifies the previous failed commit. After native review
+passes, `reviewedHead` identifies the commit to verify. Use the run ID and
+round number to match coverage and verification evidence. Retrying an
+individual step increments its attempt while keeping the same round.
+
 ## Run a foreground command
 
 ```sh
@@ -65,13 +73,18 @@ before deciding what to do. Reusing an ID while its record exists returns
 The relay limits each job registry to 64 active jobs and 320 records in all.
 Deleting a parent session removes its job history.
 
-The command after `--` runs directly in the verified worktree with the
+The command after `--` runs in the verified worktree with the
 relay's environment and the parent agent's selected provider settings.
 Shell aliases and local exports from the calling script are unavailable.
 Use stdin for input. The CLI preserves stdout, stderr and the command's
 exit status. It uses 125 for CLI errors, 126 or 127 for launch failures
 and 130 for cancellation. A command can also return these codes itself.
 Use job status for the recorded outcome, signal and cancellation reason.
+
+On Linux the supervisor applies [Bubblewrap](../README.md#protect-code-rules-on-linux)
+to each job. An agent and its nested jobs share `$TMPDIR` for the duration of
+that turn. Use it to exchange temporary files. Each sandbox has its own
+`/tmp` and `/run`, so host sockets such as Docker's may be unavailable.
 
 Use foreground processes that stay in their process group. The supervisor
 stops the group if the caller disconnects, the session ends, the run is

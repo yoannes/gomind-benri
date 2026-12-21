@@ -102,7 +102,8 @@ export function buildSshInvocation(
 export async function execRemote(
   project: Connection,
   remoteScript: string,
-  timeoutMs = 18000
+  timeoutMs = 18000,
+  signal?: AbortSignal
 ): Promise<ExecResult> {
   if (!project.serverAddress?.trim()) {
     return {
@@ -119,7 +120,7 @@ export async function execRemote(
       ? await ensureRunningTailscaleBinary()
       : undefined;
   const { bin, args } = buildSshInvocation(project, remoteScript, tailscaleBin);
-  return execLocal(bin, args, timeoutMs);
+  return execLocal(bin, args, timeoutMs, signal);
 }
 
 /**

@@ -1,4 +1,12 @@
-import { Brain, FileCode2, FolderGit2, GitBranch, KeyRound, Server } from 'lucide-react';
+import {
+  BookOpenCheck,
+  Brain,
+  FileCode2,
+  FolderGit2,
+  GitBranch,
+  KeyRound,
+  Server,
+} from 'lucide-react';
 import type React from 'react';
 import {
   useCallback,
@@ -22,12 +30,14 @@ import {
   type TailscalePeer,
 } from '../../shared/types';
 import { findMatchingSshHost, useProjectFields } from './project-settings-fields';
+import { useCodeRules } from './use-code-rules';
 import { DEFAULT_GOMIND_URL, useGomindSettings, useWorkflowSettings } from './use-gomind-settings';
 import { useProviderAccounts } from './use-provider-accounts';
 import { useSharedOnboarding } from './use-shared-onboarding';
 export const sections = [
   { id: 'connection', label: 'Project & server', icon: Server, group: 'Setup' },
   { id: 'workspaces', label: 'Workspaces', icon: FolderGit2, group: null },
+  { id: 'codeRules', label: 'Code Rules', icon: BookOpenCheck, group: null },
   { id: 'providers', label: 'AI providers', icon: KeyRound, group: 'Integrations' },
   { id: 'github', label: 'GitHub', icon: GitBranch, group: null },
   { id: 'gomind', label: 'Gomind', icon: Brain, group: null },
@@ -44,11 +54,13 @@ export interface ProjectSettingsProps {
 function pendingSection(
   accounts: boolean,
   gomind: boolean,
-  workflow: boolean
+  workflow: boolean,
+  rules: boolean
 ): SettingsSection | null {
   if (accounts) return 'providers';
   if (gomind) return 'gomind';
-  return workflow ? 'workflow' : null;
+  if (workflow) return 'workflow';
+  return rules ? 'codeRules' : null;
 }
 
 function sshConnection({
@@ -127,6 +139,11 @@ export function useProjectSettings({
   const workflow = useWorkflowSettings(initial, gomindCollection, assigned);
   const { workflowDrafting, workflowYaml } = workflow;
   const [section, selectSection] = useState<SettingsSection>(initialSection);
+  const rules = useCodeRules(
+    initial,
+    section === 'codeRules',
+    initial?.sharedRelay ? undefined : gomindStatus?.user?.id
+  );
   const form = useRef<HTMLFormElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   // Auto-detected local SSH config hosts
@@ -439,9 +456,11 @@ export function useProjectSettings({
   const serverChanged = !initial || values.server !== original.server;
   const showRelayNotice = !sharedRelay && serverChanged;
   const changed = (id: SettingsSection) =>
-    id === 'gomind'
-      ? gomindMcpUrl !== gomindDefaults.url || gomindCollection !== gomindDefaults.collection
-      : values[id] !== original[id];
+    id === 'codeRules'
+      ? rules.dirty
+      : id === 'gomind'
+        ? gomindMcpUrl !== gomindDefaults.url || gomindCollection !== gomindDefaults.collection
+        : values[id] !== original[id];
   const dirty = sections.some(({ id }) => changed(id));
   const needsSetup =
     !!sharedRelay &&
@@ -451,7 +470,8 @@ export function useProjectSettings({
   const pending = pendingSection(
     Boolean(login) || deletingAccount,
     Boolean(gomindBusy),
-    workflowDrafting
+    workflowDrafting,
+    !!rules.busy
   );
   useLayoutEffect(() => {
     if (!initial) form.current?.querySelector<HTMLInputElement>('#project-name')?.focus();
@@ -464,7 +484,7 @@ export function useProjectSettings({
   };
 
   const leaveSettings = () => {
-    if (saving) return;
+    if (saving || rules.busy === 'save') return;
     if (
       (dirty || pending) &&
       !window.confirm(
@@ -575,6 +595,11 @@ export function useProjectSettings({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (rules.dirty) {
+      setSection('codeRules');
+      setFormError('Save or discard the rule draft before saving project settings.');
+      return;
+    }
     if (
       saving ||
       pending ||
@@ -621,6 +646,7 @@ export function useProjectSettings({
     ...gomind,
     ...accounts,
     ...workflow,
+    rules,
     form,
     handleSubmit,
     setFormError,

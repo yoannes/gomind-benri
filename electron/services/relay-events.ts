@@ -6,6 +6,7 @@ import {
   type AutopilotStepAttempt,
   type AutopilotStepRun,
   type AutopilotStepState,
+  type CodeReviewReport,
   isAutopilotHarness,
 } from '../../src/shared/autopilot';
 import type {
@@ -195,6 +196,66 @@ function parseStepAttempt(raw: unknown): AutopilotStepAttempt | null {
   };
 }
 
+function reviewHash(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
+
+function reviewReport(raw: unknown): CodeReviewReport | undefined {
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    !('base' in raw) ||
+    !reviewHash(raw.base) ||
+    !('head' in raw) ||
+    !reviewHash(raw.head) ||
+    !('files' in raw) ||
+    !Array.isArray(raw.files) ||
+    raw.files.length > 2000
+  )
+    return;
+  const files: CodeReviewReport['files'] = [];
+  for (const item of raw.files) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.path !== 'string' ||
+      item.path.length > 1024 ||
+      !Array.isArray(item.rules) ||
+      item.rules.length > 512 ||
+      !item.rules.every((v: unknown) => typeof v === 'string' && v.length <= 1024) ||
+      !Array.isArray(item.sessions) ||
+      item.sessions.length > 6 ||
+      !item.sessions.every(
+        (v: unknown) => typeof v === 'string' && /^benri-agent-[a-f0-9]{16}$/.test(v)
+      ) ||
+      (item.commit !== null && !reviewHash(item.commit))
+    )
+      return;
+    files.push({
+      path: item.path,
+      rules: item.rules,
+      sessions: item.sessions,
+      commit: item.commit,
+      finalEdit: item.finalEdit === true,
+    });
+  }
+  return { base: raw.base, head: raw.head, files };
+}
+
+function reviewRound(step: Message): AutopilotStepRun['reviewRound'] {
+  const raw = step.reviewRound;
+  if (step.stepType !== 'code_review' || !raw || typeof raw !== 'object') return;
+  const { number, limit } = raw as Message;
+  if (
+    typeof number === 'number' &&
+    Number.isInteger(number) &&
+    (limit === 2 || limit === 3) &&
+    number >= 1 &&
+    number <= limit
+  )
+    return { number, limit };
+}
+
 function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepRun | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Message;
@@ -213,8 +274,11 @@ function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepR
         .filter((item): item is AutopilotDependencyTarget => item !== null)
     : [];
   return {
+    review: obj.stepType === 'code_review' ? reviewReport(obj.review) : undefined,
+    reviewRound: reviewRound(obj),
     index: typeof obj.index === 'number' ? obj.index : fallbackIndex,
-    stepType: obj.stepType === 'depend_on' ? 'depend_on' : 'skill',
+    stepType:
+      obj.stepType === 'depend_on' || obj.stepType === 'code_review' ? obj.stepType : 'skill',
     harness,
     skill: typeof obj.skill === 'string' ? obj.skill : '',
     arguments: typeof obj.arguments === 'string' ? obj.arguments : '',

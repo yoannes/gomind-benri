@@ -86,14 +86,15 @@ export function parseGitWorktrees(
 export async function inspectGitRepository(
   project: ProjectInput,
   root: string,
-  repoId?: string
+  repoId?: string,
+  signal?: AbortSignal
 ): Promise<GitRepository> {
   const script = `${enterCheckout(root)}
 provider=git
 if [ -e orca.yaml ] || [ -L orca.yaml ]; then provider=orca; fi
 printf '%s\\0%s\\0' "$(pwd -P)" "$provider"
 git worktree list --porcelain -z`;
-  const result = await execRemote(project, script, 20000);
+  const result = await execRemote(project, script, 20000, signal);
   if (!result.ok)
     throw new Error(result.error || 'Could not list Git worktrees on the project server.');
   const first = result.stdout.indexOf('\0');

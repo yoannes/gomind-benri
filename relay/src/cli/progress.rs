@@ -110,7 +110,9 @@ pub(super) fn status(scope: &Scope, id: Option<&str>) -> Result<Value> {
         .iter()
         .map(|step| {
             let progress = step.step_session_id.as_ref().map(|s| snapshot(&dir, s));
-            json!({"stepIndex":step.index,"skill":step.skill,"state":step.state,
+            json!({"stepIndex":step.index,"stepType":step.step_type,"skill":step.skill,"state":step.state,
+            "reviewRound":step.review_round,
+            "waitSummary":step.wait_summary,
             "attempt":step.attempts.len()+1,"sessionId":step.step_session_id,
             "progress":progress,"needsInput":step.needs_input,"exitCode":step.exit_code})
         })

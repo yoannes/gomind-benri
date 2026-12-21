@@ -118,10 +118,25 @@
   gap: 8px;
 }
 
+.review-details {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.review-details summary {
+  cursor: pointer;
+}
+
+.review-file {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .autopilot-step-col-headers,
 .autopilot-step-row {
   display: grid;
-  grid-template-columns: 24px 104px minmax(108px, 126px) minmax(130px, 165px) minmax(105px, 1fr) minmax(
+  grid-template-columns: 24px 122px minmax(108px, 126px) minmax(130px, 165px) minmax(105px, 1fr) minmax(
       140px,
       1.3fr
     ) 82px;
@@ -177,6 +192,35 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+
+.autopilot-review-rounds {
+  grid-column: 2 / -2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.autopilot-review-rounds select {
+  width: 145px;
+  max-width: 100%;
+}
+
+.autopilot-review-rounds label {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.autopilot-review-rounds span {
+  flex: 1 1 250px;
+  overflow-wrap: anywhere;
+}
+
+.autopilot-review-rounds select[aria-invalid="true"] + span {
+  color: var(--amber);
 }
 
 .autopilot-step-col-headers {
@@ -537,7 +581,11 @@
   }
   .autopilot-step-row {
     grid-template-columns: 24px repeat(2, minmax(0, 1fr)) auto;
-    grid-template-rows: repeat(2, auto);
+    grid-template-rows: repeat(3, auto);
+  }
+  .autopilot-step-outcome,
+  .autopilot-step-depend-fields {
+    grid-column: 2 / -2;
   }
   .autopilot-step-row .autopilot-step-num,
   .autopilot-step-row-controls {
@@ -551,7 +599,10 @@
 @media (max-width: 600px) {
   .autopilot-step-row {
     grid-template-columns: 24px minmax(0, 1fr) auto;
-    grid-template-rows: repeat(4, auto);
+    grid-template-rows: repeat(5, auto);
+  }
+  .autopilot-step-depend-fields {
+    grid-template-columns: minmax(0, 1fr);
   }
   .autopilot-dialog .form-grid {
     grid-template-columns: minmax(0, 1fr);

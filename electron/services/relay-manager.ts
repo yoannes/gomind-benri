@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AutopilotDependencyTarget, AutopilotRunInfo } from '../../src/shared/autopilot';
+import type { AutopilotRunInfo } from '../../src/shared/autopilot';
 import type { StopJobResult } from '../../src/shared/jobs';
 import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
@@ -34,6 +34,7 @@ import type {
 } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
+import type { PlanStep, ReviewScope } from './autopilot-review';
 import { resolveProjectDiskPath } from './docker';
 import { hostCommand } from './host-command';
 import { McpLogin, type McpLoginTarget } from './mcp-login';
@@ -213,9 +214,20 @@ function parseRemoteInfo(stdout: string) {
   return { unameS, unameM, remoteSha };
 }
 
+const agentRequests = new Set([
+  'benri_agent_start',
+  'benri_agent_send',
+  'benri_agent_steer',
+  'benri_agent_retry',
+  'autopilot_start',
+  'autopilot_resume',
+  'account_run_prompt',
+]);
+
 class ProjectRelayConnection {
   private supportsMcpLogin = false;
   private supportsMcpTerminal = false;
+  private agentRuntime: 'bubblewrap' | 'darwin' | null = null;
   private binary: RelayBinaryInfo | null = null;
   private sharedArtifact: string | null = null;
   mcpLogin?: McpLogin;
@@ -252,6 +264,10 @@ class ProjectRelayConnection {
 
   getProject(): ProjectConfig {
     return this.project;
+  }
+
+  allowsOrcaAgent(): boolean {
+    return this.status.state === 'connected' && this.agentRuntime === 'darwin';
   }
 
   updateProject(next: ProjectConfig): boolean {
@@ -333,6 +349,7 @@ class ProjectRelayConnection {
 
   private teardownProc(): void {
     this.supportsMcpLogin = false;
+    this.agentRuntime = null;
     this.binary = null;
     this.sharedArtifact = null;
     this.mcpLogin?.cancel('unknown');
@@ -387,6 +404,18 @@ class ProjectRelayConnection {
     if (this.status.state !== 'connected') {
       return Promise.reject(
         new Error(`Server relay is ${this.status.state} (wait for Relay to connect first).`)
+      );
+    }
+    // An older shared daemon may still answer monitoring and stop requests.
+    // Never submit work to it without the Linux launch policy.
+    if (
+      !this.agentRuntime &&
+      typeof cmd.type === 'string' &&
+      agentRequests.has(cmd.type) &&
+      !(cmd.type === 'benri_agent_retry' && cmd.action === 'cancel')
+    ) {
+      return Promise.reject(
+        new Error('Update the project relay for Bubblewrap support before starting agents.')
       );
     }
     const reqId = crypto.randomUUID();
@@ -755,6 +784,12 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
   }
 
   private onHello(msg: Record<string, unknown>, installAction: RelayStatus['installAction']) {
+    this.agentRuntime =
+      msg.os === 'Linux' && msg.agentSandbox === 'bubblewrap'
+        ? 'bubblewrap'
+        : msg.os === 'Darwin' && !this.project.sharedRelay
+          ? 'darwin'
+          : null;
     this.supportsMcpLogin = msg.mcpLogin === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     const sharedOwner =
@@ -853,6 +888,40 @@ function isValidTerminalInput(input: TerminalInput, allowResize = false): boolea
   if (typeof input?.text !== 'string' || input.text.includes('\0')) return false;
   if (input.kind === 'line') return !/[\r\n]/.test(input.text);
   return input.kind === 'keys' && input.text.length > 0;
+}
+
+function promptResult(
+  reply: unknown,
+  expected?: { ownerUserId: string; accountId: string },
+  rulePromptId?: string
+) {
+  if (
+    !reply ||
+    typeof reply !== 'object' ||
+    !('output' in reply) ||
+    typeof reply.output !== 'string'
+  )
+    throw new Error('Missing agent response.');
+  if (
+    expected &&
+    (!('ownerUserId' in reply) ||
+      reply.ownerUserId !== expected.ownerUserId ||
+      !('accountId' in reply) ||
+      reply.accountId !== expected.accountId)
+  )
+    throw new Error('Agent account changed.');
+  if (rulePromptId && (!('rulePromptId' in reply) || reply.rulePromptId !== rulePromptId))
+    throw new Error('The relay did not confirm this rule request.');
+  const provider =
+    'provider' in reply ? PROVIDER_KINDS.find((kind) => kind === reply.provider) : null;
+  return {
+    ok: true,
+    output: reply.output,
+    provider: provider ?? null,
+    durationMs:
+      'durationMs' in reply && typeof reply.durationMs === 'number' ? reply.durationMs : 0,
+    error: null,
+  };
 }
 
 export class RelayManager {
@@ -1243,6 +1312,10 @@ export class RelayManager {
     cwd?: string;
     prompt: string;
     timeoutSec?: number;
+    /** Recheck the bound workspace and account after asynchronous owner resolution. */
+    current?: (owner: string) => boolean;
+    /** Only Code Rules turns opt into public documentation lookup and cancellation. */
+    ruleSignal?: AbortSignal;
   }): Promise<{
     ok: boolean;
     output: string;
@@ -1270,15 +1343,29 @@ export class RelayManager {
         error: 'Sign in with Gomind on this project first to run prompts with your relay account.',
       };
     }
+    if (
+      params.current &&
+      (this.relays.get(params.projectId) !== relay || !params.current(ownerUserId))
+    ) {
+      return {
+        ok: false,
+        output: '',
+        provider: null,
+        durationMs: 0,
+        error: 'The selection changed.',
+      };
+    }
     const timeoutSec = Math.max(15, Math.min(240, params.timeoutSec ?? 120));
+    const rulePromptId = params.ruleSignal ? crypto.randomUUID() : undefined;
+    const cancel = () =>
+      relay.sendCommand({ type: 'account_stop_rule_prompt', ownerUserId, rulePromptId });
     try {
-      const res = await relay.callRpc<{
-        output: string;
-        provider: ProviderKind;
-        durationMs: number;
-      }>(
+      params.ruleSignal?.throwIfAborted();
+      params.ruleSignal?.addEventListener('abort', cancel, { once: true });
+      const res = await relay.callRpc(
         {
           type: 'account_run_prompt',
+          rulePromptId,
           ownerUserId,
           accountId: params.accountId,
           cwd: params.cwd ?? '',
@@ -1287,13 +1374,11 @@ export class RelayManager {
         },
         (timeoutSec + 15) * 1000
       );
-      return {
-        ok: true,
-        output: res.output ?? '',
-        provider: res.provider ?? null,
-        durationMs: res.durationMs ?? 0,
-        error: null,
-      };
+      return promptResult(
+        res,
+        params.current ? { ownerUserId, accountId: params.accountId } : undefined,
+        rulePromptId
+      );
     } catch (err) {
       return {
         ok: false,
@@ -1302,6 +1387,8 @@ export class RelayManager {
         durationMs: 0,
         error: err instanceof Error ? err.message : String(err),
       };
+    } finally {
+      params.ruleSignal?.removeEventListener('abort', cancel);
     }
   }
 
@@ -1354,6 +1441,10 @@ export class RelayManager {
 
   isConnected(projectId: string): boolean {
     return this.relays.get(projectId)?.getStatus().state === 'connected';
+  }
+
+  allowsOrcaAgent(projectId: string): boolean {
+    return this.relays.get(projectId)?.allowsOrcaAgent() === true;
   }
 
   /** `activeOnly` skips archived sessions for frequent refreshes; history needs them all. */
@@ -1744,15 +1835,8 @@ export class RelayManager {
     worktreePath: string;
     accounts: Partial<Record<ProviderKind, string>>;
     context?: string;
-    steps: Array<{
-      stepType: 'skill' | 'depend_on';
-      harness?: ProviderKind;
-      skill?: string;
-      arguments?: string;
-      expectedOutput?: string;
-      evaluatorHarness?: ProviderKind;
-      dependsOn?: AutopilotDependencyTarget[];
-    }>;
+    steps: PlanStep[];
+    review?: ReviewScope;
   }): Promise<{ ok: true; run: AutopilotRunInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -1780,6 +1864,7 @@ export class RelayManager {
           accounts: params.accounts,
           context: params.context ?? '',
           steps: params.steps,
+          review: params.review,
         },
         20000
       );

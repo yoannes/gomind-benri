@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AutopilotService } from '../electron/services/autopilot';
 import { resolveAutopilotAccounts } from '../electron/services/autopilot-accounts';
+import { relayAutopilotRun } from '../electron/services/relay-events';
 import { ProjectStore } from '../electron/services/store';
 import {
   type AutopilotConfig,
@@ -140,6 +141,82 @@ describe('Autopilot account isolation', () => {
 });
 
 describe('Autopilot benri.yaml parsing and AST updates', () => {
+  it('round-trips the round limit separately from the per-file edit limit', () => {
+    const config = sampleConfig('coverage');
+    const steps = config.flows[0].steps;
+    steps.push(
+      { type: 'code_review', harness: 'claude', maxRounds: 3, maxIterations: 1 },
+      { type: 'skill', harness: 'codex', skill: 'verify' }
+    );
+    const saved = updateAutopilotInYaml('version: 1\n', config);
+    expect(parseAutopilotYaml(saved)).toEqual({ ok: true, config });
+    const [repair, review, verify] = steps;
+    const valid = (...items: unknown[]) =>
+      parseAutopilotYaml(
+        JSON.stringify({ autopilot: { flows: [{ ...config.flows[0], steps: items }] } })
+      ).ok;
+    expect(valid({ ...review, maxRounds: 1 })).toBe(true);
+    expect(valid(repair, { ...review, maxRounds: 2 }, verify)).toBe(true);
+    for (const maxRounds of [0, 4, 1.5, '3', null, true]) {
+      expect(valid(repair, { ...review, maxRounds }, verify)).toBe(false);
+    }
+    expect(valid(repair, { ...review, autoFix: false }, verify)).toBe(false);
+    expect(valid({ ...repair, maxRounds: 2 }, review, verify)).toBe(false);
+    expect(valid(review, verify)).toBe(false);
+    expect(valid(repair, review)).toBe(false);
+    expect(valid(repair, review, { type: 'depend_on' })).toBe(false);
+    expect(valid(repair, review, verify, review, verify)).toBe(false);
+    expect(valid(repair, review, verify, repair, review, verify)).toBe(true);
+  });
+
+  it('reads round progress only from native reviews with bounded counts', () => {
+    const read = (number: unknown, limit: unknown, stepType = 'code_review') =>
+      relayAutopilotRun({ steps: [{ stepType, reviewRound: { number, limit } }] }).steps[0]
+        .reviewRound;
+    expect(read(2, 3)).toEqual({ number: 2, limit: 3 });
+    expect(read(2, 3, 'skill')).toBeUndefined();
+    expect(read(0, 2)).toBeUndefined();
+    expect(read(3, 2)).toBeUndefined();
+    expect(read(1, 4)).toBeUndefined();
+    expect(read('1', 2)).toBeUndefined();
+  });
+
+  it('round-trips native code review and only requests accounts that can run', () => {
+    const flow = {
+      id: 'review',
+      name: 'Review',
+      steps: [
+        { type: 'code_review' as const, harness: 'codex' as const },
+        {
+          type: 'code_review' as const,
+          harness: 'claude' as const,
+          autoFix: false,
+          maxIterations: 2,
+          baseBranch: 'Release/v1',
+        },
+      ],
+    };
+    const config: AutopilotConfig = { evaluator: { harness: 'antigravity' }, flows: [flow] };
+    const saved = updateAutopilotInYaml('codeRules:\n  directory: docs/Rules\n', config);
+    expect(saved).toContain('directory: docs/Rules');
+    expect(parseAutopilotYaml(saved)).toEqual({ ok: true, config });
+    expect(autopilotProviders(flow, 'antigravity')).toEqual(['codex']);
+    expect(autopilotProviders({ ...flow, steps: [flow.steps[1]] }, 'claude')).toEqual([]);
+    for (const bad of [
+      { autoFix: 'false' },
+      { auto_fix: false },
+      { arguments: 'something' },
+      { maxIterations: 0 },
+      { maxIterations: 4 },
+      { maxIterations: 1.2 },
+      { baseBranch: '-u' },
+      { baseBranch: '../escape' },
+    ]) {
+      const raw = { autopilot: { flows: [{ ...flow, steps: [{ ...flow.steps[0], ...bad }] }] } };
+      expect(parseAutopilotYaml(JSON.stringify(raw)).ok).toBe(false);
+    }
+  });
+
   it('parses an Autopilot-only benri.yaml without requiring gomind', () => {
     const raw = `version: 1
 autopilot:

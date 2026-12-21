@@ -12,7 +12,7 @@ mod transport;
 use crate::protocol::RELAY_VERSION;
 use args::{Action, Request};
 use context::Scope;
-pub(crate) use endpoint::{bind_agent, bind_terminal, serve_shell};
+pub(crate) use endpoint::{bind_agent, bind_terminal, cleanup_turn, serve_shell};
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
@@ -32,6 +32,7 @@ pub(crate) fn current_agent_step(meta: &crate::sessions::SessionMeta) -> bool {
 #[derive(Debug, Clone, Copy)]
 enum Error {
     Invalid,
+    Sandbox,
     Unavailable,
     Select,
     Denied,
@@ -49,6 +50,10 @@ impl Error {
     fn description(self) -> (&'static str, &'static str) {
         match self {
             Self::Invalid => ("invalid", "Invalid command. See benri --help."),
+            Self::Sandbox => (
+                "sandbox",
+                "Cannot protect code-rules. Check Bubblewrap and the workspace.",
+            ),
             Self::Unavailable => (
                 "unavailable",
                 "Open a new Benri session or update the host and join the project.",

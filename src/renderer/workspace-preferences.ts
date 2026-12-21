@@ -1,4 +1,5 @@
 import { type AutopilotSaveResult, isAutopilotHarness } from '../shared/autopilot';
+import { projectTarget } from '../shared/project-target';
 import {
   type BenriApi,
   PROVIDER_KINDS,
@@ -39,25 +40,7 @@ export function autopilotChoiceKey(project: ProjectConfig, userId?: string) {
 
 // Compare targets in memory to avoid copying host and path details into local storage.
 export function projectTargetChanged(before: ProjectConfig, after: ProjectConfig) {
-  const fields = [
-    'connectionType',
-    'serverAddress',
-    'sshUser',
-    'sshPort',
-    'sshIdentityFile',
-    'useTailscaleSsh',
-    'repositoryPath',
-    'orcaMode',
-    'orcaEnvironment',
-    'orcaRepoId',
-    'orcaRepoPath',
-    'orcaBinaryPath',
-  ] as const;
-  return (
-    Boolean(before.sharedRelay) !== Boolean(after.sharedRelay) ||
-    before.gomind?.mcpUrl !== after.gomind?.mcpUrl ||
-    fields.some((field) => before[field] !== after[field])
-  );
+  return projectTarget(before) !== projectTarget(after);
 }
 
 export function parseSkillChoice(

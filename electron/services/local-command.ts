@@ -41,11 +41,13 @@ export function getAugmentedEnv(): NodeJS.ProcessEnv {
 export async function execLocal(
   bin: string,
   args: string[],
-  timeoutMs = 15000
+  timeoutMs = 15000,
+  signal?: AbortSignal
 ): Promise<ExecResult> {
   const start = Date.now();
   try {
     const { stdout, stderr } = await execFileAsync(bin, args, {
+      signal,
       timeout: timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
       env: getAugmentedEnv(),

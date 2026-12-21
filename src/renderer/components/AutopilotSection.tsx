@@ -108,6 +108,57 @@ function DriftBanner({
   );
 }
 
+function FlowStep({ step }: { step: AutopilotFlow['steps'][number] }) {
+  if (step.type === 'depend_on')
+    return (
+      <>
+        <div className="autopilot-chain-main">
+          <Link2 size={13} style={{ color: 'var(--amber)' }} />
+          <strong>Depend on workspace</strong>
+          {step.workspace ? (
+            <span className="badge badge-gray mono">{step.workspace}</span>
+          ) : (
+            <span className="badge badge-gray">Auto (GoMind dependsOn)</span>
+          )}
+          {step.label && <span className="badge badge-gray">{step.label}</span>}
+        </div>
+        <div className="autopilot-chain-sub">
+          Waits for selected upstream workspace(s) to finish before continuing
+        </div>
+      </>
+    );
+  if (step.type === 'code_review')
+    return (
+      <>
+        <div className="autopilot-chain-main">
+          <strong>Code review</strong>
+          <span className="badge badge-gray">TypeSafe Jev</span>
+          {step.autoFix !== false && <ProviderIcon provider={step.harness} />}
+        </div>
+        <div className="autopilot-chain-sub">
+          {step.autoFix === false
+            ? 'Review only'
+            : `Fix and commit locally with ${providerLabel(step.harness)}`}
+          {step.baseBranch && ` · Base ${step.baseBranch}`}
+          {step.maxRounds && step.maxRounds > 1 ? ` · Up to ${step.maxRounds} rounds` : null}
+        </div>
+      </>
+    );
+  return (
+    <>
+      <div className="autopilot-chain-main">
+        <ProviderIcon provider={step.harness} />
+        <strong>{providerLabel(step.harness)}</strong>
+        <span className="mono">{step.skill}</span>
+        {step.arguments && <span className="badge badge-gray mono">{step.arguments}</span>}
+      </div>
+      {step.expectedOutput && (
+        <div className="autopilot-chain-sub">Expected: {step.expectedOutput}</div>
+      )}
+    </>
+  );
+}
+
 function FlowCard({
   flow,
   config,
@@ -135,10 +186,14 @@ function FlowCard({
             <span>
               {flow.steps.length} step{flow.steps.length === 1 ? '' : 's'}
             </span>
-            <span>·</span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              Judge: <ProviderIcon provider={judge} /> {providerLabel(judge)}
-            </span>
+            {flow.steps.some((step) => step.type === 'skill') && (
+              <>
+                <span>·</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  Judge: <ProviderIcon provider={judge} /> {providerLabel(judge)}
+                </span>
+              </>
+            )}
           </div>
         </div>
         <div className="autopilot-flow-actions">
@@ -182,44 +237,14 @@ function FlowCard({
             const sig =
               step.type === 'depend_on'
                 ? `depend_on:${step.label ?? ''}`
-                : `${step.harness}:${step.skill}`;
+                : `${step.harness}:${step.type === 'skill' ? step.skill : step.type}`;
             const count = (seen.get(sig) ?? 0) + 1;
             seen.set(sig, count);
             return (
               <div key={`${flow.id}:${sig}:${count}`} className="autopilot-chain-step">
                 <span className="autopilot-step-num">{stepNum + 1}</span>
                 <div className="autopilot-chain-body">
-                  {step.type === 'depend_on' ? (
-                    <>
-                      <div className="autopilot-chain-main">
-                        <Link2 size={13} style={{ color: 'var(--amber)' }} />
-                        <strong>Depend on workspace</strong>
-                        {step.workspace ? (
-                          <span className="badge badge-gray mono">{step.workspace}</span>
-                        ) : (
-                          <span className="badge badge-gray">Auto (GoMind dependsOn)</span>
-                        )}
-                        {step.label && <span className="badge badge-gray">{step.label}</span>}
-                      </div>
-                      <div className="autopilot-chain-sub">
-                        Waits for selected upstream workspace(s) to finish before continuing
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="autopilot-chain-main">
-                        <ProviderIcon provider={step.harness} />
-                        <strong>{providerLabel(step.harness)}</strong>
-                        <span className="mono">{step.skill}</span>
-                        {step.arguments && (
-                          <span className="badge badge-gray mono">{step.arguments}</span>
-                        )}
-                      </div>
-                      {step.expectedOutput && (
-                        <div className="autopilot-chain-sub">Expected: {step.expectedOutput}</div>
-                      )}
-                    </>
-                  )}
+                  <FlowStep step={step} />
                 </div>
               </div>
             );
@@ -396,8 +421,8 @@ function AutopilotFlowList({
     return (
       <div className="empty-state-box">
         <p style={{ margin: '0 0 10px' }}>
-          No Autopilot flows configured for {projectName} yet. Create a sequential chain of skills
-          saved in <code>benri.yaml</code> and invoke it inside any workspace.
+          No Autopilot flows configured for {projectName} yet. Create a sequence of steps saved in{' '}
+          <code>benri.yaml</code> and invoke it inside any workspace.
         </p>
         <button
           type="button"

@@ -124,6 +124,12 @@ pub struct SessionMeta {
     pub updated_at: f64,
 }
 
+impl SessionMeta {
+    pub(crate) fn completed_agent(&self) -> bool {
+        self.kind == "agent" && !self.archived && self.state == "done" && self.exit_code == Some(0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentTurnSpec {
@@ -316,6 +322,7 @@ pub(crate) fn read_reconciled_meta(dir: &Path) -> Option<SessionMeta> {
                 if meta.kind == "terminal" {
                     let _ = fs::remove_file(term_socket_path(dir));
                 }
+                crate::cli::cleanup_turn(&meta);
             }
         }
     }
@@ -350,6 +357,9 @@ pub(crate) fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Re
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate relay binary: {}", e))?;
     let mut cmd = Command::new(exe);
+    if worker_kind == "autopilot" {
+        crate::autopilot::pass_key(&mut cmd);
+    }
     cmd.args(["--worker", worker_kind])
         .arg(session_dir)
         .stdin(Stdio::null())
@@ -554,7 +564,6 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                 "--tools",
                 "",
             ]);
-            cmd.stdin(Stdio::piped());
             Ok(true)
         }
         "codex" => {
@@ -566,7 +575,6 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                 "--skip-git-repo-check",
                 "-",
             ]);
-            cmd.stdin(Stdio::piped());
             Ok(true)
         }
         "antigravity" => {
@@ -577,7 +585,6 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                 "stream-json",
             ]);
             cmd.arg(format!("--print={}", spec.prompt));
-            cmd.stdin(Stdio::null());
             Ok(false)
         }
         other => Err(format!("Unsupported provider: {other}")),
@@ -597,7 +604,6 @@ fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
             }
-            cmd.stdin(Stdio::piped());
             Ok(true)
         }
         "codex" => {
@@ -620,7 +626,6 @@ fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                     "-",
                 ]);
             }
-            cmd.stdin(Stdio::piped());
             Ok(true)
         }
         "antigravity" => {
@@ -633,7 +638,6 @@ fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                 cmd.args(["--resume", sid]);
             }
             cmd.arg(format!("--print={}", spec.prompt));
-            cmd.stdin(Stdio::null());
             Ok(false)
         }
         other => Err(format!("Unsupported provider: {other}")),
@@ -643,10 +647,7 @@ fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
 fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool), String> {
     let mut cmd = Command::new(bin_path);
     let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
-    cmd.current_dir(cwd)
-        .env("PATH", augmented_path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.current_dir(cwd).env("PATH", augmented_path());
 
     let send_prompt_stdin = if spec.eval_only {
         configure_eval_command(&mut cmd, spec)?
@@ -897,6 +898,21 @@ fn run_agent_worker(dir: &Path) {
                 return;
             }
         };
+        let workspace = (!spec.eval_only).then(|| Path::new(&meta.worktree_path));
+        let mut cmd = match crate::sandbox::protect(cmd, workspace) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                record_worker_failure(dir, &mut meta, error, 1);
+                return;
+            }
+        };
+        cmd.stdin(if send_prompt_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -1665,6 +1681,7 @@ pub(crate) fn spawn_agent_session(
     }
     let wt = validate_worktree_path(&worktree_path)?;
     crate::shared::check_workspace(&wt)?;
+    crate::sandbox::check()?;
     if let Some(ref custom_cwd) = exec_cwd {
         validate_worktree_path(custom_cwd)?;
     }
@@ -1818,6 +1835,7 @@ pub fn handle_agent_send(
             }
 
             crate::shared::check_workspace(Path::new(&meta.worktree_path))?;
+            crate::sandbox::check()?;
             if meta.state == "working" {
                 let id = queue.push(text)?;
                 // A detached worker from before the update cannot echo IDs.
@@ -2114,6 +2132,7 @@ fn stop_session_process(dir: &Path, meta: &SessionMeta) {
     if meta.kind == "terminal" {
         let _ = fs::remove_file(term_socket_path(dir));
     }
+    crate::cli::cleanup_turn(meta);
 }
 
 pub fn handle_terminal_kill(req_id: String, handle: String) {

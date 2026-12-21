@@ -32,18 +32,13 @@ export async function installedCliAgents(project: ProjectConfig): Promise<string
   return result.stdout.split(/\r?\n/).filter(isCliAgent);
 }
 
-// Resolve private directories from the current owner's relay roster. Never accept
-// an environment variable, config path or binary name from the renderer.
-export async function accountEnvironment(
+export async function verifyAgentAccount(
   project: ProjectConfig,
-  skill: SkillSelection,
+  agent: ProviderKind,
+  accountId: string,
   relay?: Pick<RelayManager, 'listAccounts'>
-): Promise<string> {
-  if (project.sharedRelay && !skill.accountId)
-    throw new Error('Select your account in AI providers for shared mode.');
-  if (!skill.accountId) return '';
-  const { agent, accountId } = skill;
-  if (!isCliAgent(agent) || project[`${agent}AccountId`] !== accountId || !relay) {
+) {
+  if (project[`${agent}AccountId`] !== accountId || !relay) {
     throw new Error('Select an account configured for this project and agent.');
   }
   const roster = await relay.listAccounts(project.id, true);
@@ -59,6 +54,22 @@ export async function accountEnvironment(
     );
   }
 
+  return record;
+}
+
+// Resolve private directories from the current owner's relay roster. Never accept
+// an environment variable, config path or binary name from the renderer.
+export async function accountEnvironment(
+  project: ProjectConfig,
+  skill: SkillSelection,
+  relay?: Pick<RelayManager, 'listAccounts'>
+): Promise<string> {
+  if (project.sharedRelay && !skill.accountId)
+    throw new Error('Select your account in AI providers for shared mode.');
+  if (!skill.accountId) return '';
+  const { agent, accountId } = skill;
+  if (!isCliAgent(agent)) throw new Error('Select a supported agent.');
+  const record = await verifyAgentAccount(project, agent, accountId, relay);
   // Match the isolated CLI homes used for account sign-in in relay/src/accounts.rs.
   const dir = shellQuote(record.configDir);
   const settings = {
@@ -90,7 +101,8 @@ export async function launchCliAgent(
   if (!isCliAgent(skill.agent)) throw new Error('Select a supported server CLI agent.');
   const prompt = skillPrompt(skill);
   const marker = 'BENRI_SKILL_START\n';
-  const script = `${checkoutGuard(root, workspace.path, workspace.branch)}
+  const script = `[ "$(/usr/bin/uname -s)" = Darwin ] || { echo "Linux agents require the connected Benri relay and Bubblewrap." >&2; exit 1; }
+${checkoutGuard(root, workspace.path, workspace.branch)}
 ${environment}
 command -v ${binaries[skill.agent]} >/dev/null || { echo "Install ${binaries[skill.agent]} on the project server." >&2; exit 1; }
 test -f ${shellQuote(`.agents/skills/${skill.name}/SKILL.md`)} || { echo "Skill disappeared from the workspace." >&2; exit 1; }

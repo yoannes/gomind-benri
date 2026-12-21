@@ -12,6 +12,7 @@ import type {
   AutopilotStartRequest,
   AutopilotStartResult,
 } from './autopilot';
+import type { CodeRule, RuleLibrary, RuleMatches, RuleQuestion, RuleResult } from './code-rules';
 import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
 import type { BenriJob, StopJobRequest, StopJobResult } from './jobs';
 import type { PullRequestStatus } from './pull-request';
@@ -1083,6 +1084,24 @@ export interface BenriApi {
   }) => Promise<WorkflowDraftResult>;
   getDefaultWorkflowYaml: (collection?: string) => Promise<string>;
   readRepoWorkflow: (projectId: string) => Promise<RepoWorkflowFile>;
+  openCodeRules: (
+    projectId: string,
+    revision: string,
+    viewId: string
+  ) => Promise<RuleResult<RuleLibrary>>;
+  closeCodeRules: (viewId: string) => Promise<void>;
+  saveCodeRule: (
+    viewId: string,
+    file: CodeRule,
+    original: string | null
+  ) => Promise<RuleResult<CodeRule>>;
+  matchCodeRule: (viewId: string, markdown: string) => Promise<RuleResult<RuleMatches>>;
+  askCodeRules: (
+    viewId: string,
+    question: RuleQuestion
+  ) => Promise<RuleResult<Pick<RuleLibrary, 'turns' | 'historyWarning'>>>;
+  stopCodeRules: (viewId: string) => Promise<void>;
+  clearRuleChat: (viewId: string) => Promise<RuleResult<null>>;
   onTasksUpdate: (callback: (snapshot: ProjectTasksSnapshot) => void) => () => void;
   onGomindStatusUpdate: (
     callback: (payload: { projectId: string; status: GomindAuthStatus }) => void

@@ -1,12 +1,13 @@
 use super::depend::{evaluate_dependencies, probe_orca_agents, DependencyEval, OrcaAgentSample};
 use super::preflight::{prepare_flow_skills, verify_worktree_belongs_to_repo};
+use super::rounds;
 use super::verdict::{
     build_evaluator_prompt, build_step_prompt, extract_step_output_summary,
-    parse_evaluator_verdict, EvalPromptInput,
+    parse_evaluator_verdict, EvalPromptInput, ParsedVerdict,
 };
 use super::{
     eval_cwd_path, read_control, read_plan, read_run_meta, run_control_path, run_meta_path,
-    AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep, AutopilotRunMeta, DirLock,
+    AutopilotControl, AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep, DirLock,
     EVALUATOR_TIMEOUT_SECS,
 };
 use crate::accounts::AccountManager;
@@ -23,11 +24,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-struct WorkerCtx<'a> {
-    dir: &'a Path,
-    accounts: &'a AccountManager,
-    plan: &'a AutopilotPlan,
-    expected_gen: u64,
+pub(super) struct WorkerCtx<'a> {
+    pub(super) dir: &'a Path,
+    pub(super) accounts: &'a AccountManager,
+    pub(super) plan: &'a AutopilotPlan,
+    pub(super) expected_gen: u64,
 }
 
 struct StepFailure {
@@ -37,21 +38,39 @@ struct StepFailure {
     exit_code: Option<i32>,
 }
 
-enum WaitOutcome {
+struct StepEvidence {
+    exit_code: Option<i32>,
+    tool_summary: String,
+    output: String,
+}
+
+impl StepEvidence {
+    fn read(dir: &Path, session: &SessionMeta) -> Self {
+        let (tool_summary, output) =
+            extract_step_output_summary(dir, session.last_reply.as_deref());
+        Self {
+            exit_code: session.exit_code,
+            tool_summary,
+            output,
+        }
+    }
+}
+
+pub(super) enum WaitOutcome {
     Finished(Box<SessionMeta>),
     Cancelled,
     TimedOut,
     Missing,
 }
 
-fn is_cancelled_or_stale(dir: &Path, expected_gen: u64) -> bool {
+pub(super) fn is_cancelled_or_stale(dir: &Path, expected_gen: u64) -> bool {
     match read_control(dir) {
         Some(ctrl) => ctrl.cancelled || ctrl.generation != expected_gen,
         None => true,
     }
 }
 
-fn account_for_harness<'a>(plan: &'a AutopilotPlan, harness: &str) -> &'a str {
+pub(super) fn account_for_harness<'a>(plan: &'a AutopilotPlan, harness: &str) -> &'a str {
     plan.accounts.get(harness).map(String::as_str).unwrap_or("")
 }
 
@@ -67,6 +86,7 @@ fn fail_run(ctx: &WorkerCtx<'_>, step_idx: Option<usize>, failure: StepFailure) 
     };
     let now = unix_ts_secs();
     if let Some(idx) = step_idx {
+        meta.current_step_index = Some(idx);
         if let Some(step) = meta.steps.get_mut(idx) {
             step.state = "failed".to_string();
             step.error = Some(failure.reason.clone());
@@ -257,17 +277,35 @@ fn execute_depend_on_step(ctx: &WorkerCtx<'_>, step: &AutopilotPlanStep, step_id
 }
 
 fn mark_step_passed(ctx: &WorkerCtx<'_>, step_idx: usize, reason: String) -> bool {
-    let Ok(_lock) = DirLock::lock(ctx.dir) else {
-        return false;
-    };
+    commit_pass(ctx, step_idx, reason, None).unwrap_or(false)
+}
+
+fn commit_pass(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    reason: String,
+    reviewed_head: Option<String>,
+) -> Result<bool, String> {
+    let _lock = DirLock::lock(ctx.dir)?;
     if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
-        return false;
+        return Ok(false);
     }
-    let Some(mut meta) = read_run_meta(ctx.dir) else {
-        return false;
-    };
+    record_pass(ctx.dir, step_idx, reason, reviewed_head)?;
+    Ok(true)
+}
+
+fn record_pass(
+    dir: &Path,
+    step_idx: usize,
+    reason: String,
+    reviewed_head: Option<String>,
+) -> Result<(), String> {
+    let mut meta = read_run_meta(dir).ok_or("Autopilot run state disappeared.")?;
     let now = unix_ts_secs();
     if let Some(step) = meta.steps.get_mut(step_idx) {
+        if let Some(round) = &mut step.review_round {
+            round.reviewed_head = Some(reviewed_head.ok_or("Missing reviewed commit.")?);
+        }
         step.state = "passed".to_string();
         step.verdict_reason = Some(reason);
         step.wait_summary = None;
@@ -276,7 +314,7 @@ fn mark_step_passed(ctx: &WorkerCtx<'_>, step_idx: usize, reason: String) -> boo
         step.finished_at = Some(now);
     }
     meta.updated_at = now;
-    write_json_atomic(&run_meta_path(ctx.dir), &meta).is_ok()
+    write_json_atomic(&run_meta_path(dir), &meta)
 }
 
 fn mark_run_succeeded(ctx: &WorkerCtx<'_>) {
@@ -297,7 +335,11 @@ fn mark_run_succeeded(ctx: &WorkerCtx<'_>) {
     let _ = write_json_atomic(&run_meta_path(ctx.dir), &meta);
 }
 
-fn wait_for_agent(ctx: &WorkerCtx<'_>, session_id: &str, timeout: Option<Duration>) -> WaitOutcome {
+pub(super) fn wait_for_agent(
+    ctx: &WorkerCtx<'_>,
+    session_id: &str,
+    timeout: Option<Duration>,
+) -> WaitOutcome {
     let Ok(session_dir) = session_dir_for(session_id) else {
         return WaitOutcome::Missing;
     };
@@ -324,6 +366,7 @@ fn start_step_agent(
     step: &AutopilotPlanStep,
     step_idx: usize,
 ) -> Result<Option<String>, String> {
+    let round_instructions = rounds::instructions(ctx, step_idx)?;
     let _lock = DirLock::lock(ctx.dir)?;
     if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
         return Ok(None);
@@ -335,13 +378,14 @@ fn start_step_agent(
         u32::try_from(s.attempts.len() + 1).unwrap_or(u32::MAX)
     });
     let completed_deps = preceding_dependencies(ctx.plan, step_idx);
-    let prompt = build_step_prompt(
+    let mut prompt = build_step_prompt(
         &step.skill,
         &step.arguments,
         ctx.plan.context.as_deref(),
         step.expected_output.as_deref(),
         &completed_deps,
     );
+    prompt.push_str(&round_instructions);
     let title = format!("[Autopilot] {} · {}", ctx.plan.flow_name, step.skill);
     let (session_id, _) = spawn_agent_session(
         ctx.accounts,
@@ -458,20 +502,11 @@ fn evaluate_step_result(
     ctx: &WorkerCtx<'_>,
     step: &AutopilotPlanStep,
     step_idx: usize,
-    step_session_id: &str,
-    step_meta: &SessionMeta,
+    evidence: StepEvidence,
     skill_summary: &str,
-) -> bool {
-    let Ok(step_dir) = session_dir_for(step_session_id) else {
-        fail_run(
-            ctx,
-            Some(step_idx),
-            simple_failure("Step session log missing.", step_meta.exit_code),
-        );
-        return false;
-    };
-    let (tool_summary, step_output) =
-        extract_step_output_summary(&step_dir, step_meta.last_reply.as_deref());
+) -> Option<usize> {
+    let exit_code = evidence.exit_code;
+    let failure_head = rounds::failure_head(&ctx.plan.steps, step_idx, &evidence.output);
     let eval_prompt = build_evaluator_prompt(&EvalPromptInput {
         flow_name: &ctx.plan.flow_name,
         step_number: step_idx + 1,
@@ -482,26 +517,23 @@ fn evaluate_step_result(
         arguments: &step.arguments,
         run_context: ctx.plan.context.as_deref(),
         expected_output: step.expected_output.as_deref(),
-        tool_summary: &tool_summary,
-        step_output: &step_output,
+        tool_summary: &evidence.tool_summary,
+        step_output: &evidence.output,
+        assess_branch_failure: failure_head.is_some(),
     });
 
-    let eval_sid =
-        match start_evaluator_agent(ctx, step, step_idx, step_meta.exit_code, eval_prompt) {
-            Ok(Some(id)) => id,
-            Ok(None) => return false,
-            Err(err) => {
-                fail_run(
-                    ctx,
-                    Some(step_idx),
-                    simple_failure(
-                        format!("Could not start evaluator: {err}"),
-                        step_meta.exit_code,
-                    ),
-                );
-                return false;
-            }
-        };
+    let eval_sid = match start_evaluator_agent(ctx, step, step_idx, exit_code, eval_prompt) {
+        Ok(Some(id)) => id,
+        Ok(None) => return None,
+        Err(err) => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure(format!("Could not start evaluator: {err}"), exit_code),
+            );
+            return None;
+        }
+    };
 
     let eval_meta = match wait_for_agent(
         ctx,
@@ -512,7 +544,7 @@ fn evaluate_step_result(
         WaitOutcome::Cancelled => {
             let _ =
                 force_stop_agent_session(&eval_sid, Some("Stopped by user (Autopilot cancelled)."));
-            return false;
+            return None;
         }
         WaitOutcome::TimedOut => {
             let _ = force_stop_agent_session(
@@ -522,20 +554,17 @@ fn evaluate_step_result(
             fail_run(
                 ctx,
                 Some(step_idx),
-                simple_failure(
-                    "Evaluator agent timed out after 3 minutes.",
-                    step_meta.exit_code,
-                ),
+                simple_failure("Evaluator agent timed out after 3 minutes.", exit_code),
             );
-            return false;
+            return None;
         }
         WaitOutcome::Missing => {
             fail_run(
                 ctx,
                 Some(step_idx),
-                simple_failure("Evaluator session disappeared.", step_meta.exit_code),
+                simple_failure("Evaluator session disappeared.", exit_code),
             );
-            return false;
+            return None;
         }
     };
 
@@ -548,62 +577,83 @@ fn evaluate_step_result(
         fail_run(
             ctx,
             Some(step_idx),
-            simple_failure(format!("Evaluator failed: {detail}"), step_meta.exit_code),
+            simple_failure(format!("Evaluator failed: {detail}"), exit_code),
         );
-        return false;
+        return None;
     }
 
     let eval_text = read_assistant_text(&eval_sid, eval_meta.last_reply.as_deref());
-    match parse_evaluator_verdict(&eval_text) {
-        Ok(v) if v.success && !v.needs_input => mark_step_passed(ctx, step_idx, v.reason),
-        Ok(v) => {
-            fail_run(
-                ctx,
-                Some(step_idx),
-                StepFailure {
-                    reason: v.reason.clone(),
-                    verdict_reason: Some(v.reason),
-                    needs_input: v.needs_input,
-                    exit_code: step_meta.exit_code,
-                },
-            );
-            false
-        }
+    let result = parse_evaluator_verdict(&eval_text)
+        .and_then(|verdict| apply_verdict(ctx, step_idx, verdict, failure_head, exit_code));
+    match result {
+        Ok(next) => next,
         Err(err) => {
-            fail_run(
-                ctx,
-                Some(step_idx),
-                simple_failure(err, step_meta.exit_code),
-            );
-            false
+            fail_run(ctx, Some(step_idx), simple_failure(err, exit_code));
+            None
         }
     }
+}
+
+fn apply_verdict(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    verdict: ParsedVerdict,
+    failure_head: Option<&str>,
+    exit_code: Option<i32>,
+) -> Result<Option<usize>, String> {
+    if let Some(start) = rounds::decide(ctx, step_idx, failure_head, &verdict)? {
+        return Ok(Some(start));
+    }
+    if verdict.success && !verdict.needs_input {
+        let passed = commit_pass(ctx, step_idx, verdict.reason, None)?;
+        return Ok(passed.then_some(step_idx + 1));
+    }
+    fail_run(
+        ctx,
+        Some(step_idx),
+        StepFailure {
+            reason: verdict.reason.clone(),
+            verdict_reason: Some(verdict.reason),
+            needs_input: verdict.needs_input,
+            exit_code,
+        },
+    );
+    Ok(None)
 }
 
 fn execute_single_step(
     ctx: &WorkerCtx<'_>,
     step_idx: usize,
     summaries: &HashMap<String, String>,
-) -> bool {
-    let Some(step) = ctx.plan.steps.get(step_idx) else {
-        return false;
-    };
+) -> Option<usize> {
+    let step = ctx.plan.steps.get(step_idx)?;
     if step.step_type == "depend_on" {
-        return execute_depend_on_step(ctx, step, step_idx);
+        return execute_depend_on_step(ctx, step, step_idx).then_some(step_idx + 1);
     }
     if let Err(err) = verify_worktree_belongs_to_repo(
         Path::new(&ctx.plan.repo_root),
         Path::new(&ctx.plan.worktree_path),
     ) {
         fail_run(ctx, Some(step_idx), simple_failure(err, None));
-        return false;
+        return None;
+    }
+    if step.step_type == "code_review" {
+        let result = super::review::execute(ctx, step, step_idx)
+            .and_then(|(reason, head)| commit_pass(ctx, step_idx, reason, Some(head)));
+        return match result {
+            Ok(passed) => passed.then_some(step_idx + 1),
+            Err(err) => {
+                fail_run(ctx, Some(step_idx), simple_failure(err, None));
+                None
+            }
+        };
     }
     let step_sid = match start_step_agent(ctx, step, step_idx) {
         Ok(Some(id)) => id,
-        Ok(None) => return false,
+        Ok(None) => return None,
         Err(err) => {
             fail_run(ctx, Some(step_idx), simple_failure(err, None));
-            return false;
+            return None;
         }
     };
     let step_meta = match wait_for_agent(ctx, &step_sid, None) {
@@ -611,7 +661,7 @@ fn execute_single_step(
         WaitOutcome::Cancelled => {
             let _ =
                 force_stop_agent_session(&step_sid, Some("Stopped by user (Autopilot cancelled)."));
-            return false;
+            return None;
         }
         WaitOutcome::TimedOut | WaitOutcome::Missing => {
             fail_run(
@@ -619,7 +669,7 @@ fn execute_single_step(
                 Some(step_idx),
                 simple_failure("Step agent session disappeared.", None),
             );
-            return false;
+            return None;
         }
     };
     if step_meta.state != "done" || step_meta.exit_code != Some(0) {
@@ -635,13 +685,27 @@ fn execute_single_step(
             Some(step_idx),
             simple_failure(detail, step_meta.exit_code),
         );
-        return false;
+        return None;
     }
+    let Ok(step_dir) = session_dir_for(&step_sid) else {
+        fail_run(
+            ctx,
+            Some(step_idx),
+            simple_failure("Step session log missing.", step_meta.exit_code),
+        );
+        return None;
+    };
     let summary = summaries.get(&step.skill).map(String::as_str).unwrap_or("");
-    evaluate_step_result(ctx, step, step_idx, &step_sid, &step_meta, summary)
+    evaluate_step_result(
+        ctx,
+        step,
+        step_idx,
+        StepEvidence::read(&step_dir, &step_meta),
+        summary,
+    )
 }
 
-fn load_startup_state(dir: &Path) -> Option<(AutopilotPlan, AutopilotRunMeta, usize, u64)> {
+fn load_startup_state(dir: &Path) -> Option<(AutopilotPlan, AutopilotControl)> {
     let _startup = DirLock::lock(dir).ok()?;
     let meta = read_run_meta(dir)?;
     let plan = read_plan(dir)?;
@@ -650,11 +714,11 @@ fn load_startup_state(dir: &Path) -> Option<(AutopilotPlan, AutopilotRunMeta, us
     if meta.pid != my_pid || meta.status != "running" || control.cancelled {
         return None;
     }
-    Some((plan, meta, control.start_step, control.generation))
+    Some((plan, control))
 }
 
 pub fn run_autopilot_worker(dir: &Path) {
-    let Some((plan, _meta, start_step, expected_gen)) = load_startup_state(dir) else {
+    let Some((plan, control)) = load_startup_state(dir) else {
         return;
     };
     let accounts = AccountManager::new();
@@ -662,20 +726,21 @@ pub fn run_autopilot_worker(dir: &Path) {
         dir,
         accounts: &accounts,
         plan: &plan,
-        expected_gen,
+        expected_gen: control.generation,
     };
-    let skills: Vec<String> = plan
-        .steps
-        .iter()
-        .filter(|s| s.step_type != "depend_on")
-        .map(|s| s.skill.clone())
-        .collect();
+    let start_step = control.start_step;
     if let Err(err) =
         verify_worktree_belongs_to_repo(Path::new(&plan.repo_root), Path::new(&plan.worktree_path))
     {
         fail_run(&ctx, None, simple_failure(err, None));
         return;
     }
+    let skills: Vec<String> = plan
+        .steps
+        .iter()
+        .filter(|s| s.step_type == "skill")
+        .map(|s| s.skill.clone())
+        .collect();
     let summaries = match prepare_flow_skills(
         Path::new(&plan.repo_root),
         Path::new(&plan.worktree_path),
@@ -688,13 +753,15 @@ pub fn run_autopilot_worker(dir: &Path) {
         }
     };
 
-    for step_idx in start_step..plan.steps.len() {
-        if is_cancelled_or_stale(dir, expected_gen) {
+    let mut step_idx = start_step;
+    while step_idx < plan.steps.len() {
+        if is_cancelled_or_stale(dir, control.generation) {
             return;
         }
-        if !execute_single_step(&ctx, step_idx, &summaries) {
+        let Some(next) = execute_single_step(&ctx, step_idx, &summaries) else {
             return;
-        }
+        };
+        step_idx = next;
     }
     mark_run_succeeded(&ctx);
 }

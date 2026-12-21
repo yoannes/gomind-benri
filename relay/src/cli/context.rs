@@ -16,7 +16,7 @@ pub(super) struct Scope {
     pub parent_job: Option<String>,
     pub provider: Option<String>,
     pub account: Option<String>,
-    turn: Option<String>,
+    pub(super) turn: Option<String>,
     worker: Option<i32>,
 }
 
@@ -149,7 +149,12 @@ impl Scope {
             && meta.steps.get(tag.step_index).is_some_and(|s| {
                 s.state == "running"
                     && s.index == tag.step_index
-                    && s.step_session_id == self.session
+                    && (s.step_session_id == self.session
+                        || (s.step_type == "code_review"
+                            && self
+                                .session
+                                .as_ref()
+                                .is_some_and(|id| s.review_active.contains(id))))
                     && u32::try_from(s.attempts.len() + 1) == Ok(tag.attempt)
             })
     }

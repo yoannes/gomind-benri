@@ -1,0 +1,334 @@
+.settings-content.rules-wide {
+  max-width: 1050px;
+}
+
+.rules-toolbar,
+.rules-location,
+.rules-branch,
+.rules-actions,
+.rule-heading,
+.rule-patterns,
+.rules-loading,
+.rules-search,
+.rules-file,
+.rules-folder,
+.rule-footer,
+.rule-author,
+.rule-proposal,
+.rule-starters,
+.rule-saved,
+.rule-proposed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rules-toolbar,
+.rule-heading,
+.rule-footer,
+.rule-proposal,
+.rule-patterns,
+.rule-starters {
+  flex-wrap: wrap;
+}
+
+.rules-toolbar {
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.rules-actions {
+  margin-left: auto;
+}
+.rules-actions [aria-pressed="true"] {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  opacity: 1;
+}
+.rules-branch,
+.rules-loading,
+.rules-folder,
+.rules-help {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.rules-location {
+  font-weight: 550;
+  color: var(--text-primary);
+}
+.rules-empty > svg,
+.rule-proposed {
+  color: var(--purple);
+}
+.rules-location svg,
+.rules-branch svg,
+.rules-file svg,
+.rules-folder svg {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.rules-toolbar .rules-location svg {
+  color: var(--accent-hover);
+}
+
+.rules-panel {
+  display: grid;
+  grid-template-columns: minmax(188px, 25%) minmax(0, 1fr);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--bg-surface);
+  min-height: 360px;
+}
+
+.rules-list {
+  border-right: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  padding: 12px;
+  min-width: 0;
+}
+.rules-search,
+.rule-source,
+.rule-composer {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.rules-search input,
+.rule-composer textarea,
+.rule-author select {
+  background: transparent;
+  border: 0;
+  color: var(--text-primary);
+  outline: none;
+  min-width: 0;
+}
+.rules-search input {
+  width: 100%;
+}
+.rules-search:focus-within,
+.rule-source:focus,
+.rule-composer:focus-within,
+.rule-author select:focus-visible {
+  outline: 1px solid var(--accent-hover);
+}
+
+.rules-paths {
+  overflow: auto;
+  max-height: clamp(290px, 51vh, 610px);
+  padding-top: 10px;
+}
+.rules-file,
+.rules-folder {
+  padding: 8px;
+  line-height: 1.35;
+}
+.rules-folder {
+  font-weight: 600;
+  margin-top: 4px;
+}
+.rules-file {
+  border: 0;
+  text-align: left;
+  color: var(--text-secondary);
+  background: transparent;
+  width: 100%;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.rules-folder ~ .rules-file {
+  padding-left: 20px;
+}
+.rules-file:hover {
+  color: var(--text-primary);
+  background: var(--bg-card-hover);
+}
+.rules-file[aria-current="true"] {
+  background: var(--accent-soft);
+  color: #b4d0ff;
+}
+.rules-file[aria-current="true"] svg {
+  color: var(--accent-hover);
+}
+.rules-document {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 20px;
+}
+.rules-document > .field-hint {
+  margin: 0;
+}
+.rule-heading,
+.rule-footer,
+.rule-proposal {
+  justify-content: space-between;
+}
+.rule-heading .field,
+.rule-heading .rules-location {
+  flex: 1;
+}
+.rule-heading > .btn {
+  align-self: flex-end;
+}
+.rule-scope {
+  color: var(--text-secondary);
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.rule-scope code {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.rule-patterns code {
+  background: var(--gray-soft);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+.rule-scope summary,
+.rules-help summary,
+.rule-original summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  width: fit-content;
+  font-size: 12px;
+  color: var(--accent-hover);
+}
+.rule-scope summary {
+  margin-top: 7px;
+}
+.rule-scope details[open] svg {
+  transform: rotate(180deg);
+}
+.rule-matches,
+.rule-original pre {
+  display: grid;
+  gap: 3px;
+  max-height: 145px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 6px;
+  margin-top: 8px;
+  background: var(--bg-input);
+  white-space: pre-wrap;
+}
+.rule-reading,
+.rule-source,
+.rules-conversation {
+  flex: 1;
+  min-height: 190px;
+  max-height: clamp(210px, 43vh, 520px);
+  overflow: auto;
+  padding: 3px 6px 3px 0;
+  user-select: text;
+}
+.rule-source {
+  min-height: clamp(210px, 38vh, 460px);
+  resize: vertical;
+  padding: 14px;
+  font: 12.5px / 1.65 var(--font-mono);
+  color: var(--text-primary);
+}
+.rules-markdown {
+  color: var(--text-primary);
+  line-height: 1.65;
+}
+.rules-markdown h1 {
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+.rules-markdown a {
+  color: #98bfff;
+  text-underline-offset: 3px;
+}
+.rules-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding: 28px;
+  color: var(--text-secondary);
+}
+.rules-empty h2 {
+  color: var(--text-primary);
+  font-size: 17px;
+  margin: 14px 0 6px;
+}
+.rules-empty p {
+  line-height: 1.6;
+  margin: 0 0 18px;
+  max-width: 370px;
+}
+.rules-error {
+  color: var(--red);
+  font-size: 12.5px;
+}
+.rule-saved {
+  color: var(--green);
+}
+.rules-help {
+  margin-top: 14px;
+  max-width: 650px;
+  line-height: 1.65;
+}
+.rules-help summary {
+  display: flex;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+}
+.rules-conversation {
+  position: relative;
+  padding-right: 10px;
+  max-height: clamp(220px, 38vh, 500px);
+}
+.rules-turn {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 24px;
+}
+.rule-question {
+  justify-self: end;
+  max-width: 90%;
+  padding: 10px 14px;
+  white-space: pre-wrap;
+  border-radius: 14px 14px 4px;
+  background: var(--accent-soft);
+}
+.rule-author {
+  font-weight: 600;
+}
+.rule-proposal {
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.rule-composer textarea {
+  resize: vertical;
+  width: 100%;
+  font: inherit;
+}
+.rule-author select {
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (max-height: 730px) {
+  .rules-document {
+    padding: 14px;
+    gap: 10px;
+  }
+  .settings-content.rules-wide .settings-title {
+    margin-bottom: 18px;
+  }
+  .rules-wide .settings-intro {
+    margin-bottom: 14px;
+  }
+}

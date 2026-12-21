@@ -358,6 +358,9 @@ function launchedAgent(
   return null;
 }
 
+export const orcaAgentUnavailable =
+  'Orca cannot enforce Bubblewrap on Linux. Connect the project relay and use the Benri runtime.';
+
 export async function createOrcaWorkspaceAgent(
   project: ProjectConfig,
   workspace: Pick<OrcaWorkspaceInfo, 'id' | 'kind' | 'path' | 'name'>,
