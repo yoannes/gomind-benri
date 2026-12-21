@@ -30,7 +30,6 @@ use std::io;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 struct SubHandle {
     stop: Arc<AtomicBool>,
@@ -255,8 +254,7 @@ fn run(mcp_only: bool) {
                 docker.configure_monitoring(disk_path);
             }
             "refresh_now" => {
-                let d = Arc::clone(&docker);
-                thread::spawn(move || d.push_host_containers(true, "manual"));
+                docker.request_manual_refresh();
             }
             "subscribe_logs" => {
                 let sub_id = msg

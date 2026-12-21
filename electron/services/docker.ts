@@ -57,7 +57,14 @@ printf '%s\\n' "$RT"
 
 if [ -n "$RT" ]; then
   printf '%s\\n' '${MARKERS.PS}'
-  PS_OUT="$($RT ps -a --no-trunc --format '{{json .}}' 2>&1)"
+  # Avoid Docker's full JSON template, which implicitly requests costly per-container
+  # disk sizes even with --size=false on many Docker CLI versions.
+  # Keep relay/src/docker.rs in sync.
+  if [ "$RT" = "docker" ]; then
+    PS_OUT="$($RT ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"RunningFor":{{json .RunningFor}},"Ports":{{json .Ports}},"Mounts":{{json .Mounts}},"Labels":{{json .Labels}}}' 2>&1)"
+  else
+    PS_OUT="$($RT ps -a --no-trunc --format '{{json .}}' 2>&1)"
+  fi
   PS_RC=$?
   if [ "$PS_RC" -ne 0 ]; then
     printf '%s\\n' '${MARKERS.ERR}'

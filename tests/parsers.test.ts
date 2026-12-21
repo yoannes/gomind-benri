@@ -708,6 +708,35 @@ ${buildRemoteContainerAndHostScript(folder)}
     expect(res.containers[1].health).toBe('healthy');
     expect(res.containers[1].cpuPercent).toBeCloseTo(4.25);
   });
+
+  it('uses an explicit field-only JSON template for docker ps without requesting Size', () => {
+    const script = buildRemoteContainerAndHostScript(null);
+    const probe = `
+command() { [ "$1" = "-v" ] && [ "$2" = "docker" ]; }
+docker() {
+  if [ "$1" = "ps" ] && [ "$2" = "-a" ]; then
+    printf 'ARGS=%s\\n' "$*" >&2
+    for arg in "$@"; do
+      case "$arg" in
+        *'.Size'*|'{{json .}}') echo "UNEXPECTED_SIZE_FORMAT:$arg"; return 1 ;;
+      esac
+    done
+    printf '{"ID":"c1","Names":"app","Image":"img","State":"running","Status":"Up","RunningFor":"1m","Ports":"","Mounts":"","Labels":""}\\n'
+    return 0
+  fi
+  return 0
+}
+${script}
+`;
+    const output = execFileSync('/bin/sh', ['-c', probe], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin' },
+    });
+    const parsed = parseContainerAndHostProbe(output, null);
+    expect(parsed.containerRuntime).toEqual({ available: true, runtime: 'docker', error: null });
+    expect(parsed.containers).toHaveLength(1);
+    expect(parsed.containers[0].name).toBe('app');
+  });
 });
 
 describe('parseOrcaSnapshot & computeOverallHealth', () => {

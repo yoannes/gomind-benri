@@ -7,9 +7,22 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
+
+// Explicit JSON template for `docker ps` without `.Size` so Docker CLI never
+// triggers expensive per-container disk size scans (even where `--size=false`
+// is overridden by `--format '{{json .}}'`). Keep electron/services/docker.ts in sync.
+const DOCKER_PS_FORMAT: &str = concat!(
+    r#"{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"#,
+    r#""State":{{json .State}},"Status":{{json .Status}},"RunningFor":{{json .RunningFor}},"#,
+    r#""Ports":{{json .Ports}},"Mounts":{{json .Mounts}},"Labels":{{json .Labels}}}"#,
+);
+
+const PS_TIMEOUT_SECS: u64 = 20;
+const TRANSIENT_TIMEOUT_LIMIT: u32 = 2;
+const EVENT_DEBOUNCE_MS: u64 = 250;
 
 #[derive(Clone)]
 struct CachedStats {
@@ -22,13 +35,178 @@ struct CachedStats {
     pids: Option<i64>,
 }
 
+struct RefreshSignal {
+    poll_interval_secs: f64,
+    immediate: bool,
+    include_stats: bool,
+    reason: &'static str,
+    event_at: Option<Instant>,
+}
+
+impl Default for RefreshSignal {
+    fn default() -> Self {
+        Self {
+            poll_interval_secs: 5.0,
+            immediate: false,
+            include_stats: false,
+            reason: "poll",
+            event_at: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SnapshotMemory {
+    last_containers: Option<Vec<Value>>,
+    consecutive_timeouts: u32,
+}
+
+enum CollectOutcome {
+    Ready {
+        containers: Vec<Value>,
+        stats_fresh: bool,
+    },
+    TimedOut(String),
+    Failed(String),
+}
+
+struct ContainerCollection {
+    runtime: Option<String>,
+    outcome: CollectOutcome,
+}
+
+impl SnapshotMemory {
+    fn resolve(
+        &mut self,
+        runtime: Option<&str>,
+        outcome: CollectOutcome,
+        stats_cache: &mut HashMap<String, CachedStats>,
+    ) -> (Value, Vec<Value>) {
+        let rt_val = runtime.map_or(Value::Null, |r| json!(r));
+        match outcome {
+            CollectOutcome::Ready {
+                mut containers,
+                stats_fresh,
+            } => {
+                sync_stats_cache(stats_cache, &mut containers, stats_fresh);
+                self.consecutive_timeouts = 0;
+                self.last_containers = Some(containers.clone());
+                (
+                    json!({ "available": true, "runtime": rt_val, "error": Value::Null }),
+                    containers,
+                )
+            }
+            CollectOutcome::TimedOut(msg) => {
+                self.consecutive_timeouts = self.consecutive_timeouts.saturating_add(1);
+                if self.consecutive_timeouts < TRANSIENT_TIMEOUT_LIMIT {
+                    if let Some(prev) = &self.last_containers {
+                        return (
+                            json!({ "available": true, "runtime": rt_val, "error": Value::Null }),
+                            prev.clone(),
+                        );
+                    }
+                }
+                self.last_containers = None;
+                stats_cache.clear();
+                (
+                    json!({ "available": false, "runtime": rt_val, "error": msg }),
+                    Vec::new(),
+                )
+            }
+            CollectOutcome::Failed(msg) => {
+                self.consecutive_timeouts = 0;
+                self.last_containers = None;
+                stats_cache.clear();
+                (
+                    json!({ "available": false, "runtime": rt_val, "error": msg }),
+                    Vec::new(),
+                )
+            }
+        }
+    }
+}
+
+fn sync_stats_cache(
+    cache: &mut HashMap<String, CachedStats>,
+    containers: &mut [Value],
+    stats_fresh: bool,
+) {
+    if stats_fresh {
+        cache.clear();
+        for c in containers.iter() {
+            if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
+                cache.insert(id.to_string(), cached_stats_from_value(c));
+            }
+        }
+        return;
+    }
+
+    for c in containers.iter_mut() {
+        let is_running = c
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case("running"))
+            .unwrap_or(false);
+        if !is_running {
+            continue;
+        }
+        if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
+            if let Some(st) = cache.get(id) {
+                apply_cached_stats(c, st);
+            }
+        }
+    }
+}
+
+fn cached_stats_from_value(c: &Value) -> CachedStats {
+    CachedStats {
+        cpu_percent: c.get("cpuPercent").and_then(|v| v.as_f64()),
+        cpu_text: c
+            .get("cpuText")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        mem_usage_text: c
+            .get("memUsageText")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        mem_percent: c.get("memPercent").and_then(|v| v.as_f64()),
+        net_io: c
+            .get("netIo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        block_io: c
+            .get("blockIo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        pids: c.get("pids").and_then(|v| v.as_i64()),
+    }
+}
+
+fn apply_cached_stats(c: &mut Value, st: &CachedStats) {
+    if let Some(obj) = c.as_object_mut() {
+        obj.insert("cpuPercent".into(), json!(st.cpu_percent));
+        obj.insert("cpuText".into(), json!(st.cpu_text));
+        obj.insert("memUsageText".into(), json!(st.mem_usage_text));
+        obj.insert("memPercent".into(), json!(st.mem_percent));
+        obj.insert("netIo".into(), json!(st.net_io));
+        obj.insert("blockIo".into(), json!(st.block_io));
+        obj.insert("pids".into(), json!(st.pids));
+    }
+}
+
 pub struct DockerState {
     runtime: Mutex<Option<String>>,
     cached_stats: Mutex<HashMap<String, CachedStats>>,
-    poll_interval_secs: Mutex<f64>,
+    snapshot_memory: Mutex<SnapshotMemory>,
+    collect_lock: Mutex<()>,
+    refresh_signal: Mutex<RefreshSignal>,
+    refresh_cv: Condvar,
     disk_path: Mutex<Option<String>>,
     monitoring: Once,
-    event_dirty: AtomicBool,
 }
 
 impl DockerState {
@@ -36,10 +214,12 @@ impl DockerState {
         Arc::new(Self {
             runtime: Mutex::new(detect_container_runtime()),
             cached_stats: Mutex::new(HashMap::new()),
-            poll_interval_secs: Mutex::new(5.0),
+            snapshot_memory: Mutex::new(SnapshotMemory::default()),
+            collect_lock: Mutex::new(()),
+            refresh_signal: Mutex::new(RefreshSignal::default()),
+            refresh_cv: Condvar::new(),
             disk_path: Mutex::new(None),
             monitoring: Once::new(),
-            event_dirty: AtomicBool::new(false),
         })
     }
 
@@ -53,34 +233,109 @@ impl DockerState {
 
     pub fn set_poll_interval(&self, secs: f64) {
         let clamped = secs.clamp(2.0, 300.0);
-        *self
-            .poll_interval_secs
+        let mut sig = self
+            .refresh_signal
             .lock()
-            .expect("poll interval secs mutex poisoned") = clamped;
-    }
-
-    pub fn poll_interval(&self) -> f64 {
-        *self
-            .poll_interval_secs
-            .lock()
-            .expect("poll interval secs mutex poisoned")
+            .expect("refresh signal mutex poisoned");
+        sig.poll_interval_secs = clamped;
+        self.refresh_cv.notify_one();
     }
 
     pub fn configure_monitoring(self: &Arc<Self>, disk_path: Option<&str>) {
         let path = disk_path.filter(|p| p.starts_with('/') && !p.contains('\0'));
         let mut current = self.disk_path.lock().expect("disk path mutex poisoned");
-        if current.as_deref() != path {
+        let changed = current.as_deref() != path;
+        if changed {
             *current = path.map(String::from);
-            if self.monitoring.is_completed() {
-                self.event_dirty.store(true, Ordering::SeqCst);
-            }
         }
         drop(current);
+        if changed && self.monitoring.is_completed() {
+            self.request_refresh(false, "configure");
+        }
         // Wait for the project folder before taking the first reading.
         self.monitoring.call_once(|| self.spawn_background_loops());
     }
 
+    pub fn request_manual_refresh(self: &Arc<Self>) {
+        if self.monitoring.is_completed() {
+            self.request_refresh(true, "manual");
+        } else {
+            let d = Arc::clone(self);
+            thread::spawn(move || d.push_host_containers(true, "manual"));
+        }
+    }
+
+    fn request_refresh(&self, include_stats: bool, reason: &'static str) {
+        let mut sig = self
+            .refresh_signal
+            .lock()
+            .expect("refresh signal mutex poisoned");
+        sig.immediate = true;
+        sig.include_stats |= include_stats;
+        sig.reason = reason;
+        self.refresh_cv.notify_one();
+    }
+
+    fn mark_docker_event(&self) {
+        let mut sig = self
+            .refresh_signal
+            .lock()
+            .expect("refresh signal mutex poisoned");
+        sig.event_at.get_or_insert_with(Instant::now);
+        self.refresh_cv.notify_one();
+    }
+
+    fn wait_for_next_refresh(&self, last_poll: Instant) -> Option<(bool, &'static str)> {
+        let mut sig = self
+            .refresh_signal
+            .lock()
+            .expect("refresh signal mutex poisoned");
+        while !SHUTDOWN.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            if sig.immediate {
+                let include_stats = sig.include_stats;
+                let reason = sig.reason;
+                sig.immediate = false;
+                sig.include_stats = false;
+                sig.event_at = None;
+                return Some((include_stats, reason));
+            }
+
+            let poll_due = last_poll + Duration::from_secs_f64(sig.poll_interval_secs.max(2.0));
+            if now >= poll_due {
+                sig.event_at = None;
+                return Some((true, "poll"));
+            }
+
+            let mut next_wake = poll_due;
+            if let Some(ev_at) = sig.event_at {
+                let ev_due = ev_at + Duration::from_millis(EVENT_DEBOUNCE_MS);
+                if now >= ev_due {
+                    sig.event_at = None;
+                    return Some((false, "docker_event"));
+                }
+                if ev_due < next_wake {
+                    next_wake = ev_due;
+                }
+            }
+
+            let wait = next_wake
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(150));
+            let (guard, _) = self
+                .refresh_cv
+                .wait_timeout(sig, wait)
+                .expect("refresh signal mutex poisoned");
+            sig = guard;
+        }
+        None
+    }
+
     pub fn push_host_containers(&self, include_stats: bool, reason: &str) {
+        let _guard = self
+            .collect_lock
+            .lock()
+            .expect("collect lock mutex poisoned");
         let disk_path = self
             .disk_path
             .lock()
@@ -88,72 +343,20 @@ impl DockerState {
             .clone();
         let host = collect_host_metrics(disk_path.as_deref());
         let rt = self.runtime_name();
-        let (rt_status, mut containers) = collect_containers(rt.as_deref(), include_stats);
+        let collected = collect_containers(rt.as_deref(), include_stats);
 
+        let mut memory = self
+            .snapshot_memory
+            .lock()
+            .expect("snapshot memory mutex poisoned");
         let mut cache = self
             .cached_stats
             .lock()
             .expect("cached stats mutex poisoned");
-        if include_stats {
-            cache.clear();
-            for c in &containers {
-                if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
-                    cache.insert(
-                        id.to_string(),
-                        CachedStats {
-                            cpu_percent: c.get("cpuPercent").and_then(|v| v.as_f64()),
-                            cpu_text: c
-                                .get("cpuText")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("—")
-                                .to_string(),
-                            mem_usage_text: c
-                                .get("memUsageText")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("—")
-                                .to_string(),
-                            mem_percent: c.get("memPercent").and_then(|v| v.as_f64()),
-                            net_io: c
-                                .get("netIo")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("—")
-                                .to_string(),
-                            block_io: c
-                                .get("blockIo")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("—")
-                                .to_string(),
-                            pids: c.get("pids").and_then(|v| v.as_i64()),
-                        },
-                    );
-                }
-            }
-        } else {
-            for c in &mut containers {
-                let is_running = c
-                    .get("state")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.eq_ignore_ascii_case("running"))
-                    .unwrap_or(false);
-                if !is_running {
-                    continue;
-                }
-                if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
-                    if let Some(st) = cache.get(id) {
-                        if let Some(obj) = c.as_object_mut() {
-                            obj.insert("cpuPercent".into(), json!(st.cpu_percent));
-                            obj.insert("cpuText".into(), json!(st.cpu_text));
-                            obj.insert("memUsageText".into(), json!(st.mem_usage_text));
-                            obj.insert("memPercent".into(), json!(st.mem_percent));
-                            obj.insert("netIo".into(), json!(st.net_io));
-                            obj.insert("blockIo".into(), json!(st.block_io));
-                            obj.insert("pids".into(), json!(st.pids));
-                        }
-                    }
-                }
-            }
-        }
+        let (rt_status, containers) =
+            memory.resolve(collected.runtime.as_deref(), collected.outcome, &mut cache);
         drop(cache);
+        drop(memory);
 
         send(&json!({
             "type": "host_containers",
@@ -217,7 +420,7 @@ impl DockerState {
                                 continue;
                             }
                         }
-                        s1.event_dirty.store(true, Ordering::SeqCst);
+                        s1.mark_docker_event();
                     }
                 }
 
@@ -227,33 +430,16 @@ impl DockerState {
             }
         });
 
-        // 2. Event burst debouncer (250ms)
+        // 2. Single serialized collector loop for periodic polls, events and manual refreshes
         let s2 = Arc::clone(self);
         thread::spawn(move || {
-            while !SHUTDOWN.load(Ordering::SeqCst) {
-                if s2.event_dirty.swap(false, Ordering::SeqCst) {
-                    sleep_interruptible(Duration::from_millis(250));
-                    s2.event_dirty.store(false, Ordering::SeqCst);
-                    if !SHUTDOWN.load(Ordering::SeqCst) {
-                        s2.push_host_containers(false, "docker_event");
-                    }
-                } else {
-                    thread::sleep(Duration::from_millis(120));
+            s2.push_host_containers(true, "startup");
+            let mut last_poll = Instant::now();
+            while let Some((include_stats, reason)) = s2.wait_for_next_refresh(last_poll) {
+                s2.push_host_containers(include_stats, reason);
+                if include_stats {
+                    last_poll = Instant::now();
                 }
-            }
-        });
-
-        // 3. Periodic stats + host telemetry loop
-        let s3 = Arc::clone(self);
-        thread::spawn(move || {
-            s3.push_host_containers(true, "startup");
-            while !SHUTDOWN.load(Ordering::SeqCst) {
-                let wait_secs = s3.poll_interval().max(2.0);
-                sleep_interruptible(Duration::from_secs_f64(wait_secs));
-                if SHUTDOWN.load(Ordering::SeqCst) {
-                    break;
-                }
-                s3.push_host_containers(true, "poll");
             }
         });
     }
@@ -605,24 +791,27 @@ fn health_rank(h: &str) -> u8 {
     }
 }
 
-fn collect_containers(runtime: Option<&str>, include_stats: bool) -> (Value, Vec<Value>) {
+fn ps_args(runtime: &str) -> [&'static str; 5] {
+    let format = if runtime == "docker" {
+        DOCKER_PS_FORMAT
+    } else {
+        "{{json .}}"
+    };
+    ["ps", "-a", "--no-trunc", "--format", format]
+}
+
+fn collect_containers(runtime: Option<&str>, include_stats: bool) -> ContainerCollection {
     let Some(rt) = runtime else {
-        return (
-            json!({
-                "available": false,
-                "runtime": Value::Null,
-                "error": "Neither docker nor podman was found on the remote host.",
-            }),
-            Vec::new(),
-        );
+        return ContainerCollection {
+            runtime: None,
+            outcome: CollectOutcome::Failed(
+                "Neither docker nor podman was found on the remote host.".to_string(),
+            ),
+        };
     };
 
-    let (rc, ps_out, ps_err) = run_cmd(
-        rt,
-        &["ps", "-a", "--no-trunc", "--format", "{{json .}}"],
-        12,
-        None,
-    );
+    let args = ps_args(rt);
+    let (rc, ps_out, ps_err) = run_cmd(rt, &args, PS_TIMEOUT_SECS, None);
     if rc != 0 {
         let msg = if !ps_err.trim().is_empty() {
             ps_err.trim().to_string()
@@ -631,10 +820,15 @@ fn collect_containers(runtime: Option<&str>, include_stats: bool) -> (Value, Vec
         } else {
             "Failed to query container runtime".to_string()
         };
-        return (
-            json!({ "available": false, "runtime": rt, "error": msg }),
-            Vec::new(),
-        );
+        let outcome = if rc == 124 {
+            CollectOutcome::TimedOut(msg)
+        } else {
+            CollectOutcome::Failed(msg)
+        };
+        return ContainerCollection {
+            runtime: Some(rt.to_string()),
+            outcome,
+        };
     }
 
     let ps_rows = parse_json_lines(&ps_out);
@@ -670,6 +864,7 @@ fn collect_containers(runtime: Option<&str>, include_stats: bool) -> (Value, Vec
     }
 
     let mut stats_by_id: HashMap<String, Value> = HashMap::new();
+    let mut stats_fresh = include_stats && running_ids.is_empty();
     if include_stats && !running_ids.is_empty() {
         let mut args: Vec<&str> = vec![
             "stats",
@@ -681,6 +876,7 @@ fn collect_containers(runtime: Option<&str>, include_stats: bool) -> (Value, Vec
         args.extend(running_ids.iter().map(|s| s.as_str()));
         let (src, sout, _) = run_cmd(rt, &args, 15, None);
         if src == 0 {
+            stats_fresh = true;
             for row in parse_json_lines(&sout) {
                 if let Some(cid) = row
                     .get("ID")
@@ -830,10 +1026,13 @@ fn collect_containers(runtime: Option<&str>, include_stats: bool) -> (Value, Vec
         ha.cmp(&hb).then_with(|| na.cmp(nb))
     });
 
-    (
-        json!({ "available": true, "runtime": rt, "error": Value::Null }),
-        containers,
-    )
+    ContainerCollection {
+        runtime: Some(rt.to_string()),
+        outcome: CollectOutcome::Ready {
+            containers,
+            stats_fresh,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -859,5 +1058,104 @@ mod tests {
         assert!(host["diskUsedPercent"].is_null());
         assert!(host["diskMount"].is_null());
         assert_eq!(host["diskSummary"], "—");
+    }
+
+    #[test]
+    fn docker_ps_args_omit_size_and_full_json_template() {
+        let docker_args = ps_args("docker");
+        assert_eq!(docker_args[0..4], ["ps", "-a", "--no-trunc", "--format"]);
+        assert_ne!(docker_args[4], "{{json .}}");
+        assert!(!docker_args[4].contains(".Size"));
+        assert!(docker_args[4].contains("{{json .ID}}"));
+        assert!(docker_args[4].contains("{{json .Labels}}"));
+
+        let podman_args = ps_args("podman");
+        assert_eq!(
+            podman_args,
+            ["ps", "-a", "--no-trunc", "--format", "{{json .}}"]
+        );
+    }
+
+    #[test]
+    fn transient_timeout_preserves_last_containers_until_repeated() {
+        let mut memory = SnapshotMemory::default();
+        let mut cache = HashMap::new();
+        let initial = vec![json!({
+            "id": "c1",
+            "state": "running",
+            "cpuPercent": 1.5,
+            "cpuText": "1.50%",
+            "memUsageText": "10MiB / 1GiB",
+            "memPercent": 1.0,
+            "netIo": "1kB / 1kB",
+            "blockIo": "0B / 0B",
+            "pids": 4,
+        })];
+
+        let (rt, list) = memory.resolve(
+            Some("docker"),
+            CollectOutcome::Ready {
+                containers: initial.clone(),
+                stats_fresh: true,
+            },
+            &mut cache,
+        );
+        assert_eq!(rt["available"], true);
+        assert_eq!(list.len(), 1);
+        assert!(cache.contains_key("c1"));
+
+        // First timeout keeps prior containers and cached stats.
+        let (rt, list) = memory.resolve(
+            Some("docker"),
+            CollectOutcome::TimedOut("Command timed out after 20s".to_string()),
+            &mut cache,
+        );
+        assert_eq!(rt["available"], true);
+        assert_eq!(list, initial);
+        assert!(cache.contains_key("c1"));
+
+        // Consecutive timeout reports runtime unavailable.
+        let (rt, list) = memory.resolve(
+            Some("docker"),
+            CollectOutcome::TimedOut("Command timed out after 20s".to_string()),
+            &mut cache,
+        );
+        assert_eq!(rt["available"], false);
+        assert_eq!(rt["error"], "Command timed out after 20s");
+        assert!(list.is_empty());
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn initial_timeout_and_non_timeout_errors_report_unavailable_immediately() {
+        let mut memory = SnapshotMemory::default();
+        let mut cache = HashMap::new();
+
+        // No prior snapshot -> first timeout reports unavailable immediately.
+        let (rt, list) = memory.resolve(
+            Some("docker"),
+            CollectOutcome::TimedOut("Command timed out after 20s".to_string()),
+            &mut cache,
+        );
+        assert_eq!(rt["available"], false);
+        assert!(list.is_empty());
+
+        // Populate a valid snapshot, then hit a non-timeout daemon error.
+        let _ = memory.resolve(
+            Some("docker"),
+            CollectOutcome::Ready {
+                containers: vec![json!({ "id": "c1", "state": "running" })],
+                stats_fresh: true,
+            },
+            &mut cache,
+        );
+        let (rt, list) = memory.resolve(
+            Some("docker"),
+            CollectOutcome::Failed("Cannot connect to the Docker daemon".to_string()),
+            &mut cache,
+        );
+        assert_eq!(rt["available"], false);
+        assert_eq!(rt["error"], "Cannot connect to the Docker daemon");
+        assert!(list.is_empty());
     }
 }
