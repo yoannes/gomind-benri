@@ -176,6 +176,7 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
   };
   return {
     title: parseFieldMapping(fields.title, 'title'),
+    description: optionalField('description'),
     status: parseFieldMapping(fields.status, 'status'),
     assignee: optionalField('assignee'),
     priority: optionalField('priority'),

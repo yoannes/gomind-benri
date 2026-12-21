@@ -331,6 +331,32 @@ describe('benri.yaml workflow parser & task matcher', () => {
     expect(tasks[0].commentSubjects).toEqual(['comment:EX-91-2']);
   });
 
+  it('reads a configured description in its own locale and respects disabled fields', () => {
+    for (const mapping of ['{ predicate: details, locale: pt }', 'false']) {
+      const parsed = parseWorkflowYaml(`gomind:
+  collection: board
+  fields:
+    title: summary
+    description: ${mapping}
+    status: phase`);
+      if (!parsed.ok) throw new Error(parsed.error);
+      const [task] = buildTasksFromFactRows(
+        [
+          { ref: 'a', subject: 'task:Item', predicate: 'summary', object: 'Summary' },
+          {
+            ref: 'b',
+            subject: 'task:Item',
+            predicate: 'details',
+            object: '{"en":"Test","pt":"Teste"}',
+          },
+        ],
+        parsed.config
+      );
+      expect(task.title).toBe('Summary');
+      expect(task.description).toBe(mapping === 'false' ? undefined : 'Teste');
+    }
+  });
+
   it('defaults gomind.fields.dependsOn to depends_on and blocked_by and extracts dependency task IDs', () => {
     const defaultParsed = parseWorkflowYaml('version: 1\ngomind:\n  collection: tasks\n');
     expect(defaultParsed.ok).toBe(true);

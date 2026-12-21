@@ -17,7 +17,7 @@ import {
   matchTaskToWorkspace,
   parseWorkflowYaml,
 } from '../../src/shared/workflow';
-import type { GomindAuthService } from './gomind-auth';
+import { type GomindAuthService, normalizeMcpUrl } from './gomind-auth';
 import {
   buildTasksFromFactRows,
   commentSequence,
@@ -73,11 +73,25 @@ interface RepoWorkflowCacheEntry {
   error: string | null;
 }
 
+interface TaskScope {
+  key: string;
+  comments: Map<string, Map<string, GomindTaskComment>>;
+}
+
+function commentsFor(scope: TaskScope, { gomind }: WorkflowConfig) {
+  const key = JSON.stringify([gomind.collection, gomind.fields.comments]);
+  let comments = scope.comments.get(key);
+  if (!comments) {
+    comments = new Map();
+    scope.comments.set(key, comments);
+  }
+  return comments;
+}
+
 export class GomindTasksService {
   private readonly snapshots = new Map<string, ProjectTasksSnapshot>();
   private readonly inflight = new Map<string, Promise<ProjectTasksSnapshot>>();
-  // Append-only comment cache keyed by `${projectId}:${collection}:${commentSubject}`
-  private readonly commentCache = new Map<string, GomindTaskComment>();
+  private readonly scopes = new Map<string, TaskScope>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** Repository benri.yaml, filled before a project with no saved copy is treated as unconfigured. */
   private readonly repoWorkflow = new Map<string, RepoWorkflowCacheEntry>();
@@ -98,22 +112,34 @@ export class GomindTasksService {
     this.onUpdate = onUpdate;
   }
 
-  private commentKey(projectId: string, collection: string, subject: string): string {
-    return `${projectId}:${collection}:${subject}`;
+  private clearScope(id: string) {
+    this.cancelTimer(id);
+    this.scopes.delete(id);
+    this.snapshots.delete(id);
+    this.inflight.delete(id);
+    this.repoWorkflow.delete(id);
+    this.repoWorkflowLoads.delete(id);
   }
 
-  private getProjectCommentMap(
-    projectId: string,
-    collection: string
-  ): Map<string, GomindTaskComment> {
-    const prefix = `${projectId}:${collection}:`;
-    const map = new Map<string, GomindTaskComment>();
-    for (const [k, v] of this.commentCache.entries()) {
-      if (k.startsWith(prefix)) {
-        map.set(k.slice(prefix.length), v);
-      }
-    }
-    return map;
+  // A project ID survives edits, sign-out and sign-in as a different user.
+  // Keep the object identity too, so a late read cannot outlive a switch back.
+  private scopeFor(project: ProjectConfig): TaskScope {
+    const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
+    const key = JSON.stringify([
+      project.updatedAt,
+      project.gomind,
+      auth.connected,
+      auth.mcpUrl,
+      auth.clientId,
+      auth.user?.id,
+    ]);
+    const previous = this.scopes.get(project.id);
+    if (previous?.key === key) return previous;
+    if (previous) this.clearScope(project.id);
+    const scope = { key, comments: new Map<string, Map<string, GomindTaskComment>>() };
+    this.scopes.set(project.id, scope);
+    if (previous) this.onUpdate(this.emptySnapshot(project));
+    return scope;
   }
 
   private resolveConfig(project: ProjectConfig): {
@@ -133,6 +159,7 @@ export class GomindTasksService {
   }
 
   private async readRepoIntoCache(project: ProjectConfig): Promise<void> {
+    const scope = this.scopes.get(project.id);
     let entry: RepoWorkflowCacheEntry;
     try {
       const res = await readRepoWorkflow(project);
@@ -143,7 +170,7 @@ export class GomindTasksService {
     } catch (err) {
       entry = { yaml: null, error: err instanceof Error ? err.message : String(err) };
     }
-    if (!this.getProjects().some((item) => item.id === project.id)) return;
+    if (this.scopes.get(project.id) !== scope || !this.getProjects().includes(project)) return;
     this.repoWorkflow.set(project.id, entry);
   }
 
@@ -169,10 +196,14 @@ export class GomindTasksService {
   }
 
   getSnapshot(project: ProjectConfig): ProjectTasksSnapshot {
+    this.scopeFor(project);
     const existing = this.snapshots.get(project.id);
     if (existing) return existing;
     this.kickRepoWorkflow(project);
+    return this.emptySnapshot(project);
+  }
 
+  private emptySnapshot(project: ProjectConfig): ProjectTasksSnapshot {
     const { config, error } = this.resolveConfig(project);
     return {
       projectId: project.id,
@@ -271,10 +302,11 @@ export class GomindTasksService {
     tasks: GomindTaskInfo[];
     error: string | null;
   }> {
+    const scope = this.scopeFor(project);
     if (!project.workflowYaml?.trim() && !this.repoWorkflow.has(project.id)) {
       await this.refreshRepoWorkflow(project);
     }
-    let snap = this.snapshots.get(project.id) ?? this.getSnapshot(project);
+    let snap = this.getSnapshot(project);
     const activeConfig = this.resolveConfig(project).config ?? snap.config;
     const predicates = activeConfig?.gomind.fields.dependsOn?.predicates ?? [];
     if (!activeConfig || predicates.length === 0) {
@@ -323,7 +355,8 @@ export class GomindTasksService {
       tasks = snap.tasks.map((item) =>
         item.subject === task.subject ? { ...item, dependsOn } : item
       );
-      this.publishSnapshot({ ...snap, tasks });
+      if (this.scopes.get(project.id) === scope && this.snapshots.get(project.id) === snap)
+        this.publishSnapshot({ ...snap, tasks });
     }
     return {
       checkedGomind: true,
@@ -350,16 +383,10 @@ export class GomindTasksService {
     const projects = this.getProjects();
     const activeIds = new Set(projects.map((p) => p.id));
 
-    for (const [id, timer] of this.timers.entries()) {
-      if (!activeIds.has(id)) {
-        clearTimeout(timer);
-        this.timers.delete(id);
-        this.snapshots.delete(id);
-      }
+    for (const id of this.scopes.keys()) {
+      if (!activeIds.has(id)) this.clearScope(id);
     }
-    for (const id of this.repoWorkflow.keys()) {
-      if (!activeIds.has(id)) this.repoWorkflow.delete(id);
-    }
+    for (const project of projects) this.scopeFor(project);
 
     if (!this.autoRefresh) return;
 
@@ -545,12 +572,13 @@ export class GomindTasksService {
     };
   }
 
-  private async fetchTasks(project: ProjectConfig, config: WorkflowConfig) {
+  private async fetchTasks(project: ProjectConfig, config: WorkflowConfig, scope: TaskScope) {
     const fields = config.gomind.fields;
     const predicates = Array.from(
       new Set(
         [
           fields.title.predicate,
+          fields.description?.predicate,
           fields.status.predicate,
           fields.assignee?.predicate,
           fields.priority?.predicate,
@@ -584,6 +612,7 @@ export class GomindTasksService {
         },
         project.gomind?.mcpUrl
       );
+      if (this.scopes.get(project.id) !== scope) return [];
       const rows = normalizeRecalledFacts(parsed);
       allRows.push(...rows);
       if (rows.length < pageSize) break;
@@ -610,7 +639,7 @@ export class GomindTasksService {
       allRows.push(...normalizeRecalledFacts(parsed));
     }
 
-    const commentMap = this.getProjectCommentMap(project.id, config.gomind.collection);
+    const commentMap = commentsFor(scope, config);
     return buildTasksFromFactRows(allRows, config, commentMap);
   }
 
@@ -620,10 +649,11 @@ export class GomindTasksService {
     return snap;
   }
 
-  private async syncConfigured(project: ProjectConfig, config: WorkflowConfig) {
+  private async syncConfigured(project: ProjectConfig, config: WorkflowConfig, scope: TaskScope) {
     const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
 
-    const prev = this.snapshots.get(project.id);
+    const saved = this.snapshots.get(project.id);
+    const prev = isDeepStrictEqual(saved?.config, config) ? saved : undefined;
 
     const snapshot: ProjectTasksSnapshot = {
       projectId: project.id,
@@ -635,17 +665,21 @@ export class GomindTasksService {
       syncing: false,
       error: null,
     };
-    if (!auth.connected)
+    if (
+      !auth.connected ||
+      (project.gomind?.mcpUrl && auth.mcpUrl !== normalizeMcpUrl(project.gomind.mcpUrl))
+    )
       return this.publishSnapshot({
         ...snapshot,
         error: 'Gomind MCP is not connected for this project.',
       });
-    if (prev) this.publishSnapshot({ ...prev, syncing: true, config });
+    this.publishSnapshot({ ...snapshot, syncing: true });
     try {
-      const tasks = await this.fetchTasks(project, config);
-
+      const tasks = await this.fetchTasks(project, config, scope);
+      if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       return this.publishSnapshot({ ...snapshot, tasks, fetchedAt: new Date().toISOString() });
     } catch (err) {
+      if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       return this.publishSnapshot({
         ...snapshot,
         error: err instanceof Error ? err.message : String(err),
@@ -654,6 +688,7 @@ export class GomindTasksService {
   }
 
   async syncProject(project: ProjectConfig): Promise<ProjectTasksSnapshot> {
+    const scope = this.scopeFor(project);
     const existingInflight = this.inflight.get(project.id);
     if (existingInflight) return existingInflight;
 
@@ -661,6 +696,7 @@ export class GomindTasksService {
     runPromise = (async () => {
       if (!project.workflowYaml?.trim()) {
         await this.refreshRepoWorkflow(project);
+        if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       }
       const { config, error: parseError } = this.resolveConfig(project);
       if (!config) {
@@ -677,13 +713,11 @@ export class GomindTasksService {
         return this.publishSnapshot(snap);
       }
 
-      return this.syncConfigured(project, config);
+      return this.syncConfigured(project, config, scope);
     })().finally(() => {
       if (this.inflight.get(project.id) === runPromise) {
         this.inflight.delete(project.id);
-      }
-      if (this.autoRefresh) {
-        this.scheduleNext(project.id);
+        if (this.autoRefresh) this.scheduleNext(project.id);
       }
     });
 
@@ -707,7 +741,8 @@ export class GomindTasksService {
 
   async getTaskComments(
     project: ProjectConfig,
-    taskId: string
+    taskId: string,
+    mode?: 'recent'
   ): Promise<{ ok: boolean; comments: GomindTaskComment[]; error: string | null }> {
     const { config, error } = this.resolveConfig(project);
     if (!config) {
@@ -716,6 +751,8 @@ export class GomindTasksService {
 
     try {
       const collection = config.gomind.collection;
+      const scope = this.scopeFor(project);
+      const cache = commentsFor(scope, config);
       const snap = this.snapshots.get(project.id);
       const cCfg = config.gomind.fields.comments;
       if (!cCfg) return { ok: true, comments: [], error: null };
@@ -748,9 +785,9 @@ export class GomindTasksService {
       ).reverse();
       if (sequence) commentSubjects.sort(sequence.compare);
 
-      const missing = commentSubjects.filter(
-        (subj) => !this.commentCache.has(this.commentKey(project.id, collection, subj))
-      );
+      if (this.scopes.get(project.id) !== scope) throw new Error('The project changed.');
+      const requested = mode === 'recent' ? commentSubjects.slice(-3) : commentSubjects;
+      const missing = requested.filter((subj) => !cache.has(subj));
 
       // Fetch uncached comments in parallel (append-only, cached thereafter)
       await Promise.all(
@@ -774,7 +811,7 @@ export class GomindTasksService {
               createdAt = f.object.trim() || null;
             }
           }
-          this.commentCache.set(this.commentKey(project.id, collection, subj), {
+          cache.set(subj, {
             subject: subj,
             index: sequence?.index(subj) ?? 0,
             body,
@@ -784,11 +821,12 @@ export class GomindTasksService {
         })
       );
 
-      const comments = commentSubjects
-        .map((subj) => this.commentCache.get(this.commentKey(project.id, collection, subj)))
+      if (this.scopes.get(project.id) !== scope) throw new Error('The project changed.');
+      const comments = requested
+        .map((subj) => cache.get(subj))
         .filter((c): c is GomindTaskComment => Boolean(c));
 
-      if (snap && task) {
+      if (snap && this.snapshots.get(project.id) === snap) {
         const latestComment = comments[comments.length - 1] ?? null;
         const updatedSnap: ProjectTasksSnapshot = {
           ...snap,
@@ -1009,6 +1047,8 @@ export class GomindTasksService {
 
     try {
       const collection = config.gomind.collection;
+      const scope = this.scopeFor(project);
+      const cache = commentsFor(scope, config);
       const snap = this.snapshots.get(project.id);
       const cCfg = config.gomind.fields.comments;
       const sequence = commentSequence(cCfg?.subjectPattern ?? null, req.taskId);
@@ -1081,9 +1121,9 @@ export class GomindTasksService {
         author: cCfg.authorPredicate ? author : null,
         createdAt: cCfg.createdAtPredicate ? today : null,
       };
-      this.commentCache.set(this.commentKey(project.id, collection, commentSubject), comment);
+      cache.set(commentSubject, comment);
 
-      if (snap) {
+      if (snap && this.scopes.get(project.id) === scope) {
         const nextSnap: ProjectTasksSnapshot = {
           ...snap,
           tasks: snap.tasks.map((t) =>

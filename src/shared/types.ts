@@ -226,6 +226,7 @@ export interface WorkflowConfig {
     taskIdPattern: string;
     fields: {
       title: WorkflowFieldMapping;
+      description: WorkflowFieldMapping | null;
       status: WorkflowFieldMapping;
       assignee: WorkflowFieldMapping | null;
       priority: WorkflowFieldMapping | null;
@@ -293,6 +294,7 @@ export interface GomindTaskInfo {
   id: string;
   subject: string;
   title: string;
+  description?: string;
   status: string | null;
   lifecycle: TaskLifecycleBucket;
   assignee: string | null;
@@ -1069,7 +1071,8 @@ export interface BenriApi {
   removeWorkspace: (request: WorkspaceRemoveRequest) => Promise<WorkspaceRemoveResult>;
   getTaskComments: (
     projectId: string,
-    taskId: string
+    taskId: string,
+    mode?: 'recent'
   ) => Promise<{ ok: boolean; comments: GomindTaskComment[]; error: string | null }>;
   updateTaskStatus: (
     req: TaskStatusUpdateRequest

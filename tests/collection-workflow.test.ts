@@ -61,8 +61,9 @@ gomind:
       : facts.filter((row) => row.subject === subject);
     return { parsed: { facts: rows } };
   });
+  const user = { id: 'one' };
   const auth = {
-    getStatus: () => ({ connected: true }),
+    getStatus: () => ({ connected: true, user }),
     ensureUserInfo: async () => null,
     callTool,
   };
@@ -74,7 +75,7 @@ gomind:
   service.setAutoRefresh(false);
   const writes = () =>
     callTool.mock.calls.filter(([, tool]) => ['remember', 'update'].includes(tool));
-  return { project, service, callTool, writes };
+  return { project, service, callTool, writes, user };
 }
 
 const request = { projectId: 'p', taskId: 'Mix_42', text: 'New message' };
@@ -149,6 +150,41 @@ describe('collection-specific workflows', () => {
     expect(result.comments[0]).toMatchObject({ body: 'Plain text', subject: note });
     expect((await service.addTaskComment(project, request)).ok).toBe(false);
     expect(writes()).toHaveLength(0);
+  });
+
+  it('drops cached comment bodies and late task reads across account changes', async () => {
+    const { project, service, user, callTool } = setup(`${mapping}null`);
+    await service.syncProject(project);
+    const first = await service.getTaskComments(project, request.taskId, 'recent');
+    expect(first.comments[0]?.body).toBe('Plain text');
+
+    const pending = service.syncProject(project);
+    user.id = 'two';
+    service.syncSchedules();
+    expect((await pending).tasks).toEqual([]);
+    expect(service.getSnapshot(project).tasks).toEqual([]);
+    expect((await service.getTaskComments(project, request.taskId, 'recent')).ok).toBe(false);
+    await service.syncProject(project);
+    callTool.mockImplementation(async (_id, _tool, args) => ({
+      parsed: {
+        facts:
+          args.query === note
+            ? [{ subject: note, predicate: 'message', object: 'Second account' }]
+            : facts.filter((row) => row.subject === subject),
+      },
+    }));
+    const second = await service.getTaskComments(project, request.taskId, 'recent');
+    expect(second.comments[0]?.body).toBe('Second account');
+  });
+
+  it('does not publish a late comment response under a replacement account', async () => {
+    const { service, project, user } = setup(`${mapping}null`);
+    await service.syncProject(project);
+    const pending = service.getTaskComments(project, request.taskId, 'recent');
+    user.id = 'two';
+    service.syncSchedules();
+    expect(await pending).toMatchObject({ ok: false, comments: [] });
+    expect(service.getSnapshot(project).tasks).toEqual([]);
   });
 
   it('uses configured comment numbering, predicates and original task subject on write', async () => {

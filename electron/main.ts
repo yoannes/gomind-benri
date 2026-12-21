@@ -1379,11 +1379,24 @@ function registerIpcHandlers(history: TaskChatStore): void {
     return gomindTasks.syncProject(project);
   });
 
-  ipcMain.handle('gomind:task-comments', (_event, projectId: string, taskId: string) => {
-    const project = store.get(projectId);
-    if (!project) return { ok: false, comments: [], error: `Project not found: ${projectId}` };
-    return gomindTasks.getTaskComments(project, taskId);
-  });
+  ipcMain.handle(
+    'gomind:task-comments',
+    (event, projectId: unknown, taskId: unknown, mode: unknown) => {
+      const project =
+        isAuthorizedFrame(event) && typeof projectId === 'string' && projectId.length <= 256
+          ? store.get(projectId)
+          : null;
+      if (
+        !project ||
+        typeof taskId !== 'string' ||
+        !taskId.trim() ||
+        taskId.length > 4096 ||
+        (mode !== undefined && mode !== 'recent')
+      )
+        return { ok: false, comments: [], error: 'Select a task in the current project.' };
+      return gomindTasks.getTaskComments(project, taskId, mode);
+    }
+  );
 
   ipcMain.handle('gomind:task-update-status', (_event, req: TaskStatusUpdateRequest) => {
     const project = store.get(req.projectId);
@@ -1549,9 +1562,9 @@ function startApplication(): void {
       (url) => shell.openExternal(url),
       cipher,
       (projectId, status) => {
+        gomindTasks?.syncSchedules();
         broadcastGomindStatus(projectId, status);
         relayManager?.onProjectOwnerChanged(projectId);
-        if (status.connected) gomindTasks.syncSchedules();
       }
     );
     try {

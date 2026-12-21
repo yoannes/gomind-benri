@@ -111,8 +111,8 @@ const api: BenriApi = {
     ipcRenderer.invoke('gomind:list-collections', projectId),
   getProjectTasks: (projectId: string) => ipcRenderer.invoke('gomind:tasks-get', projectId),
   syncProjectTasks: (projectId: string) => ipcRenderer.invoke('gomind:tasks-sync', projectId),
-  getTaskComments: (projectId: string, taskId: string) =>
-    ipcRenderer.invoke('gomind:task-comments', projectId, taskId),
+  getTaskComments: (projectId, taskId, mode) =>
+    ipcRenderer.invoke('gomind:task-comments', projectId, taskId, mode),
   updateTaskStatus: (req: TaskStatusUpdateRequest) =>
     ipcRenderer.invoke('gomind:task-update-status', req),
   addTaskComment: (req: TaskCommentAddRequest) =>

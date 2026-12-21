@@ -114,6 +114,7 @@ function taskFromFacts(
 ): GomindTaskInfo {
   const fields = config.gomind.fields;
   let title = taskId;
+  let description: string | undefined;
   let status: string | null = null;
   let assignee: string | null = null;
   let priority: string | null = null;
@@ -127,6 +128,9 @@ function taskFromFacts(
     switch (f.predicate) {
       case fields.title.predicate:
         title = extractLocalizedText(f.object, fields.title.locale) || title;
+        break;
+      case fields.description?.predicate:
+        description = extractLocalizedText(f.object, fields.description?.locale) || undefined;
         break;
       case fields.status.predicate:
         status = value;
@@ -167,6 +171,7 @@ function taskFromFacts(
     id: taskId,
     subject,
     title,
+    description,
     status,
     lifecycle: getTaskLifecycleBucket(status, config),
     assignee,

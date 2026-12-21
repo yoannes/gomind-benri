@@ -44,6 +44,9 @@ gomind:
     title:
       predicate: title
       locale: en
+    description:
+      predicate: description
+      locale: en
     status:
       predicate: status
     assignee:

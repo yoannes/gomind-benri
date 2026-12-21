@@ -190,9 +190,11 @@ const WORKFLOW_FIELD_GUIDE = `Gomind tasks
 - gomind.entityType is the actual work item entity type used for recall. Determine it from the collection, independent of the collection name.
 - gomind.taskIdPattern is a case-insensitive JavaScript regex for work item subjects. Anchor it, capture the unique ID in group 1 and exclude unrelated entities. Preserve the captured spelling and case. Check it against several subjects when available. Use single quotes in YAML to preserve regex backslashes.
 
-Use the exact predicate names from the collection schema and sample facts. Set the entire field to false for unsupported assignee, priority, labels, prUrl, updatedAt or comments mappings.
+Use the exact predicate names from the collection schema and sample facts. Set the entire field to false for unsupported description, assignee, priority, labels, prUrl, updatedAt or comments mappings.
 - gomind.fields.title.predicate identifies the task title.
 - gomind.fields.title.locale selects a language key in a JSON title. Omit for plain text.
+- gomind.fields.description.predicate identifies the task description shown in the workspace overview.
+- gomind.fields.description.locale selects a language key in a JSON description. Omit for plain text.
 - gomind.fields.status.predicate identifies the current status Benri reads and updates.
 - gomind.fields.assignee.predicate identifies the assigned person.
 - gomind.fields.priority.predicate identifies the task priority.
