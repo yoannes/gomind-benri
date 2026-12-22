@@ -144,13 +144,15 @@ The host verifies the SSH member through the existing local socket. Shared
 commands still run as the host account. Only invite people you trust with
 that account's files and credentials.
 
-On an existing installation, the host can apply team access with the
-current member list to stage the new relay. A running listener keeps its
-current binary. Once all work is idle and the old listener has stopped,
-reopening the project as the host activates the staged binary and saves
-the previous version as `relay.previous`. Guests can join with the updated
-desktop to install their CLI profile. Start fresh terminals or agent turns
-after the upgrade. Check `context --json` for server capabilities.
+On an existing installation, the host can open **Project settings → Relay**
+and choose **Update relay** when jobs are idle to upload the bundled binary,
+restart the shared relay listener and save the previous version as
+`relay.previous`. Alternatively, applying team access with the current
+member list stages the new relay without stopping a running listener, and
+reopening the project as the host activates it once the old listener stops.
+Guests can join with the updated desktop to install their CLI profile. Start
+fresh terminals or agent turns after the upgrade. Check `context --json` for
+server capabilities.
 
 With `--json`, queries and progress return a single object with `version`
 set to 1, `ok` and either `result` or `code` and `error`. For `job run`,

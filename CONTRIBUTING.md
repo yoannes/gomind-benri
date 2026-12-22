@@ -109,8 +109,8 @@ manifest and lockfile updates by maintainers and Dependabot.
 
 ## Protected repository files
 
-CI checks both sides of a rename and rejects changes outside this list.
-The same rules apply to every author.
+CI checks both sides of a rename and rejects changes outside this list
+for pull requests and pushes from accounts other than the repository owner.
 
 | Allowed work | Scope |
 | --- | --- |
@@ -187,10 +187,10 @@ it. Link the issue if there is one. Include a redacted screenshot (or E2E
 evidence) for visible changes and call out workflow, protocol or saved-data
 compatibility concerns. Review every line you submit, including generated code.
 
-GitHub requires the `Desktop and relay` and `E2E (Relay and Electron)` checks
-to pass on a branch that is up to date with `main`. If `main` advances, update
-your branch and wait for CI to run again. This also applies to Dependabot pull
-requests.
+GitHub requires the `Protected files`, `Desktop and relay` and
+`E2E (Relay and Electron)` checks to pass on a branch that is up to date
+with `main`. If `main` advances, update your branch and wait for CI to
+run again. This also applies to Dependabot pull requests.
 
 By submitting a contribution you agree to license your original work under
 the [MIT License](LICENSE). Only contribute material you have permission to

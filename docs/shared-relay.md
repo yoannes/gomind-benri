@@ -116,7 +116,8 @@ account, a collection or a personal access token.
    shared checkout needs one GitHub.com `origin`, such as
    `git@github.com:team/app.git`, `ssh://git@github.com/team/app.git` or
    `https://github.com/team/app.git`. If Benri reports that the shared
-   relay needs an update, arrange a manual upgrade when jobs are idle.
+   relay needs an update, the host can open **Project settings → Relay**
+   and choose **Update relay** when jobs are idle.
 2. In **Project settings → GitHub**, check the repository. Choose **Fetch
    only**, **Fetch and push** or **Fetch, push and open pull requests**.
    This determines what **all members** can do through Benri.

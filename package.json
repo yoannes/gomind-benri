@@ -4,7 +4,7 @@
   "license": "MIT",
   "repository": "github:yoannes/gomind-benri",
   "private": true,
-  "description": "Software Factory Monitoring App for remote SSH/Tailscale containers, worktrees, and Orca terminals",
+  "description": "Open-source desktop app for building software with AI agents on a remote server",
   "main": "dist-electron/electron/main.js",
   "scripts": {
     "postinstall": "if [ -z \"$CI\" ] && [ -e .git ]; then bun run hooks:install; fi",
