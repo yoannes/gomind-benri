@@ -103,6 +103,7 @@ export function ChatComposerEditor({
   const onSubmitRef = useRef(onSubmit);
   onSubmitRef.current = onSubmit;
   const editorRef = useRef<Editor | null>(null);
+  const pendingFocusRef = useRef(false);
   const lastEmitted = useRef<{ text: string; doc?: JSONContent }>({ text: value, doc });
 
   const extensions = useMemo(
@@ -153,32 +154,41 @@ export function ChatComposerEditor({
     ref,
     () => ({
       focus: () => {
-        editor?.commands.focus();
+        if (editor && !editor.isDestroyed) {
+          pendingFocusRef.current = false;
+          editor.commands.focus();
+        } else {
+          pendingFocusRef.current = true;
+        }
       },
       insertQuote: (text: string) => {
-        if (editor?.isEditable) insertQuoteBlock(editor, text);
+        if (editor && !editor.isDestroyed && editor.isEditable) insertQuoteBlock(editor, text);
       },
     }),
     [editor]
   );
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     editor.setEditable(!readOnly, false);
     const dom = editor.view.dom;
     dom.setAttribute('aria-label', ariaLabel);
     if (readOnly) dom.setAttribute('aria-readonly', 'true');
     else dom.removeAttribute('aria-readonly');
+    if (pendingFocusRef.current) {
+      pendingFocusRef.current = false;
+      editor.commands.focus();
+    }
   }, [editor, readOnly, ariaLabel]);
 
   useEffect(() => {
-    if (!editor || !placeholder) return;
+    if (!editor || editor.isDestroyed || !placeholder) return;
     // Re-evaluate Placeholder decoration when the prompt hint switches (e.g. queue vs message).
     editor.view.dispatch(editor.state.tr.setMeta('placeholder-refresh', true));
   }, [editor, placeholder]);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (doc && doc === lastEmitted.current.doc) return;
     if (!doc && value === lastEmitted.current.text) return;
     const nextDoc = doc ?? textToChatDoc(value);
@@ -186,7 +196,7 @@ export function ChatComposerEditor({
     editor.commands.setContent(nextDoc, { emitUpdate: false });
   }, [editor, value, doc]);
 
-  if (!editor) {
+  if (!editor || editor.isDestroyed) {
     return (
       <div className="chat-editor">
         <textarea
