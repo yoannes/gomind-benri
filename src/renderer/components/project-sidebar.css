@@ -134,6 +134,7 @@
 }
 
 .sidebar-workspace-heading > svg,
+.sidebar-workspace-status,
 .sidebar-workspace-agents,
 .sidebar-workspace-terminals {
   flex: none;
@@ -201,8 +202,13 @@
   --state-color: var(--amber);
 }
 
-.sidebar-workspace [data-state="blocked"] {
+.sidebar-workspace [data-state="blocked"],
+.sidebar-workspace [data-state="removing"] {
   --state-color: var(--red);
+}
+
+.sidebar-workspace [data-state="creating"] {
+  --state-color: var(--text-muted);
 }
 
 .sidebar-workspace-status {
@@ -222,13 +228,34 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .sidebar-workspace-status[data-state="working"] svg {
+  .sidebar-workspace-status:is(
+      [data-state="working"],
+      [data-state="removing"],
+      [data-state="creating"]
+    )
+    svg {
     animation: spin 1.5s linear infinite;
   }
 }
 
-.sidebar-workspace:hover {
+.sidebar-workspace:hover:not(:disabled) {
   background: var(--bg-card);
+}
+
+.sidebar-workspace[data-creating="true"] {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.sidebar-workspace[data-creating="true"] .sidebar-workspace-name {
+  color: var(--text-secondary);
+}
+
+.sidebar-workspace-creating {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-weight: 500;
+  flex-shrink: 0;
 }
 
 .sidebar-workspace[aria-current="true"] {
@@ -239,6 +266,33 @@
   :is(.sidebar-workspace-heading > svg, .sidebar-workspace-name) {
   color: var(--accent-hover);
   font-weight: 600;
+}
+
+.sidebar-workspace[data-removing="true"] {
+  background: var(--red-soft);
+}
+
+.sidebar-workspace[data-removing="true"][aria-current="true"] {
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.35);
+}
+
+.sidebar-workspace[data-removing="true"] .sidebar-workspace-heading > svg {
+  color: var(--red);
+}
+
+.sidebar-workspace[data-removing="true"] .sidebar-workspace-name {
+  color: var(--text-secondary);
+}
+
+.sidebar-workspace[data-removing="true"][aria-current="true"] .sidebar-workspace-name {
+  color: var(--text-primary);
+}
+
+.sidebar-workspace-removing {
+  margin-left: auto;
+  color: var(--red);
+  font-weight: 500;
+  flex-shrink: 0;
 }
 
 .project-list button:focus-visible {

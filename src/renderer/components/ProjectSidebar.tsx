@@ -1,13 +1,20 @@
 import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
 import { useMemo } from 'react';
-import type { ProjectConfig, ProjectSnapshot } from '../../shared/types';
-import { findParentTask } from '../../shared/workflow';
+import type {
+  GomindTaskInfo,
+  OrcaWorkspaceInfo,
+  ProjectConfig,
+  ProjectSnapshot,
+  ProjectTasksSnapshot,
+} from '../../shared/types';
+import { findParentTask, taskWorkspaceNames } from '../../shared/workflow';
 import type { Dashboard } from '../use-dashboard';
 import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
 import { SidebarBrand } from './BenriBrand';
 import { ProjectMenu } from './ProjectMenu';
-import { SidebarWorkspace } from './SidebarWorkspace';
+import { SidebarCreatingWorkspace, SidebarWorkspace } from './SidebarWorkspace';
 import { ProjectHealthDot } from './StatusBadge';
+import type { Creation } from './use-workspace-creation';
 import './project-sidebar.css';
 
 function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; direct: boolean }) {
@@ -70,7 +77,68 @@ type SidebarState = Pick<
   | 'handleDeleteProject'
   | 'handleToggleAutoRefresh'
   | 'autoRefresh'
->;
+> & {
+  workspaceCreation: Pick<Dashboard['workspaceCreation'], 'creatingForProject'>;
+  workspaceRemoval: Pick<Dashboard['workspaceRemoval'], 'isRemoving'>;
+};
+
+interface SidebarWorkspaceEntry {
+  workspace: OrcaWorkspaceInfo;
+  taskId: string | null;
+  displayName: string;
+  parentId?: string;
+  parentTitle?: string;
+  root: boolean;
+}
+
+interface PendingSidebarCreation {
+  taskId: string;
+  displayName: string;
+  badge: string;
+}
+
+function matchesCreationTask(
+  entry: SidebarWorkspaceEntry,
+  request: Creation,
+  tasks: ProjectTasksSnapshot | null
+): boolean {
+  const id = request.taskId.toLowerCase();
+  if (entry.taskId?.toLowerCase() === id) return true;
+  if (entry.workspace.name.toLowerCase() === id) return true;
+  if (entry.workspace.branch?.toLowerCase() === id) return true;
+  if (!tasks?.config) return false;
+  const { name, branch } = taskWorkspaceNames(request.taskId, tasks.config);
+  return (
+    entry.workspace.name.toLowerCase() === name.toLowerCase() ||
+    entry.workspace.branch?.toLowerCase() === branch.toLowerCase()
+  );
+}
+
+function buildPendingCreations(
+  creations: Creation[],
+  entries: SidebarWorkspaceEntry[],
+  tasks: ProjectTasksSnapshot | null
+): { creatingWorkspaceIds: Set<string>; pendingCreations: PendingSidebarCreation[] } {
+  const creatingWorkspaceIds = new Set<string>();
+  const pendingCreations: PendingSidebarCreation[] = [];
+  const allTasks: GomindTaskInfo[] = tasks?.fetchedAt ? tasks.tasks : [];
+
+  for (const request of creations) {
+    const matched = entries.find((entry) => matchesCreationTask(entry, request, tasks));
+    if (matched) {
+      creatingWorkspaceIds.add(matched.workspace.id);
+      continue;
+    }
+    const task = allTasks.find((item) => item.id.toLowerCase() === request.taskId.toLowerCase());
+    const title = task?.title.trim();
+    const displayName = title && title !== task?.id ? title : request.taskId;
+    const badge = tasks?.config
+      ? taskWorkspaceNames(request.taskId, tasks.config).branch
+      : request.taskId;
+    pendingCreations.push({ taskId: request.taskId, displayName, badge });
+  }
+  return { creatingWorkspaceIds, pendingCreations };
+}
 
 function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard: SidebarState }) {
   const { selectedWorkspaceId, selectProject, selectWorkspace } = dashboard;
@@ -79,7 +147,7 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
   const tasks = gomind?.connected ? dashboard.tasksSnapshots[project.id] : null;
   const selected = dashboard.selectedId === project.id;
   const address = `${project.sshUser ? `${project.sshUser}@` : ''}${project.serverAddress}`;
-  const workspaces = useMemo(() => {
+  const workspaces = useMemo<SidebarWorkspaceEntry[]>(() => {
     if (!snapshot?.connected) return [];
     const allTasks = tasks?.fetchedAt ? tasks.tasks : [];
     return snapshot.workspaces.map((workspace) => {
@@ -90,9 +158,51 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
       const parentId = task?.parentId;
       const parentTitle =
         parentTask && parentTask.title !== parentTask.id ? parentTask.title : undefined;
-      return { workspace, displayName, parentId, parentTitle };
+      return {
+        workspace,
+        taskId: task?.id ?? null,
+        displayName,
+        parentId,
+        parentTitle,
+        root: isRootWorkspace(workspace, project),
+      };
     });
-  }, [snapshot, tasks]);
+  }, [snapshot, tasks, project]);
+  const creations = snapshot?.connected
+    ? dashboard.workspaceCreation.creatingForProject(project.id)
+    : [];
+  const { creatingWorkspaceIds, pendingCreations } = buildPendingCreations(
+    creations,
+    workspaces,
+    tasks
+  );
+  const firstNonRoot = workspaces.findIndex((item) => !item.root);
+  const splitAt = firstNonRoot === -1 ? workspaces.length : firstNonRoot;
+  const leadingWorkspaces = workspaces.slice(0, splitAt);
+  const trailingWorkspaces = workspaces.slice(splitAt);
+  const renderEntry = ({
+    workspace,
+    displayName,
+    parentId,
+    parentTitle,
+    root,
+  }: SidebarWorkspaceEntry) => (
+    <li key={workspace.id}>
+      <SidebarWorkspace
+        workspace={workspace}
+        displayName={displayName}
+        parentId={parentId}
+        parentTitle={parentTitle}
+        projectName={project.name}
+        root={root}
+        nowMs={dashboard.nowMs}
+        selected={selected && selectedWorkspaceId === workspace.id}
+        creating={creatingWorkspaceIds.has(workspace.id)}
+        removing={dashboard.workspaceRemoval.isRemoving(workspace.id, project.id)}
+        onSelect={() => selectWorkspace(project.id, workspace.id)}
+      />
+    </li>
+  );
 
   return (
     <li>
@@ -130,23 +240,15 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
           onDelete={() => void dashboard.handleDeleteProject(project)}
         />
       </div>
-      {workspaces.length > 0 && (
+      {(workspaces.length > 0 || pendingCreations.length > 0) && (
         <ul className="sidebar-workspaces" aria-label={`Workspaces in ${project.name}`}>
-          {workspaces.map(({ workspace, displayName, parentId, parentTitle }) => (
-            <li key={workspace.id}>
-              <SidebarWorkspace
-                workspace={workspace}
-                displayName={displayName}
-                parentId={parentId}
-                parentTitle={parentTitle}
-                projectName={project.name}
-                root={isRootWorkspace(workspace, project)}
-                nowMs={dashboard.nowMs}
-                selected={selected && selectedWorkspaceId === workspace.id}
-                onSelect={() => selectWorkspace(project.id, workspace.id)}
-              />
+          {leadingWorkspaces.map(renderEntry)}
+          {pendingCreations.map((item) => (
+            <li key={`creating:${item.taskId}`}>
+              <SidebarCreatingWorkspace {...item} />
             </li>
           ))}
+          {trailingWorkspaces.map(renderEntry)}
         </ul>
       )}
     </li>

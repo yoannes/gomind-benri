@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { parseGitWorktrees } from '../electron/services/git-worktrees';
 import { indexTerminals, parseAgents } from '../electron/services/orca-sessions';
 import { ProjectSidebar } from '../src/renderer/components/ProjectSidebar';
+import type { Creation } from '../src/renderer/components/use-workspace-creation';
 import type { ProjectConfig, ProjectSnapshot } from '../src/shared/types';
 
 function project(name: string): ProjectConfig {
@@ -49,7 +50,14 @@ function snapshot(projectId: string): ProjectSnapshot {
   };
 }
 
-function sidebar(snapshots: Record<string, ProjectSnapshot>) {
+function sidebar(
+  snapshots: Record<string, ProjectSnapshot>,
+  options: {
+    isRemoving?: (workspaceId: string | null, projectId?: string) => boolean;
+    creatingForProject?: (projectId: string) => Creation[];
+  } = {}
+) {
+  const { isRemoving = () => false, creatingForProject = () => [] } = options;
   const html = renderToStaticMarkup(
     createElement(ProjectSidebar, {
       dashboard: {
@@ -71,6 +79,8 @@ function sidebar(snapshots: Record<string, ProjectSnapshot>) {
         handleDeleteProject: async () => {},
         handleToggleAutoRefresh: async () => {},
         autoRefresh: true,
+        workspaceCreation: { creatingForProject },
+        workspaceRemoval: { isRemoving },
       },
     })
   );
@@ -178,4 +188,56 @@ it('shows a completed chat in the session count and drops stale workspaces on di
   });
   expect(sidebar({ studio })('.sidebar-workspace-terminals')).toEqual(['1']);
   expect(sidebar({ studio: { ...studio, connected: false } })('ul ul button')).toEqual([]);
+});
+
+it('shows removing feedback scoped to the matching project and workspace', () => {
+  const atlas = snapshot('atlas');
+  const studio = snapshot('studio');
+  studio.workspaces[1] = { ...atlas.workspaces[1] };
+  const labels = sidebar(
+    { atlas, studio },
+    {
+      isRemoving: (workspaceId, projectId) =>
+        projectId === 'atlas' && workspaceId === atlas.workspaces[1].id,
+    }
+  );
+  const atlasRemoving = 'ul[aria-label="Workspaces in Atlas"] button[data-removing="true"]';
+  const studioRemoving = 'ul[aria-label="Workspaces in Studio"] button[data-removing="true"]';
+  expect(labels(`${atlasRemoving} .sidebar-workspace-status`, 'data-state')).toEqual(['removing']);
+  expect(labels(`${atlasRemoving} .sidebar-workspace-removing`)).toEqual(['Removing…']);
+  expect(labels(studioRemoving)).toEqual([]);
+});
+
+it('shows a grayed-out Creating workspace item below Root and deduplicates once the worktree appears', () => {
+  const atlas = snapshot('atlas');
+  const studio = snapshot('studio');
+  const labels = sidebar(
+    { atlas, studio },
+    {
+      creatingForProject: (projectId) =>
+        projectId === 'atlas'
+          ? [
+              { projectId: 'atlas', taskId: 'GO-99' },
+              { projectId: 'atlas', taskId: 'feature' },
+            ]
+          : [],
+    }
+  );
+  const atlasRows = 'ul[aria-label="Workspaces in Atlas"] button';
+  expect(labels(`${atlasRows} .sidebar-workspace-name`)).toEqual([
+    'main',
+    'GO-99',
+    'atlas-preview',
+  ]);
+  const atlasCreating = `${atlasRows}[data-creating="true"]`;
+  expect(labels(`${atlasCreating} .sidebar-workspace-creating`)).toEqual([
+    'Creating workspace',
+    'Creating workspace',
+  ]);
+  expect(labels(`${atlasCreating} .sidebar-workspace-status`, 'data-state')).toEqual([
+    'creating',
+    'creating',
+  ]);
+  expect(labels(atlasCreating, 'disabled')).toEqual(['', '']);
+  expect(labels('ul[aria-label="Workspaces in Studio"] button[data-creating="true"]')).toEqual([]);
 });

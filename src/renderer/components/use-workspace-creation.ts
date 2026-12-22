@@ -46,7 +46,15 @@ export function useWorkspaceCreation(projectId?: string) {
     setRequests((prev) => prev.map((item) => (item === request ? { ...item, result } : item)));
     return result;
   }
-  return { requests: requests.filter((item) => item.projectId === projectId), create, dismiss };
+  return {
+    requests: requests.filter((item) => item.projectId === projectId),
+    creatingForProject: (targetProjectId: string) =>
+      requests.filter(
+        (item) => item.projectId === targetProjectId && !item.result && !item.existing
+      ),
+    create,
+    dismiss,
+  };
 }
 
 export type WorkspaceCreation = ReturnType<typeof useWorkspaceCreation>;
