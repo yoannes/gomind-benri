@@ -82,7 +82,7 @@ Benri runs `git worktree list --porcelain -z` on each refresh. If you use Orca, 
 
 Open **Project settings → Code Rules** in a saved Git project. Benri looks for Markdown files under `code-rules/` on the project server. The file browser needs Python 3.7 or later on that server. You can browse, create and edit rules without a GoMind collection or an AI account.
 
-To use a different folder, add the following optional section to `benri.yaml`. The project copy saved in Benri takes precedence over the repository copy.
+To use a different folder, add the following optional section to `benri.yaml`. The repository `benri.yaml` takes precedence over the fallback copy saved in Benri.
 
 ```yaml
 codeRules:
@@ -141,19 +141,19 @@ Benri keeps project settings in `projects.json` in its desktop app data director
 
 ## Check a workspace
 
-Select a workspace in the sidebar to open its **Overview** tab. The working tree shows the branch and changed files. Ahead and behind counts use the checkout's local view of its upstream.
+Select a workspace in the sidebar to open its **Overview** tab. When a GoMind task is linked, the sidebar shows the task title and keeps the workspace name in its label and tooltip. The working tree shows the branch and changed files. Ahead and behind counts use the checkout's local view of its upstream.
 
 **Branch commits** shows everything added since the branch started, including merge commits and the individual commits they brought in. Use **Older** and **Newer** to browse five commits at a time. Task chat gets the latest five. Merging the branch back into `main` leaves its history visible.
 
 Benri reads the starting commit from the branch's local Git reflog. If the creation entry is unavailable or the checkout started from an existing remote branch of the same name, Benri estimates the split by following the first parent of each commit on the branch and on `main` or the locally cached `origin/main`. The panel identifies estimates and reports when it can't find a starting point. On `main` or a detached checkout, **Recent commits** shows the latest five commits. Refreshing the panel doesn't fetch from a Git remote.
 
-If the [task workflow](#map-a-projects-task-workflow) links a GoMind task, the tab also shows its details, dependencies and up to three recent comments. To display a description, map `gomind.fields.description` to the corresponding predicate in your collection. It supports the same `predicate` and `locale` options as `title`.
+If the [task workflow](#map-a-projects-task-workflow) links a GoMind task, the tab also shows its details, parent or subtasks, dependencies and up to three recent comments. To display a description, map `gomind.fields.description` to the corresponding predicate in your collection. It supports the same `predicate` and `locale` options as `title`. Map `gomind.fields.parent` (for example `predicate: parent`) to show parent and subtask context on workspace cards, the sidebar, Overview, **No workspace** and Task Chat.
 
-Choose **Ask agent** in the lower right of Overview to discuss the linked task. Use the agent menu below the message box to switch between saved project agents before or between questions. Select **Manage AI providers** to set up another agent. Each reply shows which agent answered.
+Choose **Ask agent** in the lower right of Overview to discuss the linked task. Task chat requires a connected relay and a saved project account under **AI providers**. Use the agent menu below the message box to switch between saved project agents before or between questions. Select **Manage AI providers** to set up another agent. Each reply shows which agent answered.
 
 Choose **New** to start a separate conversation about the same task. Use **History** to resume a chat by its first question or delete it with the trash button. When you return to the workspace, **Ask agent** opens the conversation with the most recent reply. Closing the popup keeps drafts and pending questions active. Leaving Overview discards drafts and stops waiting for pending replies.
 
-Benri encrypts completed exchanges on this device using the operating system’s secure storage. History is separate for each GoMind user, project, workspace and task. If a save fails, a warning tells you which changes are temporary. Benri keeps up to 100 conversations per task and 200 replies per conversation, with a 4 MiB storage limit per task. It asks you to make room before reaching that limit.
+Benri encrypts completed exchanges on this device using the operating system’s secure storage. History is separate for each GoMind user, project, workspace and task. If secure storage is unavailable or a save fails, a warning tells you that recent changes will be lost when you quit Benri. Benri keeps up to 100 conversations per task and 200 replies per conversation, with a 4 MiB storage limit per task. It asks you to make room before reaching that limit.
 
 Switching agents keeps your draft and sends nothing until you submit your next question. The selected agent receives the task details, available recent comments, a Git summary when available and up to six recent exchanges from the **current conversation**, including replies from other agents. Long messages are shortened. Benri asks the agent to stay on this task and answer without making changes.
 
@@ -224,7 +224,7 @@ This maps the ID to `webLogin` and the branch to `feature/webLogin`. The first c
 
 In **Overview** or **Workspaces**, open **No workspace** and click **Create workspace** on an eligible task. If the project monitors all Orca repositories, choose a Git repository in the dropdown first.
 
-Benri uses the workflow saved in **Settings → Task workflow** when present. Otherwise it reads `benri.yaml` at the repository root. The following example uses a workflow with a `todo` status and lowercase branch names.
+Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with a `todo` status and lowercase branch names.
 
 ```yaml
 workspaceLink:
@@ -303,7 +303,7 @@ Autopilot runs an ordered sequence of repository skills, workspace waits and bui
 3. On the workspace card, choose **Autopilot** and select the flow. Check the account shown for each provider. In personal mode, choose **Server default** to use the same MCP configuration as a Server default chat in that workspace. A named Benri account has its own sign-ins. Shared projects require named accounts.
 4. Add the task and any relevant decisions under **Initial prompt / context**, then click **Start Autopilot**. Account choices apply to this run, including the evaluator and retries. They leave project settings unchanged.
 
-The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the judge checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If the judge finds a blocker, resolve it in **Open Agent Chat** and have the agent report the result. Once the chat finishes, **Recheck & continue** asks the judge to review the updated report from that chat. A pass advances the run without rerunning the skill. **Retry Step** runs the skill again, and **Continue from Step** bypasses the verdict and starts the next step.
+The relay runs the steps in order on the server, even if you close Benri. After a skill finishes successfully, the judge checks the agent's report against the expected outcome. It relies on the reported evidence, so include a test step for behavior you need to verify. If the judge finds a blocker, resolve it in **Open Agent Chat** and have the agent report the result. Once the chat finishes, **Recheck & continue** (or **Recheck Step** on the last step) asks the judge to review the updated report from that chat, ignoring bare `/mcp` sign-in turns. Benri verifies the workspace and chat have not changed; a pass advances the run without rerunning the skill. **Retry Step** runs the skill again, and **Continue from Step** bypasses the verdict and starts the next step.
 
 ### Review a branch with Code Rules
 
@@ -355,9 +355,11 @@ steps:
 
 The first skill handles coverage and local repairs. The last skill tests the exact reviewed commit without editing it. Benri asks it to flag a confirmed branch failure with a final line of `BENRI_REVIEW_BRANCH_FAILURE <full SHA>`. The judge must independently confirm the failure is repairable without user input. The relay checks the branch, clean checkout and SHA before passing the diagnosis back to the repair skill. Later rounds review only the changes since the failed commit. Run verification against the full branch each time.
 
-Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. A manual step retry keeps the current round number. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
+Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. A manual step retry keeps the current round number, and rechecking a failed verification step does not start another automatic repair round if it fails again. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
 
 ## Remove a workspace
+
+Confirming removal closes the dialog and runs removal in the background while showing a progress notice and disabling actions on that workspace. If removal stops with an error, choose **Review options** on the notice to reopen the dialog with the error and your previous choices. If a removal is unconfirmed, check the workspace list before trying again.
 
 After a successful removal, Benri remembers **Run archive hooks**, **Delete local branch if merged** and **Force remove** on this device for the project and GoMind user. Canceling or failing to remove a workspace leaves the saved choices unchanged.
 

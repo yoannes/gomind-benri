@@ -17,7 +17,9 @@ benri autopilot status --json
 Use **`result.autopilot.runId`** to follow a run across steps, reconnects
 and retries. Use **`runId`, `stepIndex`, `attempt`** together to identify
 one execution of a step. The index starts at zero and attempts start at
-one. Each new attempt gets its own session and starts with empty progress.
+one. Each retry gets its own session and starts with empty progress.
+Rechecking a failed step archives the previous verdict while reusing the
+step's chat session.
 
 An example of the `result.autopilot` field follows.
 
