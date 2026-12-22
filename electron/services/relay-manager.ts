@@ -67,7 +67,7 @@ import {
   shellQuote,
 } from './ssh';
 
-export const RELAY_VERSION = '2.8.2';
+export const RELAY_VERSION = '2.9.0';
 
 export function isBenriAgentId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith('benri-agent-');
