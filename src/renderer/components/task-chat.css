@@ -265,13 +265,19 @@
   cursor: not-allowed;
 }
 
-.task-chat-agents button:hover:enabled {
-  background: var(--bg-card-hover);
+.task-chat-trigger:focus-visible,
+.task-chat button:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
 }
 
 .task-chat-agents button[aria-pressed="true"] {
   color: var(--accent-hover);
   background: var(--accent-soft);
+}
+
+.task-chat-agents button:hover:enabled {
+  background: var(--bg-card-hover);
 }
 
 .task-chat-choice-status {
@@ -290,12 +296,6 @@
   margin: 5px 0;
   border: none;
   border-top: 1px solid var(--border);
-}
-
-.task-chat-trigger:focus-visible,
-.task-chat button:focus-visible {
-  outline: 2px solid var(--accent-hover);
-  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

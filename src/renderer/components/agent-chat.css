@@ -51,12 +51,6 @@
   color: var(--text-secondary);
 }
 
-.chat-log .chat-icon:hover,
-.chat-delivery:hover {
-  background: var(--gray-soft);
-  color: var(--text-primary);
-}
-
 .chat-history {
   flex: 1;
   min-height: 0;
@@ -161,6 +155,11 @@
   margin-top: 9px;
 }
 
+.chat-log .chat-icon:hover {
+  background: var(--gray-soft);
+  color: var(--text-primary);
+}
+
 .chat-log :is(.chat-mine, .chat-reply):is(:hover, :focus-within) .chat-icon {
   opacity: 1;
 }
@@ -263,9 +262,6 @@
 .chat-trace summary:hover {
   background: var(--gray-soft);
 }
-.chat-trace[open] summary svg:last-child {
-  transform: rotate(180deg);
-}
 .chat-trace summary span + span::before {
   content: "·";
   margin-right: 8px;
@@ -362,13 +358,13 @@
   color: var(--accent);
 }
 
-.chat-panel .chat-limit button:hover:not(:disabled) {
-  background: var(--gray-soft);
-}
-
 .chat-panel .chat-limit button:disabled {
   color: var(--text-muted);
   cursor: default;
+}
+
+.chat-panel .chat-limit button:hover:not(:disabled) {
+  background: var(--gray-soft);
 }
 
 .chat-limit-error {
@@ -552,6 +548,11 @@
   margin-left: -6px;
 }
 
+.chat-delivery:hover {
+  background: var(--gray-soft);
+  color: var(--text-primary);
+}
+
 .chat-delivery select {
   cursor: pointer;
   appearance: none;
@@ -568,6 +569,10 @@
   top: 50%;
   right: 6px;
   transform: translateY(-50%);
+}
+
+.chat-trace[open] summary svg:last-child {
+  transform: rotate(180deg);
 }
 
 .chat-panel .chat-send {

@@ -79,13 +79,13 @@
   color: var(--amber);
 }
 
-.chat-panel .mcp-panel button:enabled:hover {
-  background: var(--gray-soft);
-}
-
 .chat-panel .mcp-panel button:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+.chat-panel .mcp-panel button:enabled:hover {
+  background: var(--gray-soft);
 }
 
 .mcp-panel-summary {

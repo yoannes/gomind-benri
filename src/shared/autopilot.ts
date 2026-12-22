@@ -203,8 +203,7 @@ export interface AutopilotStartRequest {
 }
 
 export type AutopilotStartResult =
-  | { ok: true; run: AutopilotRunInfo }
-  | { ok: false; error: string };
+  { ok: true; run: AutopilotRunInfo } | { ok: false; error: string };
 
 export type AutopilotResumeRequest = {
   projectId: string;
@@ -213,8 +212,7 @@ export type AutopilotResumeRequest = {
 } & ({ mode: 'retry' | 'continue' | 'skip_wait' } | { mode: 'recheck'; expectedAttempt: number });
 
 export type AutopilotActionResult =
-  | { ok: true; run?: AutopilotRunInfo }
-  | { ok: false; error: string };
+  { ok: true; run?: AutopilotRunInfo } | { ok: false; error: string };
 
 export interface AutopilotDependencyLookupResult {
   ok: boolean;
@@ -503,8 +501,7 @@ export function validateAutopilotConfig(raw: unknown): AutopilotConfig {
 }
 
 type AutopilotYamlResult =
-  | { ok: true; config: AutopilotConfig | null }
-  | { ok: false; error: string };
+  { ok: true; config: AutopilotConfig | null } | { ok: false; error: string };
 
 export function parseAutopilotYaml(rawYaml: string): AutopilotYamlResult {
   const trimmed = rawYaml.trim();

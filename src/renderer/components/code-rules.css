@@ -108,12 +108,6 @@
 .rules-search input {
   width: 100%;
 }
-.rules-search:focus-within,
-.rule-source:focus,
-.rule-composer:focus-within,
-.rule-author select:focus-visible {
-  outline: 1px solid var(--accent-hover);
-}
 
 .rules-paths {
   overflow: auto;
@@ -318,6 +312,12 @@
 .rule-author select {
   font-weight: 500;
   cursor: pointer;
+}
+.rules-search:focus-within,
+.rule-source:focus,
+.rule-composer:focus-within,
+.rule-author select:focus-visible {
+  outline: 1px solid var(--accent-hover);
 }
 
 @media (max-height: 730px) {

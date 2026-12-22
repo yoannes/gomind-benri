@@ -5,8 +5,7 @@ import { sessionTitle } from '../workspace-sessions';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
 
 export type CloseSessionTarget =
-  | { kind: 'terminal'; terminal: OrcaTerminalInfo }
-  | { kind: 'agent'; agent: OrcaAgentInfo };
+  { kind: 'terminal'; terminal: OrcaTerminalInfo } | { kind: 'agent'; agent: OrcaAgentInfo };
 
 interface Props {
   target: CloseSessionTarget;

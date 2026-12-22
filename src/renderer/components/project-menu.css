@@ -101,7 +101,7 @@
   cursor: pointer;
 }
 
-.project-menu > button:hover,
+:where(.project-menu) > button:hover,
 .project-menu .accounts-toggle:has(+ :popover-open) {
   background: var(--bg-card-hover);
 }

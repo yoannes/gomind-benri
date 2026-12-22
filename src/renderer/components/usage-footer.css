@@ -130,16 +130,16 @@
   cursor: pointer;
 }
 
+.usage-icon-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .usage-footer-toggle:hover,
 .usage-footer:has(.usage-popover:popover-open) .usage-footer-toggle,
 .usage-icon-button:hover:not(:disabled) {
   background: var(--bg-card-hover);
   color: var(--text-primary);
-}
-
-.usage-icon-button:disabled {
-  cursor: default;
-  opacity: 0.55;
 }
 
 .usage-footer button:focus-visible {

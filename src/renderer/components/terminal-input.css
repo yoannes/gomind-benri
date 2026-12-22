@@ -33,6 +33,10 @@
   box-shadow: 0 0 0 3px #4f8cff12;
 }
 
+.terminal-field:has(input:disabled) {
+  color: var(--text-muted);
+}
+
 .terminal-input-bar[data-direct="true"] .terminal-field {
   color: var(--green);
   border-color: #337869;
@@ -52,9 +56,6 @@
 
 .terminal-field input::placeholder {
   color: var(--text-secondary);
-}
-.terminal-field:has(input:disabled) {
-  color: var(--text-muted);
 }
 
 .terminal-input-bar button {
