@@ -1,16 +1,26 @@
 import { AlertTriangle, FileText } from 'lucide-react';
+import { useState } from 'react';
 import type { ContainerInfo } from '../../shared/types';
 import { ContainerHealthBadge } from './StatusBadge';
 
+const SHOW_MORE_STEP = 20;
+
 interface Props {
   containers: ContainerInfo[];
+  initialLimit?: number;
   onInspectLogs: (container: ContainerInfo) => void;
 }
 
-export function ContainerTable({ containers, onInspectLogs }: Props) {
+export function ContainerTable({ containers, initialLimit, onInspectLogs }: Props) {
+  const [limit, setLimit] = useState(initialLimit ?? Number.POSITIVE_INFINITY);
+
   if (containers.length === 0) {
     return <div className="empty-state-box">No containers found matching the current filter.</div>;
   }
+
+  const bounded = initialLimit !== undefined && containers.length > initialLimit;
+  const visible = bounded ? containers.slice(0, limit) : containers;
+  const remaining = containers.length - visible.length;
 
   return (
     <div className="table-wrap">
@@ -28,7 +38,7 @@ export function ContainerTable({ containers, onInspectLogs }: Props) {
           </tr>
         </thead>
         <tbody>
-          {containers.map((c) => (
+          {visible.map((c) => (
             <tr key={c.id}>
               <td>
                 <div className="cell-primary">{c.name}</div>
@@ -76,6 +86,29 @@ export function ContainerTable({ containers, onInspectLogs }: Props) {
           ))}
         </tbody>
       </table>
+      {bounded && (
+        <div className="table-footer">
+          <span className="table-footer-count">
+            Showing {visible.length} of {containers.length}
+          </span>
+          <div className="table-footer-actions">
+            {limit > initialLimit && (
+              <button type="button" className="btn btn-sm" onClick={() => setLimit(initialLimit)}>
+                Show less
+              </button>
+            )}
+            {remaining > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setLimit((current) => current + SHOW_MORE_STEP)}
+              >
+                Show more ({Math.min(remaining, SHOW_MORE_STEP)})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

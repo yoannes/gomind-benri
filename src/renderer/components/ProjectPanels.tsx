@@ -356,7 +356,9 @@ export function ProjectContainers({ dashboard, selectedProject }: ProjectViewPro
           </div>
 
           <ContainerTable
+            key={`${selectedProject.id}:${activeTab}:${containerScope}:${containerFilter}`}
             containers={filteredContainers}
+            initialLimit={activeTab === 'overview' ? 3 : undefined}
             onInspectLogs={(container) =>
               setInspector({
                 kind: 'container',
