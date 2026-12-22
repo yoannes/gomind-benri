@@ -90,7 +90,7 @@
     "electron-builder": "^26.18.0",
     "knip": "6.45.1",
     "lefthook": "2.2.2",
-    "typescript": "^5.8.3",
+    "typescript": "^7.1.2",
     "vite": "^6.3.5",
     "wait-on": "^8.0.3"
   },
