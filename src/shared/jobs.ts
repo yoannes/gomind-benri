@@ -1,10 +1,5 @@
 export type JobStatus =
-  | 'running'
-  | 'stopping'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted';
+  'running' | 'stopping' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 
 export interface BenriJob {
   jobId: string;

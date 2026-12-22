@@ -72,11 +72,6 @@
   color: var(--accent-hover);
 }
 
-.overview-header h2 > span:first-of-type:not(.badge) {
-  color: var(--text-secondary);
-  font-weight: 400;
-}
-
 .overview-header .mono {
   margin-top: 4px;
   font-size: 12px;
@@ -135,8 +130,7 @@
   border-color: transparent;
 }
 
-.overview-heading .btn:enabled:hover,
-.overview-panel .session-choices button:enabled:hover {
+.overview-heading .btn:enabled:hover {
   background: var(--bg-card-hover);
   color: var(--text-primary);
 }
@@ -214,6 +208,11 @@
   color: var(--text-primary);
 }
 
+.overview-panel .session-choices button:enabled:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
 .overview-panel .session-choices svg {
   width: 16px;
   height: 16px;
@@ -256,6 +255,11 @@
   color: var(--text-secondary);
 }
 
+.overview-header h2 > span:first-of-type:not(.badge) {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
 .overview-change {
   font-size: 11px;
   text-align: center;
@@ -277,10 +281,6 @@
 
 .overview-prs li {
   border-top: 1px solid var(--border-subtle);
-}
-
-.overview-prs li:first-child {
-  border-top: 0;
 }
 
 .overview-pr-item {
@@ -380,6 +380,10 @@
   align-items: start;
   gap: 10px;
   color: var(--text-primary);
+}
+
+.overview-prs li:first-child {
+  border-top: 0;
 }
 
 .overview-commits li:not(:last-child) {

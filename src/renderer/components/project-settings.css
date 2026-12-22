@@ -40,8 +40,7 @@
   background: var(--bg-surface);
 }
 
-.settings-nav button:hover,
-.settings-next:hover {
+.settings-nav button:hover {
   color: var(--text-primary);
   background: var(--bg-card-hover);
 }
@@ -51,10 +50,6 @@
   background: var(--accent-soft);
 }
 
-.settings-nav [aria-current="page"] > svg:first-child {
-  color: var(--accent-hover);
-}
-
 .settings-nav :is(.dot, .spin) {
   margin-left: auto;
 }
@@ -62,13 +57,6 @@
 .settings-nav .dot {
   width: 6px;
   height: 6px;
-}
-
-.settings-page button:focus-visible,
-.settings-page summary:focus-visible,
-.settings-toggle input:focus-visible {
-  outline: 2px solid var(--accent-hover);
-  outline-offset: 2px;
 }
 
 .settings-page .topbar {
@@ -310,8 +298,17 @@
   color: var(--text-primary);
 }
 
+.settings-next:hover {
+  color: var(--text-primary);
+  background: var(--bg-card-hover);
+}
+
 .settings-next svg:last-child {
   margin-left: auto;
+}
+
+.settings-nav [aria-current="page"] > svg:first-child {
+  color: var(--accent-hover);
 }
 
 @media (max-height: 730px) {
@@ -404,6 +401,13 @@ fieldset.settings-content {
   cursor: pointer;
   color: var(--text-secondary);
   font-weight: 500;
+}
+
+.settings-page button:focus-visible,
+.settings-page summary:focus-visible,
+.settings-toggle input:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
 }
 
 .shared-advanced .shared-profile,

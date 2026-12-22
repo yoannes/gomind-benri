@@ -21,8 +21,7 @@ export interface GitHubStatus {
 }
 
 export type GitHubResult<T = { number?: number }> =
-  | { ok: true; data: T }
-  | { ok: false; code: string; error: string };
+  { ok: true; data: T } | { ok: false; code: string; error: string };
 
 export type GitHubPublish = {
   branch: string;

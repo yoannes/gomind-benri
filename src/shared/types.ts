@@ -72,8 +72,7 @@ export interface BenriTerminalCreateRequest {
 }
 
 type BenriTerminalCreateResult =
-  | { ok: true; terminal: OrcaTerminalInfo }
-  | { ok: false; error: string };
+  { ok: true; terminal: OrcaTerminalInfo } | { ok: false; error: string };
 
 export interface WorkspaceTerminalCreateRequest {
   projectId: string;
@@ -84,8 +83,7 @@ export interface WorkspaceTerminalCreateRequest {
 }
 
 export type WorkspaceTerminalCreateResult =
-  | { ok: true; terminal: OrcaTerminalInfo }
-  | { ok: false; error: string };
+  { ok: true; terminal: OrcaTerminalInfo } | { ok: false; error: string };
 
 export interface ProjectChatStartRequest {
   projectId: string;
@@ -197,12 +195,7 @@ export interface AccountLoginEvent {
 export type TaskLifecycleBucket = 'queued' | 'active' | 'review' | 'done' | 'unknown';
 
 export type WorkspaceAttentionKind =
-  | 'needs_input'
-  | 'in_review'
-  | 'idle_forgotten'
-  | 'stale_stack'
-  | 'working'
-  | 'quiet';
+  'needs_input' | 'in_review' | 'idle_forgotten' | 'stale_stack' | 'working' | 'quiet';
 
 export type WorkspaceGroupBy = 'attention' | 'assignee' | 'status' | 'none';
 
@@ -857,8 +850,7 @@ export interface McpTerminalOutput {
 }
 
 export type McpRelayUpdateResult =
-  | { ok: true; state: 'reconnecting' | 'ready' }
-  | { ok: false; error: string };
+  { ok: true; state: 'reconnecting' | 'ready' } | { ok: false; error: string };
 
 export interface AgentQuestion {
   question: string;
@@ -890,8 +882,7 @@ export interface AgentMessageRequest {
 }
 
 export type AgentMessageResult =
-  | { ok: true; queued: boolean; queueId?: string }
-  | { ok: false; error: string };
+  { ok: true; queued: boolean; queueId?: string } | { ok: false; error: string };
 
 export interface AgentSteerRequest {
   projectId: string;
@@ -1005,8 +996,7 @@ export interface SharedRelayUpdateEvent {
 }
 
 export type SharedRelayUpdateResult =
-  | { ok: true; exitCode: number }
-  | { ok: false; error: string; exitCode: number | null };
+  { ok: true; exitCode: number } | { ok: false; error: string; exitCode: number | null };
 
 export interface BenriApi {
   githubStatus: (id: string, workspaceId?: string) => Promise<GitHubResult<GitHubStatus>>;

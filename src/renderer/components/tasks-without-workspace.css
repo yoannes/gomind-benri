@@ -91,11 +91,6 @@
   cursor: pointer;
 }
 
-.task-list-popover :where(header) button:hover {
-  background: var(--bg-card-hover);
-  color: var(--text-primary);
-}
-
 .task-list-filters {
   padding: 0 14px 12px;
   color: var(--text-secondary);
@@ -167,13 +162,6 @@
 .task-list-parent .mono {
   flex-shrink: 0;
   color: var(--accent-hover);
-}
-
-.task-list-parent > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .task-repo-picker {
@@ -255,10 +243,6 @@
   font-size: 12.5px;
 }
 
-.task-create-menu button:hover {
-  background: var(--accent-soft);
-}
-
 .btn.task-workspace-create:hover:not(:disabled) {
   background: #4f8cff38;
   border-color: var(--accent);
@@ -318,6 +302,15 @@
   cursor: pointer;
 }
 
+.task-list-popover :where(header) button:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.task-create-menu button:hover {
+  background: var(--accent-soft);
+}
+
 .workspace-notice .workspace-notice-action {
   margin: 4px 0 0;
   padding: 0;
@@ -334,6 +327,13 @@
 
 .task-list-meta > span {
   gap: 5px;
+}
+
+.task-list-parent > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .task-state {
