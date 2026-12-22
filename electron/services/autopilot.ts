@@ -99,10 +99,10 @@ function evaluateSourceYamls(
     ? parseAutopilotYaml(benriYaml)
     : { ok: true as const, config: null };
   const repoParsed = repoYaml ? parseAutopilotYaml(repoYaml) : { ok: true as const, config: null };
-  const parseError = !benriParsed.ok
-    ? `Benri saved benri.yaml: ${benriParsed.error}`
-    : !repoParsed.ok
-      ? `Repository benri.yaml: ${repoParsed.error}`
+  const parseError = !repoParsed.ok
+    ? `Repository benri.yaml: ${repoParsed.error}`
+    : !benriParsed.ok
+      ? `Benri saved benri.yaml: ${benriParsed.error}`
       : null;
 
   const benriConfig = benriParsed.ok ? benriParsed.config : null;
@@ -113,7 +113,7 @@ function evaluateSourceYamls(
     benriParsed.ok &&
     repoParsed.ok &&
     !autopilotConfigsEqual(benriConfig, repoConfig);
-  const config = source === 'both' || source === 'benri' ? benriConfig : repoConfig;
+  const config = source === 'both' || source === 'repo' ? repoConfig : benriConfig;
   const error = parseError ?? (!benriYaml ? repoReadError : null);
   return { ok: !error, source, config, drift, benriConfig, repoConfig, error };
 }

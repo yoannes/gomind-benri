@@ -89,7 +89,7 @@ function DriftBanner({
       <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
         <button
           type="button"
-          className="btn btn-sm"
+          className="btn btn-sm btn-primary"
           disabled={saving}
           onClick={() => onResolve('repo')}
         >
@@ -97,7 +97,7 @@ function DriftBanner({
         </button>
         <button
           type="button"
-          className="btn btn-sm btn-primary"
+          className="btn btn-sm"
           disabled={saving}
           onClick={() => onResolve('benri')}
         >

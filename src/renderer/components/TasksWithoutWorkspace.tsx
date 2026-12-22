@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  CornerDownRight,
   GitBranch,
   Link2,
   Loader2,
@@ -21,6 +22,7 @@ import type {
 import {
   canCreateTaskWorkspace,
   expandPattern,
+  findParentTask,
   matchesGomindUserAssignee,
   taskWorkspaceNames,
   workspaceProvider,
@@ -31,12 +33,55 @@ import './tasks-without-workspace.css';
 
 interface Props {
   tasks: GomindTaskInfo[];
+  allTasks?: GomindTaskInfo[];
   user: GomindUserInfo | null;
   project: ProjectConfig;
   config: WorkflowConfig;
   hasOrcaConfig?: boolean;
   creation: WorkspaceCreation;
   onChooseSkill: (task: GomindTaskInfo, repoId?: string) => void;
+}
+
+interface ListedTask {
+  task: GomindTaskInfo;
+  parent: GomindTaskInfo | null;
+  nested: boolean;
+}
+
+const subtaskOrder = new Intl.Collator(undefined, { numeric: true });
+
+function orderUnlinkedTasks(
+  visible: GomindTaskInfo[],
+  allTasks: readonly GomindTaskInfo[]
+): ListedTask[] {
+  const byId = new Map(visible.map((task) => [task.id.toLowerCase(), task]));
+  const childrenByParent = new Map<string, GomindTaskInfo[]>();
+  const roots: GomindTaskInfo[] = [];
+  for (const task of visible) {
+    const parentKey = task.parentId?.trim().toLowerCase();
+    if (parentKey && byId.has(parentKey)) {
+      const list = childrenByParent.get(parentKey) ?? [];
+      list.push(task);
+      childrenByParent.set(parentKey, list);
+    } else {
+      roots.push(task);
+    }
+  }
+  const out: ListedTask[] = [];
+  const placed = new Set<string>();
+  const append = (task: GomindTaskInfo, nested: boolean) => {
+    const key = task.id.toLowerCase();
+    if (placed.has(key)) return;
+    placed.add(key);
+    out.push({ task, parent: findParentTask(task, allTasks), nested });
+    const children = (childrenByParent.get(key) ?? []).sort((a, b) =>
+      subtaskOrder.compare(a.id, b.id)
+    );
+    for (const child of children) append(child, true);
+  };
+  for (const root of roots) append(root, false);
+  for (const task of visible) append(task, false);
+  return out;
 }
 
 function statusLabel(status: string | null) {
@@ -258,7 +303,79 @@ function writeSavedNoWorkspaceMine(projectId: string, enabled: boolean): void {
   }
 }
 
-function TaskList({ tasks, user, project, config, creation, hasOrcaConfig, onChooseSkill }: Props) {
+function TaskRow({
+  item,
+  project,
+  config,
+  repoId,
+  creation,
+  hasOrcaConfig,
+  onChooseSkill,
+}: {
+  item: ListedTask;
+  project: ProjectConfig;
+  config: WorkflowConfig;
+  repoId: string;
+  creation: WorkspaceCreation;
+  hasOrcaConfig?: boolean;
+  onChooseSkill: Props['onChooseSkill'];
+}) {
+  const { task, parent, nested } = item;
+  const parentId = parent?.id ?? task.parentId;
+  const parentTitle = parent && parent.title !== parent.id ? parent.title : null;
+  const parentLabel = parentId ? (parentTitle ? `${parentId} · ${parentTitle}` : parentId) : null;
+  return (
+    <li className={nested ? 'task-list-child' : undefined}>
+      {nested && <CornerDownRight size={13} className="task-list-branch" aria-hidden="true" />}
+      <span className="mono workspace-key">{task.id}</span>
+      <div className="task-list-content">
+        {!nested && parentId && (
+          <div className="task-list-parent" title={`Subtask of ${parentLabel}`}>
+            <CornerDownRight size={11} />
+            <span className="mono">{parentId}</span>
+            {parentTitle && <span>{parentTitle}</span>}
+          </div>
+        )}
+        <strong>{task.title}</strong>
+        <div className="task-list-meta">
+          <span className={`task-state ${task.lifecycle}`}>{statusLabel(task.status)}</span>
+          <span>
+            <User size={12} />
+            {task.assignee || 'Unassigned'}
+          </span>
+          <TaskPriorityBadge priority={task.priority} />
+          {task.dependsOn.length > 0 && (
+            <span className="badge badge-gray" title={`Depends on ${task.dependsOn.join(', ')}`}>
+              <Link2 size={11} />
+              {task.dependsOn.join(', ')}
+            </span>
+          )}
+          {canCreateTaskWorkspace(task, config) && (
+            <CreateWorkspace
+              task={task}
+              config={config}
+              repoId={project.repositoryPath ? undefined : repoId}
+              creation={creation}
+              hasOrcaConfig={hasOrcaConfig}
+              onChooseSkill={onChooseSkill}
+            />
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function TaskList({
+  tasks,
+  allTasks,
+  user,
+  project,
+  config,
+  creation,
+  hasOrcaConfig,
+  onChooseSkill,
+}: Props) {
   const [search, setSearch] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -273,13 +390,17 @@ function TaskList({ tasks, user, project, config, creation, hasOrcaConfig, onCho
       return next;
     });
   };
+  const lookup = allTasks ?? tasks;
   const query = search.trim().toLowerCase();
   const mine = tasks.filter((task) => matchesGomindUserAssignee(task.assignee, user));
   const visible = (mineOnly && user ? mine : tasks).filter((task) => {
     if (!query) return true;
+    const parent = findParentTask(task, lookup);
     const fields = [
       task.id,
       task.title,
+      task.parentId,
+      parent?.title,
       task.assignee || 'Unassigned',
       task.status,
       statusLabel(task.status),
@@ -287,6 +408,7 @@ function TaskList({ tasks, user, project, config, creation, hasOrcaConfig, onCho
     ];
     return fields.some((field) => field?.toLowerCase().includes(query));
   });
+  const listed = orderUnlinkedTasks(visible, lookup);
 
   return (
     <>
@@ -318,44 +440,21 @@ function TaskList({ tasks, user, project, config, creation, hasOrcaConfig, onCho
         tasks.some((task) => canCreateTaskWorkspace(task, config)) && (
           <RepoPicker project={project} value={repoId} onChange={setRepoId} />
         )}
-      {visible.length === 0 ? (
+      {listed.length === 0 ? (
         <p role="status">No tasks match these filters.</p>
       ) : (
         <ul key={`${mineOnly}-${query}`} aria-label="Matching Gomind tasks">
-          {visible.map((task) => (
-            <li key={task.subject}>
-              <span className="mono workspace-key">{task.id}</span>
-              <div className="task-list-content">
-                <strong>{task.title}</strong>
-                <div className="task-list-meta">
-                  <span className={`task-state ${task.lifecycle}`}>{statusLabel(task.status)}</span>
-                  <span>
-                    <User size={12} />
-                    {task.assignee || 'Unassigned'}
-                  </span>
-                  <TaskPriorityBadge priority={task.priority} />
-                  {task.dependsOn.length > 0 && (
-                    <span
-                      className="badge badge-gray"
-                      title={`Depends on ${task.dependsOn.join(', ')}`}
-                    >
-                      <Link2 size={11} />
-                      {task.dependsOn.join(', ')}
-                    </span>
-                  )}
-                  {canCreateTaskWorkspace(task, config) && (
-                    <CreateWorkspace
-                      task={task}
-                      config={config}
-                      repoId={project.repositoryPath ? undefined : repoId}
-                      creation={creation}
-                      hasOrcaConfig={hasOrcaConfig}
-                      onChooseSkill={onChooseSkill}
-                    />
-                  )}
-                </div>
-              </div>
-            </li>
+          {listed.map((item) => (
+            <TaskRow
+              key={item.task.subject}
+              item={item}
+              project={project}
+              config={config}
+              repoId={repoId}
+              creation={creation}
+              hasOrcaConfig={hasOrcaConfig}
+              onChooseSkill={onChooseSkill}
+            />
           ))}
         </ul>
       )}

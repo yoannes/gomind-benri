@@ -17,15 +17,15 @@ export interface ChosenWorkflowYaml {
   source: WorkflowYamlSource;
 }
 
-/** Prefer a non-empty copy saved in Benri. Otherwise use the repository file. */
+/** Prefer a non-empty benri.yaml from the repository root. Fall back to the copy saved in Benri. */
 export function chooseWorkflowYaml(
   saved: string | null | undefined,
   repo: string | null | undefined
 ): ChosenWorkflowYaml | null {
-  const savedTrim = saved?.trim() ?? '';
-  if (savedTrim) return { yaml: savedTrim, source: 'project' };
   const repoTrim = repo?.trim() ?? '';
   if (repoTrim) return { yaml: repoTrim, source: 'repository' };
+  const savedTrim = saved?.trim() ?? '';
+  if (savedTrim) return { yaml: savedTrim, source: 'project' };
   return null;
 }
 
@@ -59,6 +59,8 @@ gomind:
       predicate: pr_url
     updatedAt:
       predicate: updated_on
+    parent:
+      predicate: parent
     dependsOn:
       predicates: [depends_on, blocked_by]
     comments:
@@ -240,7 +242,8 @@ export function matchTaskToWorkspace(
     (wsName === expectedName ||
       wsName.startsWith(`${expectedName} `) ||
       wsName.startsWith(`${expectedName}:`) ||
-      wsName.startsWith(`${expectedName}-`))
+      (wsName.startsWith(`${expectedName}-`) &&
+        !/^\d+(?:$|[^a-z])/i.test(wsName.slice(expectedName.length + 1))))
   ) {
     return true;
   }
@@ -280,6 +283,28 @@ export function getOpenTasksWithoutWorkspace(
     if (!isOpenTask(task) || hidden.has(task.status?.trim().toLowerCase() ?? '')) return false;
     return !workspaces.some((workspace) => matchTaskToWorkspace(task, workspace, config));
   });
+}
+
+const numericOrder = new Intl.Collator(undefined, { numeric: true });
+
+export function findParentTask(
+  task: Pick<GomindTaskInfo, 'parentId'>,
+  tasks: readonly GomindTaskInfo[]
+): GomindTaskInfo | null {
+  const id = task.parentId?.trim().toLowerCase();
+  if (!id) return null;
+  return tasks.find((candidate) => candidate.id.toLowerCase() === id) ?? null;
+}
+
+export function findChildTasks(
+  task: Pick<GomindTaskInfo, 'id'>,
+  tasks: readonly GomindTaskInfo[]
+): GomindTaskInfo[] {
+  const id = task.id.trim().toLowerCase();
+  if (!id) return [];
+  return tasks
+    .filter((candidate) => candidate.parentId?.trim().toLowerCase() === id)
+    .sort((a, b) => numericOrder.compare(a.id, b.id));
 }
 
 export function formatIdleDuration(minutes: number): string {

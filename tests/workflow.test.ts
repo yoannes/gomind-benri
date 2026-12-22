@@ -14,6 +14,8 @@ import {
   classifyWorkspaceAttention,
   extractLocalizedText,
   extractTaskIdFromSubject,
+  findChildTasks,
+  findParentTask,
   formatLocalizedText,
   getOpenTasksWithoutWorkspace,
   matchesGomindUserAssignee,
@@ -357,6 +359,64 @@ describe('benri.yaml workflow parser & task matcher', () => {
     }
   });
 
+  it('extracts parent links, resolves parent/subtasks, and avoids subtask workspace prefix collisions', () => {
+    const parsed = parseWorkflowYaml(`version: 1
+gomind:
+  collection: tasks
+  taskIdPattern: '^task:(GO-\\d+(?:-\\d+)?)$'
+  fields:
+    title: title
+    status: status
+    parent: parent
+workspaceLink:
+  branchPattern: "{id_lower}"
+  namePattern: "{id_lower}"
+`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const tasks = buildTasksFromFactRows(
+      [
+        { ref: '1', subject: 'task:GO-82', predicate: 'title', object: 'Integrations' },
+        { ref: '2', subject: 'task:GO-82', predicate: 'status', object: 'in_progress' },
+        { ref: '3', subject: 'task:GO-82', predicate: 'parent', object: 'task:GO-82' },
+        { ref: '4', subject: 'task:GO-82-10', predicate: 'title', object: 'monday.com' },
+        { ref: '5', subject: 'task:GO-82-10', predicate: 'status', object: 'todo' },
+        { ref: '6', subject: 'task:GO-82-10', predicate: 'parent', object: 'task:GO-82' },
+        { ref: '7', subject: 'task:GO-82-2', predicate: 'title', object: 'HubSpot' },
+        { ref: '8', subject: 'task:GO-82-2', predicate: 'status', object: 'qa' },
+        { ref: '9', subject: 'task:GO-82-2', predicate: 'parent', object: 'task:GO-82' },
+        { ref: '10', subject: 'task:GO-67', predicate: 'title', object: 'Legacy child' },
+        { ref: '11', subject: 'task:GO-67', predicate: 'status', object: 'todo' },
+        { ref: '12', subject: 'task:GO-67', predicate: 'parent', object: 'task:GO-82' },
+      ],
+      parsed.config
+    );
+    const parent = tasks.find((t) => t.id === 'GO-82');
+    const child = tasks.find((t) => t.id === 'GO-82-2');
+    if (!parent || !child) throw new Error('Expected parent and child tasks');
+    expect(parent.parentId).toBeUndefined();
+    expect(child.parentId).toBe('GO-82');
+    expect(findParentTask(child, tasks)?.id).toBe('GO-82');
+    expect(findChildTasks(parent, tasks).map((t) => t.id)).toEqual([
+      'GO-67',
+      'GO-82-2',
+      'GO-82-10',
+    ]);
+
+    const childWs = { name: 'go-82-2', branch: 'go-82-2', path: '/w/go-82-2', issueRef: null };
+    const slugWs = {
+      name: 'go-82-integrations',
+      branch: 'other',
+      path: '/w/other',
+      issueRef: null,
+    };
+    expect(matchTaskToWorkspace(parent, childWs, parsed.config)).toBe(false);
+    expect(matchTaskToWorkspace(child, childWs, parsed.config)).toBe(true);
+    expect(matchTaskToWorkspace(parent, slugWs, parsed.config)).toBe(true);
+    expect(
+      getOpenTasksWithoutWorkspace(tasks, [childWs], parsed.config).map((t) => t.id)
+    ).toContain('GO-82');
+  });
+
   it('defaults gomind.fields.dependsOn to depends_on and blocked_by and extracts dependency task IDs', () => {
     const defaultParsed = parseWorkflowYaml('version: 1\ngomind:\n  collection: tasks\n');
     expect(defaultParsed.ok).toBe(true);
@@ -545,18 +605,20 @@ describe('chooseWorkflowYaml', () => {
   const repo = 'version: 1\ngomind:\n  collection: from-repo\n';
   const saved = 'version: 1\ngomind:\n  collection: from-benri\n';
 
-  it('uses the repository file when Benri has no saved copy', () => {
+  it('uses the repository file when both exist', () => {
+    expect(chooseWorkflowYaml(saved, repo)).toEqual({ yaml: repo.trim(), source: 'repository' });
+    expect(chooseWorkflowYaml(saved, 'version: 9\n')).toEqual({
+      yaml: 'version: 9',
+      source: 'repository',
+    });
     expect(chooseWorkflowYaml('', repo)).toEqual({ yaml: repo.trim(), source: 'repository' });
-    expect(chooseWorkflowYaml('   ', repo)).toEqual({ yaml: repo.trim(), source: 'repository' });
     expect(chooseWorkflowYaml(undefined, repo)?.source).toBe('repository');
   });
 
-  it('uses the saved Benri copy when both exist', () => {
-    expect(chooseWorkflowYaml(saved, repo)).toEqual({ yaml: saved.trim(), source: 'project' });
-    expect(chooseWorkflowYaml('version: 9\n', repo)).toEqual({
-      yaml: 'version: 9',
-      source: 'project',
-    });
+  it('falls back to the saved Benri copy when the repository has no file', () => {
+    expect(chooseWorkflowYaml(saved, '')).toEqual({ yaml: saved.trim(), source: 'project' });
+    expect(chooseWorkflowYaml(saved, '   ')).toEqual({ yaml: saved.trim(), source: 'project' });
+    expect(chooseWorkflowYaml(saved, null)).toEqual({ yaml: saved.trim(), source: 'project' });
   });
 
   it('returns null when neither copy has content', () => {

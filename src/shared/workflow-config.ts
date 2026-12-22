@@ -183,6 +183,7 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
     labels: optionalField('labels'),
     prUrl: optionalField('prUrl', 'pr_url'),
     updatedAt: optionalField('updatedAt', 'updated_on'),
+    parent: optionalField('parent'),
     dependsOn: parseDependsOnField(fields.dependsOn),
     comments: parseCommentFields(fields, legacyFields),
   };

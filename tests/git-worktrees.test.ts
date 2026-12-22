@@ -104,7 +104,7 @@ async function fixture(saved?: string) {
     },
     'p'
   );
-  await fs.writeFile(path.join(root, 'benri.yaml'), yaml);
+  if (!saved) await fs.writeFile(path.join(root, 'benri.yaml'), yaml);
 
   // Execute Benri's actual remote shell scripts in the disposable checkout. No SSH or Orca process.
   const transport = spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
@@ -244,6 +244,42 @@ describe('Git skill sessions', () => {
     expect(listAccounts).toHaveBeenCalledWith('p', true);
     await f.waitForExit();
     expect(f.getAgent()?.lastReply).toBe(configDir);
+
+    // A second signed-in account for the same owner and provider is also accepted,
+    // while another provider's account is rejected.
+    const secondDir = path.join(f.parent, 'Second profile');
+    await fs.mkdir(secondDir);
+    const secondAccount = {
+      id: 'secondary',
+      provider: 'claude',
+      ownerUserId: 'me',
+      loggedIn: true,
+      configDir: secondDir,
+    };
+    const otherProvider = {
+      id: 'codex-1',
+      provider: 'codex',
+      ownerUserId: 'me',
+      loggedIn: true,
+      configDir: secondDir,
+    };
+    listAccounts.mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          accounts: [account, secondAccount, otherProvider],
+          ownerUserId: 'me',
+          error: null,
+        }) as RelayAccountsListResult
+    );
+    expect(
+      await service.runSkill({ ...f.existing, skill: { ...f.skill, accountId: 'codex-1' } })
+    ).toMatchObject({ ok: false });
+    expect(
+      await service.runSkill({ ...f.existing, skill: { ...f.skill, accountId: 'secondary' } })
+    ).toEqual({ ok: true });
+    await f.waitForExit();
+    expect(f.getAgent()?.lastReply).toBe(secondDir);
   });
 
   it('discovers skills, copies a missing skill and launches exactly once in the verified checkout', async () => {
@@ -818,13 +854,10 @@ workspaceCreate:
     expect(f.writes()[0][2]).toMatchObject({ new_object: 'in_progress', if_object: 'todo' });
   });
 
-  it('respects an explicit provider saved in Benri even if orca.yaml exists', async () => {
-    const f = await fixture(`${yaml}workspaceCreate:\n  provider: git`);
+  it('prefers repository benri.yaml over a saved copy even if orca.yaml exists', async () => {
+    const f = await fixture(`${yaml}workspaceCreate:\n  enabled: false`);
     await fs.writeFile(path.join(f.root, 'orca.yaml'), '');
-    await fs.writeFile(
-      path.join(f.root, 'benri.yaml'),
-      `${yaml}workspaceCreate:\n  enabled: false`
-    );
+    await fs.writeFile(path.join(f.root, 'benri.yaml'), `${yaml}workspaceCreate:\n  provider: git`);
     await f.tasks.syncProject(f.project);
     expect(await f.service.create(request)).toEqual({ ok: true });
     expect(f.monitor.getAllSnapshots().p.gitWorktrees?.hasOrcaConfig).toBe(true);

@@ -1,6 +1,7 @@
 import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import type { ProjectConfig, ProjectSnapshot } from '../../shared/types';
+import { findParentTask } from '../../shared/workflow';
 import type { Dashboard } from '../use-dashboard';
 import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
 import { SidebarBrand } from './BenriBrand';
@@ -80,11 +81,16 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
   const address = `${project.sshUser ? `${project.sshUser}@` : ''}${project.serverAddress}`;
   const workspaces = useMemo(() => {
     if (!snapshot?.connected) return [];
+    const allTasks = tasks?.fetchedAt ? tasks.tasks : [];
     return snapshot.workspaces.map((workspace) => {
       const task = tasks?.fetchedAt ? workspaceTask(workspace, tasks) : null;
       const title = task?.title.trim();
       const displayName = title && title !== task?.id ? title : workspace.name;
-      return { workspace, displayName };
+      const parentTask = task ? findParentTask(task, allTasks) : null;
+      const parentId = task?.parentId;
+      const parentTitle =
+        parentTask && parentTask.title !== parentTask.id ? parentTask.title : undefined;
+      return { workspace, displayName, parentId, parentTitle };
     });
   }, [snapshot, tasks]);
 
@@ -126,11 +132,13 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
       </div>
       {workspaces.length > 0 && (
         <ul className="sidebar-workspaces" aria-label={`Workspaces in ${project.name}`}>
-          {workspaces.map(({ workspace, displayName }) => (
+          {workspaces.map(({ workspace, displayName, parentId, parentTitle }) => (
             <li key={workspace.id}>
               <SidebarWorkspace
                 workspace={workspace}
                 displayName={displayName}
+                parentId={parentId}
+                parentTitle={parentTitle}
                 projectName={project.name}
                 root={isRootWorkspace(workspace, project)}
                 nowMs={dashboard.nowMs}

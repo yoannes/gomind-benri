@@ -139,6 +139,43 @@
   min-width: 0;
 }
 
+.task-list-popover li.task-list-child {
+  padding-left: 28px;
+  background: color-mix(in srgb, var(--bg-card) 45%, transparent);
+}
+
+.task-list-branch {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: var(--text-muted);
+}
+
+.task-list-parent {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.task-list-parent > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.task-list-parent .mono {
+  flex-shrink: 0;
+  color: var(--accent-hover);
+}
+
+.task-list-parent > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task-repo-picker {
   display: flex;
   align-items: center;

@@ -93,7 +93,7 @@ export class GomindTasksService {
   private readonly inflight = new Map<string, Promise<ProjectTasksSnapshot>>();
   private readonly scopes = new Map<string, TaskScope>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
-  /** Repository benri.yaml, filled before a project with no saved copy is treated as unconfigured. */
+  /** Repository benri.yaml, read before falling back to any copy saved in Benri. */
   private readonly repoWorkflow = new Map<string, RepoWorkflowCacheEntry>();
   private readonly repoWorkflowLoads = new Map<string, Promise<void>>();
   private autoRefresh = true;
@@ -147,12 +147,11 @@ export class GomindTasksService {
     error: string | null;
   } {
     const saved = project.workflowYaml;
-    const repo = saved?.trim() ? undefined : this.repoWorkflow.get(project.id);
-    if (!saved?.trim() && repo && !repo.yaml?.trim() && repo.error) {
-      return { config: null, error: repo.error };
-    }
+    const repo = this.repoWorkflow.get(project.id);
     const chosen = chooseWorkflowYaml(saved, repo?.yaml);
-    if (!chosen) return { config: null, error: null };
+    if (!chosen) {
+      return { config: null, error: repo?.error ?? null };
+    }
     const parsed = parseWorkflowYaml(chosen.yaml, project.gomind?.collection);
     if (!parsed.ok) return { config: null, error: parsed.error };
     return { config: parsed.config, error: null };
@@ -171,6 +170,12 @@ export class GomindTasksService {
       entry = { yaml: null, error: err instanceof Error ? err.message : String(err) };
     }
     if (this.scopes.get(project.id) !== scope || !this.getProjects().includes(project)) return;
+    const previous = this.repoWorkflow.get(project.id);
+    // Keep a previously loaded repository workflow across transient read failures.
+    if (entry.error && previous?.yaml) {
+      this.repoWorkflow.set(project.id, { yaml: previous.yaml, error: entry.error });
+      return;
+    }
     this.repoWorkflow.set(project.id, entry);
   }
 
@@ -188,7 +193,6 @@ export class GomindTasksService {
   }
 
   private kickRepoWorkflow(project: ProjectConfig): void {
-    if (project.workflowYaml?.trim()) return;
     if (this.repoWorkflow.has(project.id) || this.repoWorkflowLoads.has(project.id)) return;
     void this.refreshRepoWorkflow(project).finally(() => {
       this.syncSchedules();
@@ -224,7 +228,7 @@ export class GomindTasksService {
     if (!snap?.config || !snap.fetchedAt || !task) {
       throw new Error('Sync Gomind tasks before continuing.');
     }
-    if (!project.workflowYaml?.trim()) await this.refreshRepoWorkflow(project);
+    await this.refreshRepoWorkflow(project);
     const { config, error } = this.resolveConfig(project);
     if (
       !config ||
@@ -303,7 +307,7 @@ export class GomindTasksService {
     error: string | null;
   }> {
     const scope = this.scopeFor(project);
-    if (!project.workflowYaml?.trim() && !this.repoWorkflow.has(project.id)) {
+    if (!this.repoWorkflow.has(project.id)) {
       await this.refreshRepoWorkflow(project);
     }
     let snap = this.getSnapshot(project);
@@ -399,23 +403,16 @@ export class GomindTasksService {
   }
   private scheduleProject(project: ProjectConfig) {
     const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
-    const wantsRepo = !project.workflowYaml?.trim();
     if (!auth.connected) return this.cancelTimer(project.id);
-    if (wantsRepo && !this.repoWorkflow.has(project.id)) {
+    if (!this.repoWorkflow.has(project.id)) {
       this.kickRepoWorkflow(project);
       return;
     }
     const { config } = this.resolveConfig(project);
     if (config && !this.snapshots.has(project.id) && !this.inflight.has(project.id)) {
       void this.syncProject(project);
-    } else if (
-      (config || wantsRepo) &&
-      !this.timers.has(project.id) &&
-      !this.inflight.has(project.id)
-    ) {
+    } else if (!this.timers.has(project.id) && !this.inflight.has(project.id)) {
       this.scheduleNext(project.id);
-    } else if (!config && !wantsRepo) {
-      this.cancelTimer(project.id);
     }
   }
 
@@ -430,7 +427,6 @@ export class GomindTasksService {
       if (!project || !this.autoRefresh) return;
       const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
       if (!auth.connected) return;
-      if (project.workflowYaml?.trim() && !this.resolveConfig(project).config) return;
       void this.syncProject(project);
     }, AUTO_SYNC_INTERVAL_MS);
     this.timers.set(projectId, timer);
@@ -585,6 +581,7 @@ export class GomindTasksService {
           fields.labels?.predicate,
           fields.prUrl?.predicate,
           fields.updatedAt?.predicate,
+          fields.parent?.predicate,
           ...(fields.dependsOn?.predicates ?? []),
           fields.comments?.linkPredicate,
         ].filter((name): name is string => Boolean(name))
@@ -619,15 +616,20 @@ export class GomindTasksService {
       if (page === maxPages - 1) hitCap = true;
     }
 
-    // Large collections can hit maxPages due to comments/updates; ensure dependency links are loaded.
-    const depPredicates = fields.dependsOn?.predicates ?? [];
-    if (hitCap && depPredicates.length > 0) {
+    // Large collections can hit maxPages due to comments/updates; ensure parent and dependency links are loaded.
+    const linkPredicates = Array.from(
+      new Set([
+        ...(fields.parent?.predicate ? [fields.parent.predicate] : []),
+        ...(fields.dependsOn?.predicates ?? []),
+      ])
+    );
+    if (hitCap && linkPredicates.length > 0) {
       const { parsed } = await this.gomindAuth.callTool(
         project.id,
         'recall',
         {
           entity_type: config.gomind.entityType,
-          predicates: depPredicates,
+          predicates: linkPredicates,
           depth: 0,
           limit: pageSize,
           sort_by: 'created_at',
@@ -694,10 +696,8 @@ export class GomindTasksService {
 
     let runPromise!: Promise<ProjectTasksSnapshot>;
     runPromise = (async () => {
-      if (!project.workflowYaml?.trim()) {
-        await this.refreshRepoWorkflow(project);
-        if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
-      }
+      await this.refreshRepoWorkflow(project);
+      if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       const { config, error: parseError } = this.resolveConfig(project);
       if (!config) {
         const snap: ProjectTasksSnapshot = {

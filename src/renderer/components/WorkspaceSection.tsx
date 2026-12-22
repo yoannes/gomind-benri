@@ -1,6 +1,7 @@
 import { AlertTriangle, Brain, Clock, FolderGit2, Layers, RefreshCw, User } from 'lucide-react';
 import { githubPullUrl } from '../../shared/pull-request';
 import type { GomindTaskInfo } from '../../shared/types';
+import { findChildTasks, findParentTask } from '../../shared/workflow';
 import { formatTime } from '../format-time';
 import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import type { EnrichedWorkspace } from '../use-workspace-list';
@@ -61,6 +62,7 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
               <TasksWithoutWorkspace
                 key={`${selectedProject.id}:${selectedProject.updatedAt}`}
                 tasks={tasksWithoutWorkspace}
+                allTasks={tasksSnap.tasks}
                 user={selectedGomindUser}
                 project={selectedProject}
                 hasOrcaConfig={snapshot?.gitWorktrees?.hasOrcaConfig}
@@ -416,6 +418,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     workspaceCreation,
     prByUrl,
   } = dashboard;
+  const allTasks = tasksSnap?.tasks ?? [];
   function renderWorkspace({ workspace: ws, task, attention, isMine, isRoot }: EnrichedWorkspace) {
     const removing = workspaceRemoval.isRemoving(ws.id);
     const canLaunch = Boolean(!removing && canLaunchSessions && ws.path);
@@ -433,6 +436,9 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
       canLaunch
         ? () => setLaunchTarget({ projectId: selectedProject.id, kind, workspace: ws, task })
         : undefined;
+    const relations = task
+      ? { parentTask: findParentTask(task, allTasks), subtasks: findChildTasks(task, allTasks) }
+      : {};
     return (
       <WorkspaceCard
         key={ws.id}
@@ -441,6 +447,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
         workspace={ws}
         containersById={containersById}
         task={task}
+        {...relations}
         workflowConfig={tasksSnap?.config ?? null}
         attention={attention}
         isMine={isMine}

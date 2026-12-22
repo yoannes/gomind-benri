@@ -2,6 +2,21 @@ import { Brain, Loader2, Sparkles } from 'lucide-react';
 import { buildDefaultWorkflowYaml } from '../../shared/workflow';
 import type { SettingsProps } from './use-project-settings';
 
+function draftDisabledTitle({
+  usingRepoWorkflow,
+  initial,
+  gomindCollection,
+  savedProviderAccount,
+}: SettingsProps['settings']): string {
+  if (usingRepoWorkflow) {
+    return 'Repository benri.yaml takes precedence. Edit that file in the repository.';
+  }
+  if (!initial?.id) return 'Save project first';
+  if (!gomindCollection.trim()) return 'Choose a collection in Gomind settings first';
+  if (!savedProviderAccount) return 'Select and save an account in AI providers first';
+  return 'Inspect Gomind collection + repo docs (read-only) to draft benri.yaml';
+}
+
 function WorkflowActions({ settings }: SettingsProps) {
   const {
     workflowDrafting,
@@ -11,27 +26,25 @@ function WorkflowActions({ settings }: SettingsProps) {
     handleDraftWorkflowYaml,
     setWorkflowYaml,
     setWorkflowDraftError,
-    usingSavedWorkflow,
-    repoYaml,
+    usingRepoWorkflow,
+    hasSavedWorkflow,
+    repoWorkflow,
     forgetSavedWorkflow,
   } = settings;
+  const lockedByRepo = usingRepoWorkflow || repoWorkflow.loading;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       <button
         type="button"
         className="btn btn-sm"
         disabled={
-          workflowDrafting || !initial?.id || !gomindCollection.trim() || !savedProviderAccount
+          lockedByRepo ||
+          workflowDrafting ||
+          !initial?.id ||
+          !gomindCollection.trim() ||
+          !savedProviderAccount
         }
-        title={
-          !initial?.id
-            ? 'Save project first'
-            : !gomindCollection.trim()
-              ? 'Choose a collection in Gomind settings first'
-              : !savedProviderAccount
-                ? 'Select and save an account in AI providers first'
-                : 'Inspect Gomind collection + repo docs (read-only) to draft benri.yaml'
-        }
+        title={draftDisabledTitle(settings)}
         onClick={() => void handleDraftWorkflowYaml()}
       >
         {workflowDrafting ? <Loader2 size={12} className="spin" /> : <Sparkles size={12} />}
@@ -40,7 +53,12 @@ function WorkflowActions({ settings }: SettingsProps) {
       <button
         type="button"
         className="btn btn-sm"
-        disabled={workflowDrafting}
+        disabled={lockedByRepo || workflowDrafting}
+        title={
+          usingRepoWorkflow
+            ? 'Repository benri.yaml takes precedence. Edit that file in the repository.'
+            : undefined
+        }
         onClick={() => {
           setWorkflowYaml(buildDefaultWorkflowYaml(gomindCollection));
           setWorkflowDraftError(null);
@@ -48,39 +66,31 @@ function WorkflowActions({ settings }: SettingsProps) {
       >
         Load example
       </button>
-      {usingSavedWorkflow &&
-        (repoYaml ? (
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={workflowDrafting}
-            onClick={forgetSavedWorkflow}
-          >
-            Use repository file
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={workflowDrafting}
-            onClick={forgetSavedWorkflow}
-          >
-            Clear
-          </button>
-        ))}
+      {hasSavedWorkflow && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={workflowDrafting}
+          onClick={forgetSavedWorkflow}
+        >
+          {usingRepoWorkflow ? 'Clear saved copy' : 'Clear'}
+        </button>
+      )}
     </div>
   );
 }
 
 function WorkflowHeader({ settings }: SettingsProps) {
-  const { parsedWorkflow, repoWorkflow, usingSavedWorkflow, repoYaml } = settings;
+  const { parsedWorkflow, repoWorkflow, usingRepoWorkflow, usingSavedWorkflow } = settings;
   return (
     <div className="workflow-yaml-header">
       <div className="provider-heading" style={{ flexWrap: 'wrap' }}>
         <label htmlFor="workflow-yaml" className="mono">
           benri.yaml
         </label>
-        {parsedWorkflow ? (
+        {repoWorkflow.loading ? (
+          <span className="badge badge-gray">Checking repository…</span>
+        ) : parsedWorkflow ? (
           parsedWorkflow.ok ? (
             <span className="badge badge-green">
               Valid · {parsedWorkflow.config.gomind.collection}
@@ -88,20 +98,61 @@ function WorkflowHeader({ settings }: SettingsProps) {
           ) : (
             <span className="badge badge-red">Invalid YAML</span>
           )
-        ) : repoWorkflow.loading && !usingSavedWorkflow ? (
-          <span className="badge badge-gray">Checking repository…</span>
         ) : (
           <span className="badge badge-gray">Not configured</span>
         )}
-        {usingSavedWorkflow ? (
-          <span className="badge badge-amber">Saved in Benri</span>
-        ) : repoYaml ? (
+        {!repoWorkflow.loading && usingRepoWorkflow ? (
           <span className="badge badge-blue">Repository</span>
+        ) : !repoWorkflow.loading && usingSavedWorkflow ? (
+          <span className="badge badge-amber">Saved in Benri</span>
         ) : null}
       </div>
       <WorkflowActions settings={settings} />
     </div>
   );
+}
+
+function WorkflowSourceHint({ settings }: SettingsProps) {
+  const { repoWorkflow, usingRepoWorkflow, hasSavedWorkflow } = settings;
+  if (repoWorkflow.loading) {
+    return <span className="field-hint">Looking for benri.yaml in the repository root.</span>;
+  }
+  if (usingRepoWorkflow) {
+    return (
+      <>
+        <span className="field-hint">
+          Benri is using the repository file. Edit it in the repository to change the workflow.
+          {repoWorkflow.path ? (
+            <>
+              {' '}
+              Source: <span className="mono">{repoWorkflow.path}</span>.
+            </>
+          ) : null}
+        </span>
+        {hasSavedWorkflow && (
+          <span className="field-hint">
+            A fallback copy is also saved in Benri, but the repository file takes precedence.
+          </span>
+        )}
+      </>
+    );
+  }
+  if (hasSavedWorkflow) {
+    return (
+      <span className="field-hint">
+        Benri is using the fallback copy saved for this project while the repository root has no{' '}
+        <code>benri.yaml</code>.
+      </span>
+    );
+  }
+  if (!repoWorkflow.error) {
+    return (
+      <span className="field-hint">
+        Put benri.yaml in the repository root, or create a fallback copy here and save it.
+      </span>
+    );
+  }
+  return null;
 }
 
 export function WorkflowSettings({ settings }: SettingsProps) {
@@ -111,8 +162,7 @@ export function WorkflowSettings({ settings }: SettingsProps) {
     setSection,
     parsedWorkflow,
     repoWorkflow,
-    usingSavedWorkflow,
-    repoYaml,
+    usingRepoWorkflow,
     workflowDrafting,
     initial,
     gomindCollection,
@@ -125,8 +175,8 @@ export function WorkflowSettings({ settings }: SettingsProps) {
   return (
     <section data-section="workflow" hidden={section !== 'workflow'}>
       <p className="settings-intro">
-        Benri uses the <code>benri.yaml</code> saved for this project. When the project has none, it
-        uses <code>benri.yaml</code> from the repository root.
+        Benri uses <code>benri.yaml</code> from the repository root when present. Otherwise it uses
+        the fallback copy saved for this project.
       </p>
       {!gomindStatus?.connected ? (
         <div className="settings-card">
@@ -138,29 +188,7 @@ export function WorkflowSettings({ settings }: SettingsProps) {
       ) : (
         <div className="settings-card">
           <WorkflowHeader settings={settings} />
-
-          {usingSavedWorkflow && repoYaml && (
-            <span className="field-hint">Benri is using the copy saved for this project.</span>
-          )}
-          {!usingSavedWorkflow && repoYaml && (
-            <span className="field-hint">
-              Editing and saving keeps a copy in Benri for this project.
-              {repoWorkflow.path ? (
-                <>
-                  {' '}
-                  Source: <span className="mono">{repoWorkflow.path}</span>.
-                </>
-              ) : null}
-            </span>
-          )}
-          {!usingSavedWorkflow && !repoYaml && repoWorkflow.loading && (
-            <span className="field-hint">Looking for benri.yaml in the repository root.</span>
-          )}
-          {!usingSavedWorkflow && !repoYaml && !repoWorkflow.loading && !repoWorkflow.error && (
-            <span className="field-hint">
-              Put benri.yaml in the repository root, or create one here and save it.
-            </span>
-          )}
+          <WorkflowSourceHint settings={settings} />
           {repoWorkflow.error && (
             <div className="test-result fail">
               <div className="mono" style={{ fontSize: 11.5 }}>
@@ -168,7 +196,7 @@ export function WorkflowSettings({ settings }: SettingsProps) {
               </div>
             </div>
           )}
-          {initial && (!gomindCollection.trim() || !savedProviderAccount) && (
+          {!usingRepoWorkflow && initial && (!gomindCollection.trim() || !savedProviderAccount) && (
             <span className="field-hint">
               To draft with AI,{' '}
               {!gomindCollection.trim() ? (
@@ -199,7 +227,7 @@ export function WorkflowSettings({ settings }: SettingsProps) {
             onChange={(e) => setWorkflowYaml(e.target.value)}
             placeholder="Paste your YAML here or load the template."
             spellCheck={false}
-            readOnly={workflowDrafting}
+            readOnly={workflowDrafting || usingRepoWorkflow || repoWorkflow.loading}
           />
           {workflowDraftSummary && (
             <div className="field-hint" style={{ color: 'var(--green)' }}>

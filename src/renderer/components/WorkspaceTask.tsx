@@ -1,8 +1,10 @@
 import {
   Brain,
   CircleDot,
+  CornerDownRight,
   GitPullRequest,
   Link2,
+  ListTree,
   MessageSquare,
   RefreshCw,
   User,
@@ -10,6 +12,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { githubPullUrl, type PullRequestStatus } from '../../shared/pull-request';
 import type { GomindTaskComment, GomindTaskInfo, ProjectTasksSnapshot } from '../../shared/types';
+import { findChildTasks, findParentTask } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
 import { PullRequestChip } from './PullRequestChip';
 import { TaskPriorityBadge } from './StatusBadge';
@@ -86,6 +89,48 @@ function RecentComments({
             {comment.createdAt}
           </div>
           <TaskText text={comment.body || 'No comment text available.'} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ParentTask({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
+  if (!task.parentId) return null;
+  const parent = findParentTask(task, tasks.tasks);
+  const id = parent?.id ?? task.parentId;
+  return (
+    <div className="overview-parent">
+      <CornerDownRight size={13} />
+      <span className="mono">{id}</span>
+      {parent && parent.title !== parent.id && <span>{parent.title}</span>}
+      {parent?.status && (
+        <span className={`badge badge-${parent.lifecycle === 'done' ? 'green' : 'gray'}`}>
+          {parent.status}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Subtasks({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
+  const children = findChildTasks(task, tasks.tasks);
+  if (!children.length) return null;
+  const doneCount = children.filter((child) => child.lifecycle === 'done').length;
+  return (
+    <div className="overview-subtasks">
+      <h4>
+        <ListTree size={13} /> Subtasks ({doneCount}/{children.length} done)
+      </h4>
+      {children.map((child) => (
+        <div key={child.subject} className="overview-inline">
+          <span className="mono">{child.id}</span>
+          {child.title !== child.id && child.title}
+          {child.status && (
+            <span className={`badge badge-${child.lifecycle === 'done' ? 'green' : 'gray'}`}>
+              {child.status}
+            </span>
+          )}
         </div>
       ))}
     </div>
@@ -239,7 +284,9 @@ export function WorkspaceTask({ current, projectId, tasks, connected, prByUrl }:
       )}
       {task && tasks ? (
         <>
+          <ParentTask task={task} tasks={tasks} />
           <TaskDetails task={task} current={current} prByUrl={prByUrl} />
+          <Subtasks task={task} tasks={tasks} />
           <Dependencies task={task} tasks={tasks} />
           {tasks.config?.gomind.fields.comments && (
             <RecentComments

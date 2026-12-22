@@ -2,6 +2,7 @@ import {
   Ban,
   Bot,
   CirclePause,
+  CornerDownRight,
   Folder,
   GitBranch,
   Layers,
@@ -18,6 +19,8 @@ import { ProviderIcon } from './ProviderIcon';
 interface Props {
   workspace: OrcaWorkspaceInfo;
   displayName: string;
+  parentId?: string;
+  parentTitle?: string;
   projectName: string;
   root: boolean;
   nowMs: number;
@@ -126,9 +129,59 @@ function AutopilotSidebarBadge({ workspace }: { workspace: OrcaWorkspaceInfo }) 
   );
 }
 
+function parentContext(parentId?: string, parentTitle?: string) {
+  if (!parentId) return null;
+  return parentTitle ? `${parentId} · ${parentTitle}` : parentId;
+}
+
+function sidebarDescription(parts: {
+  root: boolean;
+  parentLabel: string | null;
+  repo: string;
+  branch: string | null;
+  workspaceName: string;
+  age: string | null;
+  label: string;
+  agents: ReturnType<typeof workspaceAgents>;
+}) {
+  const { root, parentLabel, repo, branch, workspaceName, age, label, agents } = parts;
+  return [
+    root && 'Root',
+    parentLabel && `Subtask of ${parentLabel}`,
+    repo,
+    branch !== workspaceName && branch,
+    age && `Last activity ${age === 'now' ? age : `${age} ago`}`,
+    label,
+    ...agents.map((agent) => agent.label),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function SidebarParentBadge({
+  parentId,
+  parentLabel,
+}: {
+  parentId?: string;
+  parentLabel: string | null;
+}) {
+  if (!parentId) return null;
+  return (
+    <span
+      className="sidebar-workspace-parent mono"
+      title={parentLabel ? `Subtask of ${parentLabel}` : undefined}
+    >
+      <CornerDownRight size={10} />
+      {parentId}
+    </span>
+  );
+}
+
 export function SidebarWorkspace({
   workspace,
   displayName,
+  parentId,
+  parentTitle,
   projectName,
   root,
   nowMs,
@@ -145,16 +198,17 @@ export function SidebarWorkspace({
     displayName === workspace.name ? displayName : `${displayName} · ${workspace.name}`;
   const repo = workspace.repoName || projectName;
   const branch = workspace.branch || (workspace.kind === 'git-worktree' ? 'Detached HEAD' : null);
-  const description = [
-    root && 'Root',
+  const parentLabel = parentContext(parentId, parentTitle);
+  const description = sidebarDescription({
+    root,
+    parentLabel,
     repo,
-    branch !== workspace.name && branch,
-    age && `Last activity ${age === 'now' ? age : `${age} ago`}`,
+    branch,
+    workspaceName: workspace.name,
+    age,
     label,
-    ...agents.map((agent) => agent.label),
-  ]
-    .filter(Boolean)
-    .join(' · ');
+    agents,
+  });
 
   return (
     <button
@@ -180,6 +234,7 @@ export function SidebarWorkspace({
       </span>
       <span className="sidebar-workspace-meta">
         <span className="sidebar-workspace-badge">{branch ?? repo}</span>
+        <SidebarParentBadge parentId={parentId} parentLabel={parentLabel} />
         <AutopilotSidebarBadge workspace={workspace} />
         <AgentIcons agents={agents} />
         {count > 0 && (

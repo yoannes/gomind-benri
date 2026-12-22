@@ -18,7 +18,7 @@ import type {
   ProjectConfig,
   WorkspaceGitSummary,
 } from '../../src/shared/types';
-import { matchTaskToWorkspace } from '../../src/shared/workflow';
+import { findChildTasks, findParentTask, matchTaskToWorkspace } from '../../src/shared/workflow';
 import type { GomindAuthService } from './gomind-auth';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
@@ -46,6 +46,7 @@ interface Target {
   project: ProjectConfig;
   workspace: OrcaWorkspaceInfo;
   task: GomindTaskInfo;
+  tasks: GomindTaskInfo[];
   owner: string;
   collection: string;
   identity: string;
@@ -99,12 +100,14 @@ function clip(value: string | null | undefined, length = 256) {
 }
 
 function promptFor(
-  { task, workspace, collection }: Target,
+  { task, tasks, workspace, collection }: Target,
   git: WorkspaceGitSummary | null,
   comments: GomindTaskComment[] | null,
   turns: TaskChatTurn[],
   { provider, message }: TaskChatRequest
 ) {
+  const parent = findParentTask(task, tasks);
+  const subtasks = findChildTasks(task, tasks);
   // Keep external text in JSON, separate from the instructions. Only include this
   // task's fields, never an entire snapshot, another session, or raw file contents.
   const context = {
@@ -118,6 +121,21 @@ function promptFor(
       assignee: clip(task.assignee),
       updated: clip(task.updatedAt),
       labels: task.labels.slice(0, 12).map((label) => clip(label, 80)),
+      parent: task.parentId
+        ? {
+            id: parent?.id ?? task.parentId,
+            title: clip(parent?.title, 400),
+            status: clip(parent?.status),
+          }
+        : undefined,
+      subtaskCount: subtasks.length || undefined,
+      subtasks: subtasks.length
+        ? subtasks.slice(0, 20).map((child) => ({
+            id: child.id,
+            title: clip(child.title, 200),
+            status: clip(child.status),
+          }))
+        : undefined,
       dependsOn: task.dependsOn.slice(0, 12).map((id) => clip(id, 80)),
       pullRequest: clip(task.prUrl, 512),
       recentComments:
@@ -198,7 +216,16 @@ export class TaskChatService {
     const selection = [project, workspace, task, collection, status, sharedOwner] as const;
     if (taskChatScope(...selection) !== scope) return null;
     const identity = taskChatScope(...selection, 'history');
-    return { project, workspace, task, collection, owner, identity, connected: snapshot.connected };
+    return {
+      project,
+      workspace,
+      task,
+      tasks: rows,
+      collection,
+      owner,
+      identity,
+      connected: snapshot.connected,
+    };
   }
 
   private current(view: OpenView, request: TaskChatView, authorized: () => boolean) {

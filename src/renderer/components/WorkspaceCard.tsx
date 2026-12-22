@@ -12,11 +12,13 @@ import {
   CirclePlay,
   CircleStop,
   Clock,
+  CornerDownRight,
   FolderGit2,
   GitBranch,
   GitPullRequest,
   Globe,
   Link2,
+  ListTree,
   Loader,
   Loader2,
   type LucideIcon,
@@ -59,6 +61,8 @@ interface Props {
   workspace: OrcaWorkspaceInfo;
   containersById: Map<string, ContainerInfo>;
   task?: GomindTaskInfo | null;
+  parentTask?: GomindTaskInfo | null;
+  subtasks?: GomindTaskInfo[];
   workflowConfig?: WorkflowConfig | null;
   attention?: WorkspaceAttentionInfo;
   isMine?: boolean;
@@ -100,6 +104,40 @@ const sessionStates: Record<
   exited: { icon: CircleStop, label: 'Exited' },
   unknown: { icon: CircleHelp, label: 'Unknown' },
 };
+
+function ParentBreadcrumb({
+  task,
+  parentTask,
+}: {
+  task?: GomindTaskInfo | null;
+  parentTask?: GomindTaskInfo | null;
+}) {
+  if (!task?.parentId) return null;
+  const id = parentTask?.id ?? task.parentId;
+  const title = parentTask && parentTask.title !== parentTask.id ? parentTask.title : null;
+  const label = title ? `${id} · ${title}` : id;
+  return (
+    <div className="workspace-parent" title={`Subtask of ${label}`}>
+      <CornerDownRight size={12} />
+      <span className="mono">{id}</span>
+      {title && <span className="workspace-parent-title">{title}</span>}
+    </div>
+  );
+}
+
+function SubtasksBadge({ subtasks }: { subtasks?: GomindTaskInfo[] }) {
+  if (!subtasks?.length) return null;
+  const done = subtasks.filter((child) => child.lifecycle === 'done').length;
+  const summary = subtasks
+    .map((child) => `${child.id} (${child.status ?? 'no status'})`)
+    .join(', ');
+  return (
+    <span className="badge badge-gray" title={`Subtasks: ${summary}`}>
+      <ListTree size={11} />
+      {done}/{subtasks.length} subtask{subtasks.length === 1 ? '' : 's'}
+    </span>
+  );
+}
 
 function autopilotPillLabel(run: NonNullable<OrcaWorkspaceInfo['autopilot']>): string {
   if (run.status === 'running') {
@@ -381,6 +419,8 @@ export function WorkspaceCard({
   workspace,
   containersById,
   task,
+  parentTask,
+  subtasks,
   workflowConfig,
   attention,
   isMine,
@@ -791,6 +831,7 @@ export function WorkspaceCard({
             Depends on {task.dependsOn.join(', ')}
           </span>
         )}
+        <SubtasksBadge subtasks={subtasks} />
         {workspace.ports.length > 0 && (
           <span>
             <Globe size={12} />
@@ -814,6 +855,7 @@ export function WorkspaceCard({
     >
       <div className="workspace-card-header">
         <div>
+          <ParentBreadcrumb task={task} parentTask={parentTask} />
           {renderTitle()}
 
           <div className="workspace-meta">

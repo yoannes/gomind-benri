@@ -72,11 +72,9 @@ function ruleInput(value: unknown): CodeRule | null {
 }
 
 async function directoryFor(project: ProjectConfig, root: string, signal: AbortSignal) {
-  const repo = project.workflowYaml?.trim()
-    ? null
-    : await readHostWorkflow(project, root, signal, true);
-  if (repo && !repo.ok) throw new Error('unavailable');
-  return ruleDirectory(chooseWorkflowYaml(project.workflowYaml, repo?.yaml)?.yaml ?? null);
+  const repo = await readHostWorkflow(project, root, signal, true);
+  if (!repo.ok) throw new Error('unavailable');
+  return ruleDirectory(chooseWorkflowYaml(project.workflowYaml, repo.yaml)?.yaml ?? null);
 }
 
 // A single settings view owns the loaded originals, preview paths and assistant.

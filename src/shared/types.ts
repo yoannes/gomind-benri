@@ -239,6 +239,7 @@ export interface WorkflowConfig {
       labels: WorkflowFieldMapping | null;
       prUrl: WorkflowFieldMapping | null;
       updatedAt: WorkflowFieldMapping | null;
+      parent: WorkflowFieldMapping | null;
       dependsOn: WorkflowDependsOnMapping | null;
       comments: WorkflowCommentsConfig | null;
     };
@@ -308,6 +309,7 @@ export interface GomindTaskInfo {
   labels: string[];
   prUrl: string | null;
   updatedAt: string | null;
+  parentId?: string;
   dependsOn: string[];
   commentSubjects: string[];
   latestComment: GomindTaskComment | null;

@@ -86,6 +86,24 @@ export function extractDependencyIds(
   return out;
 }
 
+function collectParentId(
+  facts: RecalledFactRow[],
+  taskId: string,
+  config: WorkflowConfig
+): string | undefined {
+  const predicate = config.gomind.fields.parent?.predicate;
+  if (!predicate) return undefined;
+  let parentId: string | undefined;
+  for (const fact of facts) {
+    if (fact.predicate !== predicate) continue;
+    const trimmed = fact.object.trim();
+    if (!trimmed) continue;
+    const id = extractTaskIdFromSubject(trimmed, config) ?? trimmed;
+    if (id.toLowerCase() !== taskId.toLowerCase()) parentId = id;
+  }
+  return parentId;
+}
+
 function collectDependsOn(
   facts: RecalledFactRow[],
   taskId: string,
@@ -159,6 +177,7 @@ function taskFromFacts(
     }
   }
   const labels = [...labelSet];
+  const parentId = collectParentId(facts, taskId, config);
   const dependsOn = collectDependsOn(facts, taskId, config);
   const commentSubjects = [...links];
   // Sync returns newest links first. The card shows the latest comment last.
@@ -179,6 +198,7 @@ function taskFromFacts(
     labels,
     prUrl,
     updatedAt,
+    parentId,
     dependsOn,
     commentSubjects,
     latestComment,

@@ -208,8 +208,10 @@ export function useWorkflowSettings(
   }, [initial?.id]);
 
   const repoYaml = repoWorkflow.yaml?.trim() ? repoWorkflow.yaml : '';
-  const usingSavedWorkflow = Boolean(workflowYaml.trim());
-  const displayedWorkflowYaml = usingSavedWorkflow ? workflowYaml : repoYaml;
+  const usingRepoWorkflow = Boolean(repoYaml);
+  const hasSavedWorkflow = Boolean(workflowYaml.trim());
+  const usingSavedWorkflow = !usingRepoWorkflow && hasSavedWorkflow;
+  const displayedWorkflowYaml = usingRepoWorkflow ? repoYaml : workflowYaml;
 
   const parsedWorkflow = useMemo(() => {
     if (!displayedWorkflowYaml.trim()) return null;
@@ -226,6 +228,8 @@ export function useWorkflowSettings(
     workflowDrafting,
     parsedWorkflow,
     repoWorkflow,
+    usingRepoWorkflow,
+    hasSavedWorkflow,
     usingSavedWorkflow,
     repoYaml,
     handleDraftWorkflowYaml,

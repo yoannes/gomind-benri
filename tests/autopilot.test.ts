@@ -415,6 +415,7 @@ gomind:
       const driftSnap = await service.getConfig(project.id);
       expect(driftSnap.source).toBe('both');
       expect(driftSnap.drift).toBe(true);
+      expect(driftSnap.config).toEqual(driftSnap.repoConfig);
 
       const blocked = await service.saveConfig({
         projectId: project.id,
