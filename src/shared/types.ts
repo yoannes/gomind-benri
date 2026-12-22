@@ -740,7 +740,15 @@ export interface RelayStatus {
   sharedOwner?: string;
   state: RelayConnectionState;
   version: string | null;
+  bundledVersion?: string;
+  os?: string | null;
+  arch?: string | null;
+  agentSandbox?: 'bubblewrap' | 'darwin' | null;
+  mcpLogin?: boolean;
+  mcpLoginTerminal?: boolean;
   sha256Short: string | null;
+  bundledSha256Short?: string | null;
+  updateAvailable?: boolean;
   installAction: 'installed' | 'updated' | 'up-to-date' | null;
   error: string | null;
   connectedAt: string | null;
@@ -977,6 +985,16 @@ export interface SetupTerminalApi {
 
 export type BenriWindowApi = BenriApi | { setupTerminal: SetupTerminalApi };
 
+export interface SharedRelayUpdateEvent {
+  runId: string;
+  stream: 'stdout' | 'stderr' | 'status';
+  text: string;
+}
+
+export type SharedRelayUpdateResult =
+  | { ok: true; exitCode: number }
+  | { ok: false; error: string; exitCode: number | null };
+
 export interface BenriApi {
   githubStatus: (id: string, workspaceId?: string) => Promise<GitHubResult<GitHubStatus>>;
   githubConnect: (
@@ -995,6 +1013,9 @@ export interface BenriApi {
   repairSharedCheckout: (projectId: string) => Promise<SharedSetupResult>;
   inspectSharedRelay: (projectId: string) => Promise<SharedSetupResult>;
   configureSharedRelay: (projectId: string, members: string[]) => Promise<SharedSetupResult>;
+  updateSharedRelay: (projectId: string, runId: string) => Promise<SharedRelayUpdateResult>;
+  cancelUpdateSharedRelay: (runId: string) => Promise<void>;
+  onSharedRelayUpdateOutput: (cb: (event: SharedRelayUpdateEvent) => void) => () => void;
   cleanupPersonalRelay: (projectId: string) => Promise<PersonalCleanupResult>;
   sharedStagedDiff: (projectId: string, workspaceId: string) => Promise<string | null>;
   sharedActivity: (projectId: string, workspaceId: string | null) => Promise<SharedActivity | null>;

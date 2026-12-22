@@ -251,7 +251,15 @@ class ProjectRelayConnection {
     this.status = {
       state: 'connecting',
       version: RELAY_VERSION,
+      bundledVersion: RELAY_VERSION,
+      os: null,
+      arch: null,
+      agentSandbox: null,
+      mcpLogin: false,
+      mcpLoginTerminal: false,
       sha256Short: null,
+      bundledSha256Short: null,
+      updateAvailable: false,
       installAction: null,
       error: null,
       connectedAt: null,
@@ -499,18 +507,17 @@ class ProjectRelayConnection {
     if (this.project.sharedRelay || this.status.state !== 'connected' || !binary) {
       return { ok: false, error: 'Connect to the personal project relay before updating.' };
     }
-    if (this.supportsMcpLogin && this.supportsMcpTerminal) return { ok: true, state: 'ready' };
-
-    // A development build may have replaced the artifact since we connected.
+    let latestSha: string;
     try {
-      if (loadRelayBinary(binary.artifactName).sha256 === binary.sha256) {
-        return {
-          ok: false,
-          error: 'Update Benri or rebuild the bundled relay before trying again.',
-        };
-      }
+      latestSha = loadRelayBinary(binary.artifactName).sha256;
     } catch {
       return { ok: false, error: 'Could not read the bundled relay. Update or rebuild Benri.' };
+    }
+    const needsMcp = !this.supportsMcpLogin || !this.supportsMcpTerminal;
+    if (latestSha === binary.sha256) {
+      return needsMcp
+        ? { ok: false, error: 'Update Benri or rebuild the bundled relay before trying again.' }
+        : { ok: true, state: 'ready' };
     }
     this.restart();
     return { ok: true, state: 'reconnecting' };
@@ -646,9 +653,17 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.setStatus({
       sharedOwner: undefined,
       sha256Short: null,
+      bundledSha256Short: null,
+      updateAvailable: false,
       installAction: null,
       state: 'connecting',
       version: RELAY_VERSION,
+      bundledVersion: RELAY_VERSION,
+      os: null,
+      arch: null,
+      agentSandbox: null,
+      mcpLogin: false,
+      mcpLoginTerminal: false,
       error: null,
     });
 
@@ -783,13 +798,53 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     }
   }
 
+  private resolveAgentRuntime(os: string | null, sandbox: unknown): 'bubblewrap' | 'darwin' | null {
+    if (os === 'Linux' && sandbox === 'bubblewrap') return 'bubblewrap';
+    if (os === 'Darwin' && !this.project.sharedRelay) return 'darwin';
+    return null;
+  }
+
+  private resolveBinaryHashes(
+    os: string | null,
+    arch: string | null,
+    reported: unknown
+  ): { runningSha: string | null; bundledSha: string | null } {
+    const reportedSha =
+      typeof reported === 'string' && /^[0-9a-f]{64}$/.test(reported) ? reported : null;
+    const runningSha = reportedSha ?? this.binary?.sha256 ?? null;
+    const artifact = os && arch ? mapRemotePlatformToArtifact(os, arch) : null;
+    let bundledSha: string | null = null;
+    if (artifact) {
+      try {
+        bundledSha = loadRelayBinary(artifact).sha256;
+      } catch {
+        bundledSha = null;
+      }
+    }
+    return { runningSha, bundledSha };
+  }
+
+  private hasRelayUpdate(params: {
+    os: string | null;
+    version: string | null;
+    jobs: boolean;
+    runningSha: string | null;
+    bundledSha: string | null;
+  }): boolean {
+    const versionMismatch = Boolean(params.version && params.version !== RELAY_VERSION);
+    const hashMismatch = Boolean(
+      params.bundledSha && (!params.runningSha || params.runningSha !== params.bundledSha)
+    );
+    const missingSandbox = params.os === 'Linux' && this.agentRuntime !== 'bubblewrap';
+    return (
+      versionMismatch || hashMismatch || missingSandbox || !this.supportsMcpLogin || !params.jobs
+    );
+  }
+
   private onHello(msg: Record<string, unknown>, installAction: RelayStatus['installAction']) {
-    this.agentRuntime =
-      msg.os === 'Linux' && msg.agentSandbox === 'bubblewrap'
-        ? 'bubblewrap'
-        : msg.os === 'Darwin' && !this.project.sharedRelay
-          ? 'darwin'
-          : null;
+    const os = typeof msg.os === 'string' ? msg.os : null;
+    const arch = typeof msg.arch === 'string' ? msg.arch : null;
+    this.agentRuntime = this.resolveAgentRuntime(os, msg.agentSandbox);
     this.supportsMcpLogin = msg.mcpLogin === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     const sharedOwner =
@@ -806,16 +861,29 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       });
       return;
     }
-    if (sharedOwner && typeof msg.os === 'string' && typeof msg.arch === 'string') {
-      this.sharedArtifact = mapRemotePlatformToArtifact(msg.os, msg.arch);
+    if (sharedOwner && os && arch) {
+      this.sharedArtifact = mapRemotePlatformToArtifact(os, arch);
     }
+    const version = typeof msg.version === 'string' ? msg.version : this.status.version;
+    const jobs = Array.isArray(msg.cliFeatures) && msg.cliFeatures.includes('jobs');
+    const { runningSha, bundledSha } = this.resolveBinaryHashes(os, arch, msg.binarySha256);
+    const updateAvailable = this.hasRelayUpdate({ os, version, jobs, runningSha, bundledSha });
     this.reconnectAttempt = 0;
     this.setStatus({
       state: 'connected',
       sharedOwner,
-      jobs: Array.isArray(msg.cliFeatures) && msg.cliFeatures.includes('jobs'),
+      jobs,
       githubApp: Boolean(sharedOwner && msg.githubApp === true),
-      version: typeof msg.version === 'string' ? msg.version : this.status.version,
+      version,
+      bundledVersion: RELAY_VERSION,
+      os,
+      arch,
+      agentSandbox: this.agentRuntime,
+      mcpLogin: this.supportsMcpLogin,
+      mcpLoginTerminal: this.supportsMcpTerminal,
+      sha256Short: runningSha ? runningSha.slice(0, 8) : this.status.sha256Short,
+      bundledSha256Short: bundledSha ? bundledSha.slice(0, 8) : null,
+      updateAvailable,
       installAction,
       error: null,
       connectedAt: new Date().toISOString(),

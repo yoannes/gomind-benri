@@ -5,6 +5,7 @@ import {
   FolderGit2,
   GitBranch,
   KeyRound,
+  Radio,
   Server,
 } from 'lucide-react';
 import type React from 'react';
@@ -26,6 +27,7 @@ import {
   type ProjectConfig,
   type ProjectInput,
   type ProviderKind,
+  type RelayStatus,
   type SshConfigHost,
   type TailscalePeer,
 } from '../../shared/types';
@@ -36,6 +38,7 @@ import { useProviderAccounts } from './use-provider-accounts';
 import { useSharedOnboarding } from './use-shared-onboarding';
 export const sections = [
   { id: 'connection', label: 'Project & server', icon: Server, group: 'Setup' },
+  { id: 'relay', label: 'Relay', icon: Radio, group: null },
   { id: 'workspaces', label: 'Workspaces', icon: FolderGit2, group: null },
   { id: 'codeRules', label: 'Code Rules', icon: BookOpenCheck, group: null },
   { id: 'providers', label: 'AI providers', icon: KeyRound, group: 'Integrations' },
@@ -48,6 +51,7 @@ export type SettingsSection = (typeof sections)[number]['id'];
 export interface ProjectSettingsProps {
   initial: ProjectConfig | null;
   initialSection: SettingsSection;
+  relay?: RelayStatus | null;
   onClose: () => void;
   onSave: (input: ProjectInput, existingId?: string, presetId?: string) => Promise<void>;
 }
@@ -84,6 +88,7 @@ function sshConnection({
 export function useProjectSettings({
   initial,
   initialSection,
+  relay = null,
   onClose,
   onSave,
 }: ProjectSettingsProps) {
@@ -445,6 +450,7 @@ export function useProjectSettings({
   const connectionKey = JSON.stringify([server, workspaceSettings]);
   const values = {
     github: '',
+    relay: '',
     target: JSON.stringify(connection),
     server: JSON.stringify(server),
     connection: JSON.stringify([name, pollIntervalText, server]),
@@ -657,6 +663,7 @@ export function useProjectSettings({
     pending,
     changed,
     initial,
+    relay,
     dirty,
     handleTest,
     testing,

@@ -33,6 +33,16 @@ const api: BenriApi = {
   repairSharedCheckout: (id) => ipcRenderer.invoke('shared:repair-checkout', id),
   inspectSharedRelay: (id) => ipcRenderer.invoke('shared:inspect', id),
   configureSharedRelay: (id, members) => ipcRenderer.invoke('shared:configure', id, members),
+  updateSharedRelay: (id, runId) => ipcRenderer.invoke('shared:update-relay', id, runId),
+  cancelUpdateSharedRelay: (runId) => ipcRenderer.invoke('shared:cancel-update', runId),
+  onSharedRelayUpdateOutput: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) =>
+      cb(payload);
+    ipcRenderer.on('shared:update-output', listener);
+    return () => {
+      ipcRenderer.removeListener('shared:update-output', listener);
+    };
+  },
   cleanupPersonalRelay: (id) => ipcRenderer.invoke('shared:cleanup-personal', id),
   sharedStagedDiff: (id, workspaceId) => ipcRenderer.invoke('shared:staged', id, workspaceId),
   sharedActivity: (id, workspaceId) => ipcRenderer.invoke('shared:activity', id, workspaceId),

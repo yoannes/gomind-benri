@@ -146,6 +146,9 @@ export function App() {
           <ProjectSettings
             initial={settings.project}
             initialSection={settings.section}
+            relay={
+              settings.project ? (dashboard.snapshots[settings.project.id]?.relay ?? null) : null
+            }
             onClose={() => {
               setSettings(null);
               void refreshGomindStatuses();

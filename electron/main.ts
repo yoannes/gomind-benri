@@ -50,7 +50,7 @@ import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
 import { GitHubService, type GitHubTarget } from './services/github';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
-import { type ConfirmHost, hostSetup } from './services/host-setup';
+import { type ConfirmHost, hostSetup, updateSharedRelay } from './services/host-setup';
 import { relaunchMacDevBundle } from './services/mac-dev-bundle';
 import { FactoryMonitor, testProjectConnection } from './services/monitor';
 import {
@@ -96,6 +96,7 @@ let taskChat: TaskChatService;
 let codeRules: CodeRulesService;
 // The main window has a single foreground workspace overview.
 let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
+const relayUpdates = new Map<string, AbortController>();
 // Closing the last macOS window suspends polling without changing this preference.
 let autoRefreshEnabled = true;
 const pullRequests = new PullRequestCache();
@@ -168,6 +169,8 @@ function openMainWindow(): void {
 
   mainWindow.on('closed', () => {
     gitRead?.controller.abort();
+    for (const controller of relayUpdates.values()) controller.abort();
+    relayUpdates.clear();
     taskChat.clear();
     codeRules.clear();
     mainWindow = null;
@@ -639,6 +642,71 @@ function registerSharedHandlers() {
     } finally {
       busy.delete(project.id);
     }
+  });
+  async function handleSharedRelayUpdate(
+    event: Electron.IpcMainInvokeEvent,
+    id: unknown,
+    runId: unknown
+  ) {
+    const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;
+    if (!project?.sharedRelay?.host || !mainWindow) {
+      return {
+        ok: false as const,
+        error: 'Only host-managed shared Linux relays can be updated here.',
+        exitCode: null,
+      };
+    }
+    if (typeof runId !== 'string' || !runId || runId.length > 64 || relayUpdates.has(runId)) {
+      return { ok: false as const, error: 'Invalid update request.', exitCode: null };
+    }
+    if (preparing || busy.has(project.id)) {
+      return {
+        ok: false as const,
+        error: 'A server change is already in progress.',
+        exitCode: null,
+      };
+    }
+    return runSharedRelayUpdate(event, project, runId);
+  }
+
+  async function runSharedRelayUpdate(
+    event: Electron.IpcMainInvokeEvent,
+    project: ProjectConfig,
+    runId: string
+  ) {
+    const controller = new AbortController();
+    busy.add(project.id);
+    relayUpdates.set(runId, controller);
+    const sendOutput = (stream: 'stdout' | 'stderr' | 'status', text: string) => {
+      if (isAuthorizedFrame(event) && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('shared:update-output', { runId, stream, text });
+      }
+    };
+    try {
+      const result = await updateSharedRelay(project, sendOutput, controller.signal);
+      if (result.ok && store.get(project.id) === project) {
+        sendOutput('status', 'Starting updated listener and reconnecting Benri relay…\n');
+        relayManager.restartShared(project.id);
+      }
+      return result;
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: err instanceof Error ? err.message : 'Could not update the shared relay.',
+        exitCode: null,
+      };
+    } finally {
+      if (relayUpdates.get(runId) === controller) relayUpdates.delete(runId);
+      busy.delete(project.id);
+    }
+  }
+
+  ipcMain.handle('shared:update-relay', (event, id: unknown, runId: unknown) =>
+    handleSharedRelayUpdate(event, id, runId)
+  );
+  ipcMain.handle('shared:cancel-update', (event, runId: unknown) => {
+    if (!isAuthorizedFrame(event) || typeof runId !== 'string') return;
+    relayUpdates.get(runId)?.abort();
   });
   ipcMain.handle('shared:cleanup-personal', async (event, id: unknown) => {
     const project = isAuthorizedFrame(event) && typeof id === 'string' ? store.get(id) : undefined;

@@ -411,3 +411,151 @@ fieldset.settings-content {
   margin-top: 16px;
   gap: 16px;
 }
+
+.relay-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.relay-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.relay-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.relay-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 18px;
+  margin: 0;
+}
+
+.relay-info-grid dt {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.relay-info-grid dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.relay-capability {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.relay-update-alert {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.relay-update-alert-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.relay-update-alert-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.relay-update-alert-action {
+  flex-shrink: 0;
+}
+
+.relay-terminal-modal {
+  width: min(640px, 92vw);
+  max-height: 80vh;
+}
+
+.relay-terminal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.relay-terminal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.relay-terminal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.relay-terminal-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.relay-terminal-target {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relay-terminal-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.relay-terminal-log {
+  min-height: 180px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #080b10;
+  color: #dbe4f0;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.relay-term-stderr {
+  color: #ff8b8b;
+}
+
+.relay-term-status {
+  color: #8bb5ff;
+}
+
+.relay-term-ok {
+  color: var(--green);
+}
+
+.relay-terminal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

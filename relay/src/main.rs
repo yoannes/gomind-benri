@@ -16,7 +16,8 @@ use crate::accounts::AccountManager;
 use crate::docker::{start_logs_stream, DockerState};
 use crate::orca::{start_agent_sub, start_terminal_sub, TerminalControl};
 use crate::protocol::{
-    detect_orca_binary, get_hostname, os_name, send, unix_ts_secs, RELAY_VERSION, SHUTDOWN,
+    detect_orca_binary, get_hostname, os_name, running_binary_sha256, send, unix_ts_secs,
+    RELAY_VERSION, SHUTDOWN,
 };
 use crate::sessions::{
     handle_agent_send, handle_agent_start, handle_agent_steer, handle_agent_stop,
@@ -215,6 +216,7 @@ fn run(mcp_only: bool) {
     send(&json!({
         "type": "hello",
         "version": RELAY_VERSION,
+        "binarySha256": running_binary_sha256(),
         "runtime": "rust",
         "cliFeatures": cli::FEATURES,
         "sharedOwner": shared::owner(),

@@ -17,6 +17,7 @@ import { ConnectionSettings } from './ConnectionSettings';
 import { GitHubSettings } from './GitHubSettings';
 import { GomindSettings } from './GomindSettings';
 import { ProviderSettings } from './ProviderSettings';
+import { RelaySettings } from './RelaySettings';
 import {
   type ProjectSettingsProps,
   type SettingsProps,
@@ -276,6 +277,8 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             </div>
 
             <ConnectionSettings settings={settings} />
+
+            <RelaySettings settings={settings} />
 
             <WorkspaceSettings settings={settings} />
 

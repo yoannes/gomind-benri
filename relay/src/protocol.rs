@@ -49,12 +49,38 @@ pub fn send(msg: &Value) {
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
+    format_sha256(&hasher.finalize())
+}
+
+fn format_sha256(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
     for b in digest {
         out.push_str(&format!("{:02x}", b));
     }
     out
+}
+
+pub fn running_binary_sha256() -> Option<String> {
+    let mut file = if cfg!(target_os = "linux") {
+        fs::File::open("/proc/self/exe").ok()
+    } else {
+        None
+    }
+    .or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| fs::File::open(p).ok())
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(format_sha256(&hasher.finalize()))
 }
 
 pub fn random_hex(num_bytes: usize) -> String {
