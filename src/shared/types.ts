@@ -15,7 +15,7 @@ import type {
 import type { CodeRule, RuleLibrary, RuleMatches, RuleQuestion, RuleResult } from './code-rules';
 import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
 import type { BenriJob, StopJobRequest, StopJobResult } from './jobs';
-import type { PullRequestStatus } from './pull-request';
+import type { BranchPullRequestsResult, PullRequestStatus } from './pull-request';
 import type {
   PersonalCleanupResult,
   SharedActivity,
@@ -693,6 +693,7 @@ export interface WorkspaceCommitPage {
 
 export interface WorkspaceGitSummary {
   branch: string | null;
+  githubRepo?: string | null;
   upstream: string | null;
   tracking: { ahead: number; behind: number } | null;
   changedFiles: number;
@@ -1193,6 +1194,11 @@ export interface BenriApi {
   onSnapshotUpdate: (callback: (snapshot: ProjectSnapshot) => void) => () => void;
   onPollState: (callback: (state: { projectId: string; polling: boolean }) => void) => () => void;
   getPullRequestStatuses: (urls: string[]) => Promise<Record<string, PullRequestStatus>>;
+  getBranchPullRequests: (
+    repo: string,
+    branch: string,
+    force?: boolean
+  ) => Promise<BranchPullRequestsResult>;
   runWorkspaceSkill: (request: WorkspaceSkillRequest) => Promise<SkillRunResult>;
   getAutopilotConfig: (projectId: string) => Promise<AutopilotConfigSnapshot>;
   saveAutopilotConfig: (request: AutopilotSaveRequest) => Promise<AutopilotSaveResult>;

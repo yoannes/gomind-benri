@@ -776,6 +776,7 @@ describe('workspace Git summaries', () => {
     const summary = await service.workspaceGit(project, ws, () => true);
     expect(summary).toMatchObject({
       branch: 'topic',
+      githubRepo: null,
       upstream: 'main',
       tracking: { ahead: 1, behind: 0 },
       changedFiles: 2,
@@ -784,6 +785,8 @@ describe('workspace Git summaries', () => {
         { path: '三', status: '?', stage: null },
       ],
     });
+    git(root, 'remote', 'add', 'origin', 'git@github.com:example/atlas.git');
+    expect((await service.workspaceGit(project, ws, () => true))?.githubRepo).toBe('example/atlas');
     expect(summary?.commitScope).toBe('since-branch-start');
     expect(summary?.commits.map((entry) => entry.subject)).toEqual(['first change']);
     expect(summary?.commits[0].hash).toBe(git(dir, 'rev-parse', 'HEAD'));
@@ -863,7 +866,19 @@ describe('workspace Git summaries', () => {
 
   it('distinguishes an unborn branch from truncated status and caps the file preview', () => {
     const headers = '# branch.oid (initial)\0# branch.head trunk\0';
-    expect(parseWorkspaceGit(`${headers}\0`)).toMatchObject({ changedFiles: 0, commits: [] });
+    expect(parseWorkspaceGit(`${headers}\0`)).toMatchObject({
+      changedFiles: 0,
+      commits: [],
+      githubRepo: null,
+    });
+    expect(
+      parseWorkspaceGit(`# benri.origin https://github.com/example/app.git\0${headers}\0`)
+        .githubRepo
+    ).toBe('example/app');
+    expect(
+      parseWorkspaceGit(`# benri.origin https://gitlab.com/example/app.git\0${headers}\0`)
+        .githubRepo
+    ).toBeNull();
     const large = parseWorkspaceGit(`${headers + '? a\0'.repeat(50)}\0`);
     expect(large.changedFiles).toBe(50);
     expect(large.files).toHaveLength(40);

@@ -9,12 +9,14 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PullRequestStatus } from '../../shared/pull-request';
 import type {
   OrcaWorkspaceInfo,
   WorkspaceCommitPage,
   WorkspaceGitSummary,
 } from '../../shared/types';
 import { formatIdleDuration } from '../../shared/workflow';
+import { WorkspacePullRequests } from './WorkspacePullRequests';
 
 type FileChange = WorkspaceGitSummary['files'][number];
 
@@ -228,6 +230,74 @@ function useWorkspaceGit(projectId: string, workspaceId: string, autoRefresh: bo
   return { git, loading, refresh };
 }
 
+interface BranchPrState {
+  scope: string;
+  pullRequests: PullRequestStatus[];
+  error: string | null;
+}
+
+function useBranchPullRequests(
+  repo: string | null | undefined,
+  branch: string | null | undefined,
+  autoRefresh: boolean
+) {
+  const scope = repo && branch ? `${repo}\0${branch}` : null;
+  const [state, setState] = useState<BranchPrState | null>(null);
+  const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+
+  const refresh = useCallback(
+    async (force = false) => {
+      if (!repo || !branch || !scope) return;
+      const id = ++request.current;
+      setLoading(true);
+      const result = await window.benri
+        .getBranchPullRequests(repo, branch, force)
+        .catch(() => null);
+      if (request.current !== id) return;
+      setLoading(false);
+      if (!result || result.error) {
+        const message = result?.error ?? 'Couldn’t load pull requests.';
+        setState((prev) => ({
+          scope,
+          pullRequests: prev?.scope === scope ? prev.pullRequests : [],
+          error: message,
+        }));
+        return;
+      }
+      setState({ scope, pullRequests: result.pullRequests, error: null });
+    },
+    [repo, branch, scope]
+  );
+
+  useEffect(() => {
+    if (!scope) {
+      request.current++;
+      setLoading(false);
+      return;
+    }
+    void refresh(false);
+    return () => {
+      request.current++;
+    };
+  }, [scope, refresh]);
+
+  useEffect(() => {
+    if (!autoRefresh || !scope || loading) return;
+    const timer = window.setTimeout(() => void refresh(false), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [autoRefresh, scope, loading, refresh]);
+
+  const scoped = scope && state?.scope === scope ? state : null;
+  return {
+    scope,
+    pullRequests: scoped?.pullRequests ?? [],
+    error: scoped?.error ?? null,
+    loading: Boolean(scope && loading),
+    refresh,
+  };
+}
+
 interface Props {
   projectId: string;
   workspace: OrcaWorkspaceInfo;
@@ -237,6 +307,11 @@ interface Props {
 
 export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Props) {
   const { git, loading, refresh } = useWorkspaceGit(projectId, workspace.id, autoRefresh);
+  const branchPrs = useBranchPullRequests(git?.githubRepo, git?.branch, autoRefresh);
+  const refreshAll = () => {
+    void refresh(git?.commitPage ?? undefined);
+    void branchPrs.refresh(true);
+  };
   return (
     <>
       <section className="overview-panel">
@@ -249,7 +324,7 @@ export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Prop
             className="btn btn-sm btn-icon"
             aria-label="Refresh Git status"
             title="Refresh Git status"
-            onClick={() => refresh(git?.commitPage ?? undefined)}
+            onClick={refreshAll}
             disabled={loading}
           >
             <RefreshCw size={13} className={loading ? 'spin' : ''} />
@@ -266,6 +341,17 @@ export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Prop
           </p>
         )}
       </section>
+      {git && branchPrs.scope && (
+        <WorkspacePullRequests
+          key={branchPrs.scope}
+          pullRequests={branchPrs.pullRequests}
+          loading={branchPrs.loading}
+          error={branchPrs.error}
+          nowMs={nowMs}
+          onRefresh={() => void branchPrs.refresh(true)}
+          onOpen={(url) => void window.benri.openExternalUrl(url)}
+        />
+      )}
       {git && <RecentCommits git={git} nowMs={nowMs} loading={loading} onPage={refresh} />}
     </>
   );

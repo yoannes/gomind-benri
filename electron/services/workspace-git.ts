@@ -1,3 +1,4 @@
+import { parseGitHubRepoUrl } from '../../src/shared/pull-request';
 import type {
   ProjectConfig,
   WorkspaceCommitPage,
@@ -165,9 +166,13 @@ export function parseWorkspaceGit(raw: string, page?: WorkspaceCommitPage): Work
   const head = field('oid');
   const branch = field('head');
   if (!head || !branch) throw new Error('Missing Git branch information.');
+  const originHeader = headers
+    .find((row) => row.startsWith('# benri.origin '))
+    ?.slice('# benri.origin '.length);
   const counts = /^\+(\d{1,12}) -(\d{1,12})$/.exec(field('ab') ?? '');
   return {
     branch: branch === '(detached)' ? null : branch,
+    githubRepo: originHeader ? parseGitHubRepoUrl(originHeader) : null,
     upstream: field('upstream') ?? null,
     tracking: counts ? { ahead: Number(counts[1]), behind: Number(counts[2]) } : null,
     ...changes(records.slice(headers.length)),
@@ -219,6 +224,19 @@ common=$(git rev-parse --path-format=absolute --git-common-dir)
 ${enterCheckout(path)}
 here=$(git rev-parse --path-format=absolute --git-common-dir)
 [ "$common" = "$here" ] && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] || exit 1
+origin=$(git config --get remote.origin.url 2>/dev/null || true)
+if [ -z "$origin" ]; then
+  branch_now=$(git branch --show-current 2>/dev/null || true)
+  if [ -n "$branch_now" ]; then
+    remote_name=$(git config --get "branch.$branch_now.remote" 2>/dev/null || true)
+    if [ -n "$remote_name" ] && [ "$remote_name" != . ]; then
+      origin=$(git config --get "remote.$remote_name.url" 2>/dev/null || true)
+    fi
+  fi
+fi
+if [ -n "$origin" ]; then
+  printf '# benri.origin %s\\0' "$origin"
+fi
 git -c core.fsmonitor=false status --porcelain=v2 --branch -z --untracked-files=all
 printf '\\0'
 if head=$(git rev-parse --verify --quiet HEAD); then

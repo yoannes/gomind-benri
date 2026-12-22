@@ -1650,6 +1650,28 @@ function registerIpcHandlers(history: TaskChatStore): void {
     pullRequests.getMany(Array.isArray(urls) ? urls : [])
   );
 
+  ipcMain.handle('github:branch-prs', (event, repo: unknown, branch: unknown, force?: unknown) => {
+    if (!isAuthorizedFrame(event)) {
+      return {
+        repo: '',
+        branch: '',
+        pullRequests: [],
+        error: 'Unauthorized request.',
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+    if (typeof repo !== 'string' || typeof branch !== 'string') {
+      return {
+        repo: '',
+        branch: '',
+        pullRequests: [],
+        error: 'Invalid repository or branch.',
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+    return pullRequests.getForBranch(repo, branch, force === true);
+  });
+
   ipcMain.handle('skills:list', (_event, projectId: string, repoId?: string) =>
     taskWorkspaces.listSkills(projectId, repoId)
   );

@@ -1,3 +1,6 @@
+import { hasControlCharacters } from './control-characters';
+import { validGitHubRepository } from './github';
+
 type PullRequestCheckState = 'passing' | 'failing' | 'pending' | 'skipped';
 
 type PullRequestRollup = 'passing' | 'failing' | 'pending' | 'none';
@@ -17,6 +20,19 @@ export interface PullRequestStatus {
   conflicts: boolean;
   rollup: PullRequestRollup;
   checks: PullRequestCheck[];
+  error: string | null;
+  fetchedAt: string;
+  baseBranch?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  mergedAt?: string | null;
+  closedAt?: string | null;
+}
+
+export interface BranchPullRequestsResult {
+  repo: string;
+  branch: string;
+  pullRequests: PullRequestStatus[];
   error: string | null;
   fetchedAt: string;
 }
@@ -51,6 +67,41 @@ export function githubPullUrl(value: string): string | null {
   } catch {
     return null;
   }
+}
+
+function normalizeGitHubRepo(path: string): string | null {
+  const trimmed = path.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  return validGitHubRepository(trimmed) ? trimmed : null;
+}
+
+/** Extract canonical owner/repo from a github.com remote URL, or null otherwise. */
+export function parseGitHubRepoUrl(raw: string): string | null {
+  if (!raw || raw.length > 512 || hasControlCharacters(raw)) return null;
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase().startsWith('git@github.com:')) {
+    return normalizeGitHubRepo(trimmed.slice('git@github.com:'.length));
+  }
+  try {
+    const url = new URL(trimmed);
+    const protocol = url.protocol.toLowerCase();
+    if (protocol !== 'https:' && protocol !== 'ssh:') return null;
+    if (url.hostname.toLowerCase() !== 'github.com') return null;
+    if (url.search || url.hash) return null;
+    return normalizeGitHubRepo(url.pathname);
+  } catch {
+    return null;
+  }
+}
+
+export function isValidBranchName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    !value.startsWith('-') &&
+    !hasControlCharacters(value) &&
+    !/\s/.test(value)
+  );
 }
 
 function checkState(status: string, conclusion: string): PullRequestCheckState {
@@ -102,12 +153,12 @@ export function summarizePullRequest(raw: unknown, fetchedAt: string): PullReque
   const rollup = rollupChecks(checks);
   const ghState = (text(row.state) ?? '').toUpperCase();
   const state: PullRequestStatus['state'] =
-    row.isDraft === true
-      ? 'draft'
-      : ghState === 'MERGED'
-        ? 'merged'
-        : ghState === 'CLOSED'
-          ? 'closed'
+    ghState === 'MERGED'
+      ? 'merged'
+      : ghState === 'CLOSED'
+        ? 'closed'
+        : row.isDraft === true
+          ? 'draft'
           : 'open';
   const number = typeof row.number === 'number' ? row.number : null;
   return {
@@ -121,7 +172,41 @@ export function summarizePullRequest(raw: unknown, fetchedAt: string): PullReque
     checks,
     error: null,
     fetchedAt,
+    baseBranch: text(row.baseRefName),
+    createdAt: text(row.createdAt),
+    updatedAt: text(row.updatedAt),
+    mergedAt: text(row.mergedAt),
+    closedAt: text(row.closedAt),
   };
+}
+
+function isActivePullRequest(state: PullRequestStatus['state']): boolean {
+  return state === 'open' || state === 'draft';
+}
+
+export function summarizeBranchPullRequests(
+  raw: unknown,
+  fetchedAt: string,
+  branch?: string
+): PullRequestStatus[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const items: PullRequestStatus[] = [];
+  for (const entry of raw) {
+    const row = record(entry);
+    if (!row) continue;
+    const headRef = text(row.headRefName);
+    if (branch && headRef && headRef !== branch) continue;
+    const pr = summarizePullRequest(row, fetchedAt);
+    if (!pr || seen.has(pr.url)) continue;
+    seen.add(pr.url);
+    items.push(pr);
+  }
+  return items.sort((a, b) => {
+    const activeDiff = Number(isActivePullRequest(b.state)) - Number(isActivePullRequest(a.state));
+    if (activeDiff !== 0) return activeDiff;
+    return (b.number ?? 0) - (a.number ?? 0);
+  });
 }
 
 export function pullRequestError(

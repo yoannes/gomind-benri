@@ -234,6 +234,8 @@ const api: BenriApi = {
     };
   },
   getPullRequestStatuses: (urls: string[]) => ipcRenderer.invoke('github:pr-statuses', urls),
+  getBranchPullRequests: (repo: string, branch: string, force?: boolean) =>
+    ipcRenderer.invoke('github:branch-prs', repo, branch, force),
   listProjectSkills: (projectId, repoId) => ipcRenderer.invoke('skills:list', projectId, repoId),
   runWorkspaceSkill: (request) => ipcRenderer.invoke('skills:run', request),
   getAutopilotConfig: (projectId) => ipcRenderer.invoke('autopilot:get-config', projectId),
