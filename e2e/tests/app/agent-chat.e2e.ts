@@ -167,8 +167,8 @@ test('steers a queued Benri message from the live chat and opens web links exter
       `#!/bin/sh
 set -eu
 [ "$1" = --print ] || exit 1
-cat >> "$HOME/prompts"
-printf '\\n' >> "$HOME/prompts"
+cat >> prompts
+printf '\\n' >> prompts
 case "$*" in
   *"--resume local-demo") echo '{"type":"result","result":"Steering complete"}'; exit 0 ;;
 esac
@@ -184,7 +184,7 @@ while [ -d "$HOME" ]; do sleep 1; done
     const initial = `Read (${docsUrl}).`;
     await screen.getByLabel('Initial prompt').fill(initial);
     await screen.getByLabel('Title (optional)').fill('Local review');
-    await screen.getByRole('button', 'Start in Benri').tap();
+    await screen.getByRole('button', 'Start agent').tap();
     await expect(screen.getByRole('tab', /^Local review · /)).toBeSelected({ timeout: 15_000 });
     await expect(screen.getByText('Claude is working')).toBeVisible();
     await expect(screen.getByRole('button', 'demo-app-feature')).toHaveAttribute(
@@ -212,7 +212,7 @@ while [ -d "$HOME" ]; do sleep 1; done
     await expect(screen.getByText('Change direction')).toHaveCount(1);
     await expect(screen.getByRole('button', 'Stop agent')).toHaveCount(0);
     await expect(composer).toHaveValue('Unsent draft');
-    expect(readFileSync(path.join(ssh.remoteHome, 'prompts'), 'utf8')).toBe(
+    expect(readFileSync(path.join(repo.worktreePath, 'prompts'), 'utf8')).toBe(
       `${initial}\nChange direction\n`
     );
   } finally {
@@ -239,6 +239,8 @@ test('shows Orca questions, reconciles queued follow-ups and keeps drafts on amb
       electron.locator('.sidebar-workspace-agents [title="Antigravity · Needs input"] svg')
     ).toBeVisible();
     await workspace.tap();
+    const chatTab = screen.getByRole('tab', /^Format review · Preview · /);
+    await chatTab.tap();
     const card = screen.getByRole('region', 'Waiting for your answer');
     await expect(card).toContainText('Which format?');
     await expect(card).toContainText('Portable report', { timeout: 12_000 });
@@ -266,6 +268,7 @@ test('shows Orca questions, reconciles queued follow-ups and keeps drafts on amb
     await composer.fill('Still typing');
     await screen.getByRole('button', /^Chat demo\b/).tap();
     await workspace.tap();
+    await chatTab.tap();
     await expect(composer).toHaveValue('Still typing');
     await expect(pending).toContainText('New follow-up');
     const sent = readFileSync(path.join(ssh.remoteHome, 'sends'), 'utf8').trim().split('\n');
