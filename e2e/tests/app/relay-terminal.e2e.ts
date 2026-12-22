@@ -56,7 +56,7 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     await expect(screen.getByRole('heading', 'New terminal')).toBeVisible();
     await expect(screen.getByRole('tab', 'Run skill')).toHaveCount(0);
     await screen.getByLabel('Title').fill('Feature shell');
-    await screen.getByRole('button', 'Open in Benri').tap();
+    await screen.getByRole('button', 'Open terminal').tap();
 
     const terminal = screen.getByRole('tab', /^Feature shell · demo-app-feature · /);
     await expect(terminal).toBeSelected({ timeout: 15_000 });
@@ -71,10 +71,16 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     await expect(xterm).toContainText('BENRI_E2E_LIVE_PTY_42', { timeout: 15_000 });
 
     // APP-013: Dismissing a tab keeps the shell alive, including its local variables.
-    await screen.getByRole('button', 'Close tab for Feature shell in demo-app-feature').tap();
+    await screen
+      .getByRole('button', 'Close tab and remove this terminal: Feature shell in demo-app-feature')
+      .tap();
+    await screen.getByRole('button', 'Close tab only').tap();
     await expect(terminal).toHaveCount(0);
     await expect(card).toBeHidden();
-    await screen.getByRole('button', 'Reopen Feature shell').tap();
+    await screen
+      .getByRole('tabpanel', 'Overview')
+      .getByRole('button', /^Feature shell\b/)
+      .tap();
     await expect(terminal).toBeSelected();
     await expect(screen.getByRole('button', 'Ctrl+C')).toBeVisible();
     await electron.locator('.xterm-helper-textarea').tap();
@@ -87,6 +93,7 @@ test('connects over loopback SSH, deploys real benri-relay, discovers Git worktr
     await expect(screen.getByRole('tablist', 'Workspace sessions')).toHaveCount(0);
     await expect(feature).toHaveAttribute('aria-description', /1 session\b/);
     await feature.tap();
+    await terminal.tap();
     await expect(terminal).toBeSelected();
     await screen.getByRole('button', /^Remove$/).tap();
     await screen.getByRole('button', 'Remove terminal').tap();

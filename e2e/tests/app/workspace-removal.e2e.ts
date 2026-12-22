@@ -73,9 +73,11 @@ echo '{"ok":true,"result":{"repos":[]}}'
     await hooks.tap();
     await branch.tap();
     await dialog.getByRole('button', 'Remove workspace').tap();
-    await expect(dialog.getByRole('alert')).toContainText(/modified|untracked|dirty/i);
+    await expect(dialog).toHaveCount(0);
+    await expect(screen.getByRole('alert')).toContainText(/modified|untracked|dirty/i, {
+      timeout: 15_000,
+    });
     expect(existsSync(path.join(repo.worktreePath, 'unsaved.txt'))).toBe(true);
-    await electron.keyboard.press('Escape');
     await remove.tap();
     await expectOptions(false);
 
@@ -83,7 +85,10 @@ echo '{"ok":true,"result":{"repos":[]}}'
     await branch.tap();
     await force.tap();
     await dialog.getByRole('button', 'Force remove workspace').tap();
-    await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+    await expect(dialog).toHaveCount(0);
+    await expect(screen.getByRole('article', 'demo-app-feature')).toHaveCount(0, {
+      timeout: 15_000,
+    });
     await expect(remove).toHaveCount(0);
     expect(existsSync(repo.worktreePath)).toBe(false);
     expect(git('branch', '--list', 'feat/e2e-demo')).toBe('');

@@ -318,15 +318,27 @@ fn dispatch(c: &Context, msg: &Value) -> Result<Value> {
     }
 }
 
+fn acquire_slot(active: &std::sync::atomic::AtomicUsize, limit: usize) -> bool {
+    use std::sync::atomic::Ordering;
+    let mut current = active.load(Ordering::Relaxed);
+    while current < limit {
+        match active.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(next) => current = next,
+        }
+    }
+    false
+}
+
 pub(super) fn request(c: &'static Context, msg: &Value) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-    if ACTIVE
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < 4).then_some(n + 1)
-        })
-        .is_err()
-    {
+    if !acquire_slot(&ACTIVE, 4) {
         super::reply(&msg["reqId"], Ok(json!({"ok":false,"code":"busy"})));
         return;
     }

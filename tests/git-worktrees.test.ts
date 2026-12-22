@@ -171,7 +171,8 @@ printf 'done from %s' "$PWD"
   const sessions = spyOn(ssh, 'buildPersistentSshInvocation').mockImplementation(
     async (_, script) => ({
       bin: '/bin/sh',
-      args: ['-c', prefix + script],
+      // Simulate a macOS remote host so the Darwin-only SSH fallback test runs on Linux CI too.
+      args: ['-c', prefix + script.replace('/usr/bin/uname -s', 'printf Darwin')],
     })
   );
   await f.tasks.syncProject(f.project);
@@ -360,6 +361,16 @@ describe('Git skill sessions', () => {
     expect(
       await f.service.runSkill({ ...f.existing, skill: { ...f.skill, agent: 'codex' } })
     ).toMatchObject({ ok: false, error: expect.stringContaining('Install codex') });
+    f.sessions.mockImplementationOnce(async (_, script) => ({
+      bin: '/bin/sh',
+      args: ['-c', script.replace('/usr/bin/uname -s', 'printf Linux')],
+    }));
+    expect(await f.service.runSkill(f.existing)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        'Linux agents require the connected Benri relay and Bubblewrap'
+      ),
+    });
     expect(f.getAgent()).toBeUndefined();
     expect(f.writes()).toHaveLength(0);
   });
