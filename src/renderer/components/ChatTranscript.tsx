@@ -14,6 +14,7 @@ import {
 import { memo, useMemo, useState } from 'react';
 import type { AgentTranscriptEntry } from '../../shared/types';
 import { ChatText } from './ChatText';
+import { type MessageSegment, splitMessageSegments } from './chat-markdown';
 
 type Tool = { key: string; name: string; state: string };
 type Block = { key: string } & (
@@ -97,6 +98,35 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+function keyedSegments(segments: MessageSegment[]) {
+  const seen = new Map<string, number>();
+  return segments.map((segment) => {
+    const id = `${segment.type}:${segment.text}`;
+    const count = seen.get(id) ?? 0;
+    seen.set(id, count + 1);
+    return { ...segment, key: `${id}:${count}` };
+  });
+}
+
+function UserBubble({ text }: { text: string }) {
+  const segments = keyedSegments(splitMessageSegments(text));
+  return (
+    <div className="chat-bubble">
+      {segments.map((segment) =>
+        segment.type === 'quote' ? (
+          <blockquote key={segment.key} className="chat-bubble-quote">
+            {segment.text}
+          </blockquote>
+        ) : (
+          <span key={segment.key} className="chat-bubble-text">
+            <ChatText text={segment.text} />
+          </span>
+        )
+      )}
+    </div>
+  );
+}
+
 const Message = memo(function Message({ role, text }: { role: string; text: string }) {
   const mine = role === 'user';
   return (
@@ -107,9 +137,7 @@ const Message = memo(function Message({ role, text }: { role: string; text: stri
           <ChatText text={text} />
         </div>
       ) : mine ? (
-        <div className="chat-bubble">
-          <ChatText text={text} />
-        </div>
+        <UserBubble text={text} />
       ) : (
         <div className="chat-markdown">
           {role !== 'assistant' && <small>{role}</small>}

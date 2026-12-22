@@ -19,7 +19,9 @@ import type {
   ClaudeUsageLimit,
   OrcaAgentInfo,
 } from '../../shared/types';
+import { ChatComposerEditor, type ChatComposerHandle } from './ChatComposerEditor';
 import { ChatRequests } from './ChatRequests';
+import { ChatSelectionQuote } from './ChatSelectionQuote';
 import { ChatTranscript, CopyButton } from './ChatTranscript';
 import { ClaudeLimitNotice } from './ClaudeLimitNotice';
 import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
@@ -121,7 +123,7 @@ export function AgentChat({
   active,
 }: Props) {
   const list = useRef<HTMLElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
+  const input = useRef<ChatComposerHandle>(null);
   const mcpPanel = useRef<McpPanelHandle>(null);
   const following = useRef(true);
   const [showJump, setShowJump] = useState(false);
@@ -221,6 +223,10 @@ export function AgentChat({
     input.current?.focus();
   };
 
+  const quoteSelection = (text: string) => {
+    input.current?.insertQuote(text);
+  };
+
   function renderComposer() {
     return (
       <form
@@ -236,25 +242,15 @@ export function AgentChat({
           }
         }}
       >
-        <textarea
+        <ChatComposerEditor
           ref={input}
-          aria-label={`Message ${name}`}
-          placeholder={waiting ? 'Queue a follow-up…' : `Message ${name}…`}
-          rows={1}
-          readOnly={!!draft.sending}
           value={draft.text}
-          onChange={(event) => onDraft({ type: 'edit', text: event.target.value })}
-          onKeyDown={(event) => {
-            if (
-              event.key === 'Enter' &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229
-            ) {
-              event.preventDefault();
-              if (!event.repeat) void submit();
-            }
-          }}
+          doc={draft.doc}
+          ariaLabel={`Message ${name}`}
+          placeholder={waiting ? 'Queue a follow-up…' : `Message ${name}…`}
+          readOnly={!!draft.sending}
+          onChange={(text, doc) => onDraft({ type: 'edit', text, doc })}
+          onSubmit={() => void submit()}
         />
         {draft.error && (
           <div className="chat-notice chat-failed" role="alert">
@@ -466,6 +462,11 @@ export function AgentChat({
             <ArrowDown size={14} /> Jump to latest
           </button>
         )}
+        <ChatSelectionQuote
+          containerRef={list}
+          enabled={active && writable && !draft.sending}
+          onQuote={quoteSelection}
+        />
       </div>
     );
   }

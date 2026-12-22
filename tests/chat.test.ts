@@ -4,6 +4,13 @@ import { sendAgentMessage } from '../electron/services/orca';
 import { parseAgentDelivery, parseAgentTranscriptJson } from '../electron/services/orca-chat';
 import { relayStreamEvent } from '../electron/services/relay-events';
 import * as ssh from '../electron/services/ssh';
+import { emptyDraft, updateDraft } from '../src/renderer/components/chat-draft';
+import {
+  quoteTextToNode,
+  serializeChatDoc,
+  splitMessageSegments,
+  textToChatDoc,
+} from '../src/renderer/components/chat-markdown';
 import { splitMcpHistory } from '../src/renderer/components/chat-mcp';
 import type { AgentMessageRequest, ProjectConfig } from '../src/shared/types';
 
@@ -254,5 +261,104 @@ describe('Claude MCP browser authorization', () => {
     expect(mcpAuthorization('https://claude.ai/settings')?.callback).toBeNull();
     expect(mcpAuthorization('https://claude.ai.example.test/settings')).toBeNull();
     expect(mcpAuthorization('https://claude.ai/?redirect_uri=https://example.test')).toBeNull();
+  });
+});
+
+describe('rich chat markdown & drafts', () => {
+  it('serializes rich Tiptap documents cleanly to Markdown', () => {
+    const quote = quoteTextToNode('first line\r\nsecond line\r\n\r\nnext para');
+    expect(quote).not.toBeNull();
+    const doc = {
+      type: 'doc',
+      content: [
+        quote ?? { type: 'paragraph' },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Check ' },
+            { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
+            { type: 'text', text: ' and ' },
+            { type: 'text', text: 'a `b` c', marks: [{ type: 'code' }] },
+          ],
+        },
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'one' }] }],
+            },
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'two' }] }],
+            },
+          ],
+        },
+        {
+          type: 'codeBlock',
+          attrs: { language: 'ts' },
+          content: [{ type: 'text', text: 'const x = 1;' }],
+        },
+        { type: 'paragraph' },
+      ],
+    };
+    expect(serializeChatDoc(doc)).toBe(
+      [
+        '> first line',
+        '> second line',
+        '>',
+        '> next para',
+        '',
+        'Check **bold** and ``a `b` c``',
+        '',
+        '- one',
+        '- two',
+        '',
+        '```ts',
+        'const x = 1;',
+        '```',
+      ].join('\n')
+    );
+    expect(serializeChatDoc({ type: 'doc', content: [{ type: 'paragraph' }] })).toBe('');
+  });
+
+  it('splits quoted segments anywhere in a user message and converts plain text to docs', () => {
+    const message = '> first quote\n> line two\n\nReply 1\n\n> second quote\n\nReply 2';
+    expect(splitMessageSegments(message)).toEqual([
+      { type: 'quote', text: 'first quote\nline two' },
+      { type: 'text', text: 'Reply 1' },
+      { type: 'quote', text: 'second quote' },
+      { type: 'text', text: 'Reply 2' },
+    ]);
+    expect(splitMessageSegments('Check a > b and >nospace')).toEqual([
+      { type: 'text', text: 'Check a > b and >nospace' },
+    ]);
+
+    const restored = textToChatDoc('> quoted\n\nfollow up');
+    expect(serializeChatDoc(restored)).toBe('> quoted\n\nfollow up');
+  });
+
+  it('preserves rich Tiptap draft docs across edits and restores them on failed send', () => {
+    const richDoc = {
+      type: 'doc',
+      content: [
+        quoteTextToNode('quoted text') ?? { type: 'paragraph' },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Explain this' }] },
+      ],
+    };
+    const wire = serializeChatDoc(richDoc);
+    let draft = updateDraft(emptyDraft, { type: 'edit', text: wire, doc: richDoc });
+    draft = updateDraft(draft, { type: 'send', id: 'send-1', text: wire, entries: [] });
+    expect(draft.text).toBe('');
+    expect(draft.doc).toBeUndefined();
+
+    const failed = updateDraft(draft, {
+      type: 'receipt',
+      id: 'send-1',
+      result: { ok: false, error: 'Offline' },
+    });
+    expect(failed.text).toBe(wire);
+    expect(failed.doc).toEqual(richDoc);
+    expect(failed.error).toBe('Offline');
   });
 });

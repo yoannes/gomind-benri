@@ -1,9 +1,11 @@
+import type { JSONContent } from '@tiptap/react';
 import type { AgentMessageResult, AgentTranscriptEntry } from '../../shared/types';
 
 interface Outgoing {
   id: string;
   queueId?: string;
   text: string;
+  draftDoc?: JSONContent;
   status: 'sending' | 'queued' | 'accepted';
   /** Number of identical earlier user messages in the rolling transcript. */
   seen: number;
@@ -11,13 +13,14 @@ interface Outgoing {
 
 export interface ChatDraft {
   text: string;
+  doc?: JSONContent;
   sending?: string;
   error?: string;
   outgoing: Outgoing[];
 }
 
 export type ChatAction =
-  | { type: 'edit'; text: string }
+  | { type: 'edit'; text: string; doc?: JSONContent }
   | { type: 'send'; id: string; text: string; entries: AgentTranscriptEntry[] }
   | { type: 'receipt'; id: string; result: AgentMessageResult }
   | { type: 'transcript'; entries: AgentTranscriptEntry[] }
@@ -81,15 +84,22 @@ function reconcile(draft: ChatDraft, entries: AgentTranscriptEntry[]): ChatDraft
 export function updateDraft(draft: ChatDraft, action: ChatAction): ChatDraft {
   switch (action.type) {
     case 'edit':
-      return { ...draft, text: action.text, error: undefined };
+      return { ...draft, text: action.text, doc: action.doc, error: undefined };
     case 'send': {
       const { id, text, entries } = action;
       return {
         text: '',
+        doc: undefined,
         sending: id,
         outgoing: [
           ...draft.outgoing,
-          { id, text, status: 'sending', seen: userCounts(entries).get(normalized(text)) ?? 0 },
+          {
+            id,
+            text,
+            draftDoc: draft.doc,
+            status: 'sending',
+            seen: userCounts(entries).get(normalized(text)) ?? 0,
+          },
         ],
       };
     }
@@ -101,12 +111,14 @@ export function updateDraft(draft: ChatDraft, action: ChatAction): ChatDraft {
       if (!result.ok) {
         return {
           text: sent.text,
+          doc: sent.draftDoc,
           error: result.error,
           outgoing: draft.outgoing.filter((item) => item.id !== id),
         };
       }
       return {
         text: '',
+        doc: undefined,
         outgoing: draft.outgoing.map((item) =>
           item.id === id
             ? { ...item, status: result.queued ? 'queued' : 'accepted', queueId: result.queueId }
