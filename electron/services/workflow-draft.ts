@@ -230,7 +230,7 @@ Use the repository's naming convention for both creation and matching. Supported
 - workspaceCreate.enabled controls whether eligible tasks offer workspace creation.
 - workspaceCreate.provider should stay auto. Benri uses the Orca CLI when orca.yaml exists at the repository root and Git otherwise. Setting orca or git forces that provider. A failed Orca creation never falls back to Git.
 - workspaceCreate.worktreeRoot is the Git-only parent directory, absolute or relative to the checkout. Keep ../worktrees unless documented. Orca chooses its own location.
-- workspaceCreate.allowedStatuses lists the mapped open statuses in which this project starts work in a workspace. Follow repository rules and the lifecycle. Use [] and flag uncertainty if no start state is evident.
+- workspaceCreate.allowedStatuses lists the mapped open statuses in which this project starts or resumes work in a workspace (such as queued and active statuses). Follow repository rules and the lifecycle. Use [] and flag uncertainty if no start state is evident.
 - workspaceCreate.baseBranch overrides the starting branch. Keep null for Git HEAD or the Orca repository default.
 - workspaceCreate.runSetup controls Orca setup hooks. Keep true. Git ignores it.
 - workspaceCreate.statusAfterCreate must stay null so Benri preserves the current status. A configured status from gomind.statuses would be applied after successful creation and before any skill runs. A skill can manage its own transitions.

@@ -303,9 +303,12 @@ function parseCreationStatuses(
       'workspaceCreate.statusAfterCreate must be a status in gomind.statuses.'
     );
   }
+  const defaultAllowed = legacyStatuses
+    ? ['todo', 'in_progress']
+    : uniqueStrings([...statuses.queued, ...statuses.active]);
   return {
     statusAfterCreate,
-    allowedStatuses: asStringList(allowed, legacyStatuses ? ['todo'] : [...statuses.queued]),
+    allowedStatuses: asStringList(allowed, defaultAllowed),
   };
 }
 

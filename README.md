@@ -215,7 +215,7 @@ workspaceCreate:
 
 This maps the ID to `webLogin` and the branch to `feature/webLogin`. The first capture group preserves the ID's case. Use `{id_lower}` or `{id_upper}` only where the project needs a case conversion. Benri uses the original subject for updates.
 
-- List custom phases under `gomind.statuses`. Omitted groups in an explicit mapping are empty. When omitted, `workspaceCreate.allowedStatuses` uses the mapped queued values and `attention.staleStackStatuses` uses the mapped terminal values. Explicit lists take precedence, including empty lists.
+- List custom phases under `gomind.statuses`. Omitted groups in an explicit mapping are empty. When omitted, `workspaceCreate.allowedStatuses` uses the mapped queued and active values and `attention.staleStackStatuses` uses the mapped terminal values. Explicit lists take precedence, including empty lists.
 - **No workspace** shows mapped open tasks without a matching checkout. Use `attention.hideUnlinkedStatuses` to hide additional statuses. For example, set it to `[qa]` if that phase is handled outside Benri. The setting is independent of container warnings.
 - With explicit `gomind.fields`, include the optional fields your project uses. Omitted or disabled optional mappings are skipped. Set `gomind.writes.changeStatusPredicate` only for compatible JSON history and map `updatedAt` only for a writable date. Version 1 workflows without a status mapping treat `backlog` and `todo` as queued. Configure any other queued phase explicitly.
 - Set `gomind.fields.comments` to `false` to disable comments. For linked records, set `comments.subjectPattern` to `null` for read-only access or a pattern such as `"thread:{id}/{index}"` to generate numbered subjects. The legacy pattern is `"comment:{id}-{index}"`. Set unsupported author, creation or backlink predicates to `false`.
@@ -235,7 +235,7 @@ workspaceCreate:
   enabled: true
   provider: auto
   worktreeRoot: ../worktrees
-  allowedStatuses: [todo]
+  allowedStatuses: [todo, in_progress]
   baseBranch: null
   runSetup: true
   statusAfterCreate: null

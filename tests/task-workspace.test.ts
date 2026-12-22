@@ -145,7 +145,7 @@ describe('workspace creation workflow', () => {
       enabled: true,
       provider: 'auto' as const,
       worktreeRoot: '../worktrees',
-      allowedStatuses: ['todo'],
+      allowedStatuses: ['todo', 'in_progress'],
       runSetup: true,
       baseBranch: null,
       statusAfterCreate: null,
@@ -464,12 +464,32 @@ describe('create a workspace from a task', () => {
     expect(f.creates()).toHaveLength(0);
   });
 
-  it('denies non-Todo tasks by default even if they appear in the dropdown', async () => {
-    const f = await fixture({}, 'in_progress');
-    assert(f.snap.config);
-    expect(canCreateTaskWorkspace(f.snap.tasks[0], f.snap.config)).toBe(false);
-    expect((await f.service.create(request)).ok).toBe(false);
-    expect(f.creates()).toHaveLength(0);
+  it('allows active tasks by default when allowedStatuses is omitted', async () => {
+    const active = await fixture({}, 'in_progress');
+    assert(active.snap.config);
+    expect(canCreateTaskWorkspace(active.snap.tasks[0], active.snap.config)).toBe(true);
+    expect((await active.service.create(request)).ok).toBe(true);
+    expect(active.creates()).toHaveLength(1);
+
+    const custom = parse(`${minimal}  statuses:\n    queued: [Ready]\n    active: [Doing]\n`);
+    expect(custom.workspaceCreate.allowedStatuses).toEqual(['Ready', 'Doing']);
+  });
+
+  it('denies non-allowed open statuses by default and honors explicit allowedStatuses', async () => {
+    const review = await fixture({}, 'in_review');
+    assert(review.snap.config);
+    expect(canCreateTaskWorkspace(review.snap.tasks[0], review.snap.config)).toBe(false);
+    expect((await review.service.create(request)).ok).toBe(false);
+    expect(review.creates()).toHaveLength(0);
+
+    const explicit = await fixture(
+      { workflowYaml: `${minimal}workspaceCreate:\n  allowedStatuses: [todo]` },
+      'in_progress'
+    );
+    assert(explicit.snap.config);
+    expect(canCreateTaskWorkspace(explicit.snap.tasks[0], explicit.snap.config)).toBe(false);
+    expect((await explicit.service.create(request)).ok).toBe(false);
+    expect(explicit.creates()).toHaveLength(0);
   });
 
   it('requires an eligible live task and the configured repository', async () => {

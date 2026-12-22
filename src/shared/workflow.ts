@@ -93,7 +93,7 @@ workspaceCreate:
   enabled: true
   provider: auto
   worktreeRoot: ../worktrees
-  allowedStatuses: [todo]
+  allowedStatuses: [todo, in_progress]
   baseBranch: null
   runSetup: true
   statusAfterCreate: null
