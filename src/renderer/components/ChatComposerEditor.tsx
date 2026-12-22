@@ -22,7 +22,22 @@ interface Props {
   onSubmit: () => void;
 }
 
+function liveEditor(editor: Editor | null): Editor | null {
+  return editor && !editor.isDestroyed ? editor : null;
+}
+
+function editorAttributes(ariaLabel: string, readOnly: boolean): Record<string, string> {
+  return {
+    class: 'chat-editor-content',
+    role: 'textbox',
+    'aria-multiline': 'true',
+    'aria-label': ariaLabel,
+    ...(readOnly ? { 'aria-readonly': 'true' } : {}),
+  };
+}
+
 function insertQuoteBlock(editor: Editor, rawText: string) {
+  if (editor.isDestroyed) return;
   const quoteJson = quoteTextToNode(rawText);
   if (!quoteJson) return;
   const { state } = editor;
@@ -77,13 +92,27 @@ function handleEditorKeyDown(
   if (event.key !== 'Enter' || event.altKey) return false;
   if (event.isComposing || event.keyCode === 229 || view.composing) return false;
   if (event.metaKey || event.ctrlKey) return submitFromKey(event, onSubmit);
+  const active = liveEditor(editor);
   if (event.shiftKey) {
-    const handled = editor ? handleShiftEnter(editor) : false;
+    const handled = active ? handleShiftEnter(active) : false;
     if (handled) event.preventDefault();
     return handled;
   }
-  if (editor?.isActive('codeBlock')) return false;
+  if (active?.isActive('codeBlock')) return false;
   return submitFromKey(event, onSubmit);
+}
+
+function syncEditorContent(
+  editor: Editor,
+  value: string,
+  doc: JSONContent | undefined,
+  lastEmitted: { current: { text: string; doc?: JSONContent } }
+) {
+  if (doc && doc === lastEmitted.current.doc) return;
+  if (!doc && value === lastEmitted.current.text) return;
+  const nextDoc = doc ?? textToChatDoc(value);
+  lastEmitted.current = { text: value, doc };
+  editor.commands.setContent(nextDoc, { emitUpdate: false });
 }
 
 export function ChatComposerEditor({
@@ -126,15 +155,10 @@ export function ChatComposerEditor({
       extensions,
       content: doc ?? textToChatDoc(value),
       editable: !readOnly,
-      immediatelyRender: typeof document !== 'undefined',
+      // Avoid Tiptap's render-phase 1ms destroy timer racing ahead of mount effects.
+      immediatelyRender: false,
       editorProps: {
-        attributes: {
-          class: 'chat-editor-content',
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': ariaLabel,
-          ...(readOnly ? { 'aria-readonly': 'true' } : {}),
-        },
+        attributes: editorAttributes(ariaLabel, readOnly),
         handleKeyDown: (view, event) =>
           handleEditorKeyDown(view, event, editorRef.current, () => onSubmitRef.current()),
       },
@@ -154,49 +178,56 @@ export function ChatComposerEditor({
     ref,
     () => ({
       focus: () => {
-        if (editor && !editor.isDestroyed) {
+        const active = liveEditor(editor);
+        if (active) {
           pendingFocusRef.current = false;
-          editor.commands.focus();
+          active.commands.focus();
         } else {
           pendingFocusRef.current = true;
         }
       },
       insertQuote: (text: string) => {
-        if (editor && !editor.isDestroyed && editor.isEditable) insertQuoteBlock(editor, text);
+        const active = liveEditor(editor);
+        if (active?.isEditable) insertQuoteBlock(active, text);
       },
     }),
     [editor]
   );
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
-    editor.setEditable(!readOnly, false);
-    const dom = editor.view.dom;
-    dom.setAttribute('aria-label', ariaLabel);
-    if (readOnly) dom.setAttribute('aria-readonly', 'true');
-    else dom.removeAttribute('aria-readonly');
-    if (pendingFocusRef.current) {
-      pendingFocusRef.current = false;
-      editor.commands.focus();
-    }
+    const active = liveEditor(editor);
+    if (!active || !pendingFocusRef.current) return;
+    pendingFocusRef.current = false;
+    active.commands.focus();
+  }, [editor]);
+
+  useEffect(() => {
+    const active = liveEditor(editor);
+    if (!active) return;
+    active.setOptions({
+      editable: !readOnly,
+      editorProps: {
+        ...active.options.editorProps,
+        attributes: editorAttributes(ariaLabel, readOnly),
+      },
+    });
   }, [editor, readOnly, ariaLabel]);
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed || !placeholder) return;
+    const active = liveEditor(editor);
+    if (!active || !placeholder) return;
     // Re-evaluate Placeholder decoration when the prompt hint switches (e.g. queue vs message).
-    editor.view.dispatch(editor.state.tr.setMeta('placeholder-refresh', true));
+    active.view.dispatch(active.state.tr.setMeta('placeholder-refresh', true));
   }, [editor, placeholder]);
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
-    if (doc && doc === lastEmitted.current.doc) return;
-    if (!doc && value === lastEmitted.current.text) return;
-    const nextDoc = doc ?? textToChatDoc(value);
-    lastEmitted.current = { text: value, doc };
-    editor.commands.setContent(nextDoc, { emitUpdate: false });
+    const active = liveEditor(editor);
+    if (!active) return;
+    syncEditorContent(active, value, doc, lastEmitted);
   }, [editor, value, doc]);
 
-  if (!editor || editor.isDestroyed) {
+  const activeEditor = liveEditor(editor);
+  if (!activeEditor) {
     return (
       <div className="chat-editor">
         <textarea
@@ -211,5 +242,5 @@ export function ChatComposerEditor({
     );
   }
 
-  return <EditorContent editor={editor} className="chat-editor" />;
+  return <EditorContent editor={activeEditor} className="chat-editor" />;
 }
