@@ -12,7 +12,7 @@ export interface AutopilotRunsList {
   runs: AutopilotRunInfo[];
 }
 
-type SessionTarget = Pick<ProjectSnapshot, 'workspaces' | 'orphanTerminals'>;
+type SessionTarget = Pick<ProjectSnapshot, 'workspaces' | 'orphanTerminals' | 'projectChats'>;
 
 export function normPath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
@@ -41,18 +41,36 @@ export function mergeAutopilotRuns(
   return projectRuns;
 }
 
-export function mergeSessions(target: SessionTarget, benriSessions: BenriSessions) {
-  if (!benriSessions.ok) return;
-  const byPath = new Map(target.workspaces.map((ws) => [normPath(ws.path), ws]));
-  for (const agent of benriSessions.agents.filter((item) => !item.archived)) {
+function hasSessionId(agents: OrcaAgentInfo[], sessionId: string | null): boolean {
+  return Boolean(sessionId && agents.some((existing) => existing.sessionId === sessionId));
+}
+
+function mergeAgents(
+  target: SessionTarget,
+  byPath: Map<string, ProjectSnapshot['workspaces'][number]>,
+  agents: OrcaAgentInfo[]
+) {
+  const projectChats: OrcaAgentInfo[] = [];
+  for (const agent of agents) {
+    if (agent.archived) continue;
     const ws = byPath.get(normPath(agent.worktreePath));
-    if (!ws) continue;
-    if (
-      !ws.agents.some((existing) => existing.sessionId && existing.sessionId === agent.sessionId)
-    ) {
+    if (agent.projectChat) {
+      if ((ws || target.workspaces.length === 0) && !hasSessionId(projectChats, agent.sessionId)) {
+        projectChats.push({ ...agent, worktreeId: ws?.id ?? null });
+      }
+      continue;
+    }
+    if (ws && !hasSessionId(ws.agents, agent.sessionId)) {
       ws.agents.push({ ...agent, worktreeId: ws.id });
     }
   }
+  target.projectChats = projectChats;
+}
+
+export function mergeSessions(target: SessionTarget, benriSessions: BenriSessions) {
+  if (!benriSessions.ok) return;
+  const byPath = new Map(target.workspaces.map((ws) => [normPath(ws.path), ws]));
+  mergeAgents(target, byPath, benriSessions.agents);
   for (const terminal of benriSessions.terminals.filter((item) => !item.archived)) {
     const ws = byPath.get(normPath(terminal.worktreePath));
     const terminals = ws?.terminals ?? target.orphanTerminals;
@@ -80,6 +98,7 @@ function liveKey(snapshot: SessionTarget & Pick<ProjectSnapshot, 'autopilotRuns'
     ]),
     terminals(snapshot.orphanTerminals),
     snapshot.autopilotRuns ?? [],
+    snapshot.projectChats ?? [],
   ]);
 }
 

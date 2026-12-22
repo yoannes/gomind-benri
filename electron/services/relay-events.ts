@@ -136,6 +136,7 @@ export function relayAgent(raw: Message): OrcaAgentInfo {
     lastPrompt: stringField(raw.lastPrompt),
     lastReply: stringField(raw.lastReply),
     autopilot: parseAgentAutopilotTag(raw.autopilot),
+    projectChat: raw.projectChat === true || undefined,
     createdAt: timestamp(raw.createdAt),
     updatedAt: timestamp(raw.updatedAt),
   };

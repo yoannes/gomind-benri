@@ -117,6 +117,9 @@ impl Coordinator<'_> {
             }),
             eval_only: false,
             exec_cwd: None,
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp: None,
         };
         let mut id = String::new();
         let start = self.update(|step| {

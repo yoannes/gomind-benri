@@ -42,7 +42,7 @@ export function standaloneAgents(workspace: OrcaWorkspaceInfo) {
     workspace.terminals.filter((t) => t.tabId && t.leafId).map((t) => `${t.tabId}:${t.leafId}`)
   );
   return workspace.agents.filter((agent) => {
-    if (agent.autopilot) return false;
+    if (agent.autopilot || agent.projectChat) return false;
     if (agent.terminalHandle && handles.has(agent.terminalHandle)) return false;
     return !agent.paneKey || !panes.has(agent.paneKey);
   });

@@ -186,11 +186,22 @@ export interface HostContainersPayload {
   containers: ContainerInfo[];
 }
 
+export interface HostToolCall {
+  callId: string;
+  sessionId: string;
+  ownerUserId: string;
+  action: string;
+  params: Record<string, unknown>;
+}
+
+export type HostToolResult = { ok: true; result: unknown } | { ok: false; error: string };
+
 export interface ProjectRelayCallbacks {
   onStatus: (projectId: string, status: RelayStatus) => void;
   onHostContainers: (projectId: string, payload: HostContainersPayload) => void;
   onStreamEvent: (event: InspectorStreamEvent) => void;
   onAccountLoginEvent?: (event: AccountLoginEvent) => void;
+  onHostToolCall?: (projectId: string, call: HostToolCall) => Promise<HostToolResult>;
   resolveOwnerUserId?: (projectId: string) => Promise<string | null>;
   getOwnerUserIdSync?: (projectId: string) => string | null;
 }
@@ -881,6 +892,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       sharedOwner,
       jobs,
       githubApp: Boolean(sharedOwner && msg.githubApp === true),
+      projectChat: msg.projectChat === true,
       version,
       bundledVersion: RELAY_VERSION,
       os,
@@ -935,8 +947,50 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       this.callbacks.onAccountLoginEvent?.(relayLoginEvent(msg, this.project.id));
       return;
     }
+    if (type === 'host_tool_call') {
+      this.onHostToolCall(msg);
+      return;
+    }
     const event = relayStreamEvent(msg);
     if (event) this.callbacks.onStreamEvent(event);
+  }
+
+  private onHostToolCall(msg: Record<string, unknown>): void {
+    const callId = typeof msg.callId === 'string' ? msg.callId : '';
+    if (!callId) return;
+    const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
+    const ownerUserId = typeof msg.ownerUserId === 'string' ? msg.ownerUserId : '';
+    const action = typeof msg.action === 'string' ? msg.action : '';
+    const params =
+      msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+    const handler = this.callbacks.onHostToolCall;
+    if (!handler) {
+      this.sendCommand({
+        type: 'host_tool_result',
+        callId,
+        ok: false,
+        error: 'Workspace tools are not enabled.',
+      });
+      return;
+    }
+    const generation = this.generation;
+    void handler(this.project.id, { callId, sessionId, ownerUserId, action, params })
+      .catch(
+        (err: unknown): HostToolResult => ({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      )
+      .then((res) => {
+        if (this.stopped || this.generation !== generation) return;
+        this.sendCommand(
+          res.ok
+            ? { type: 'host_tool_result', callId, ok: true, result: res.result }
+            : { type: 'host_tool_result', callId, ok: false, error: res.error }
+        );
+      });
   }
 }
 
@@ -1050,6 +1104,10 @@ export class RelayManager {
         }
         this.callbacks.onAccountLoginEvent?.(event);
       },
+      onHostToolCall: (projectId, call) =>
+        this.callbacks.onHostToolCall
+          ? this.callbacks.onHostToolCall(projectId, call)
+          : Promise.resolve({ ok: false, error: 'Workspace tools are not enabled.' }),
     };
   }
 
@@ -1677,6 +1735,9 @@ export class RelayManager {
     title: string;
     prompt: string;
     accountId?: string;
+    projectChat?: boolean;
+    systemPrompt?: string;
+    gomindMcp?: { url: string; token: string } | null;
   }): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -1703,6 +1764,9 @@ export class RelayManager {
           worktreePath: params.worktreePath,
           title: params.title,
           prompt: params.prompt,
+          projectChat: params.projectChat === true,
+          systemPrompt: params.systemPrompt,
+          gomindMcp: params.gomindMcp ?? undefined,
         },
         20000
       );
@@ -1779,7 +1843,8 @@ export class RelayManager {
   async sendBenriAgentMessage(
     projectId: string,
     sessionId: string,
-    text: string
+    text: string,
+    gomindMcp?: { url: string; token: string } | null
   ): Promise<AgentMessageResult> {
     const relay = this.relays.get(projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -1793,6 +1858,7 @@ export class RelayManager {
           ownerUserId,
           sessionId,
           text,
+          gomindMcp: gomindMcp ?? undefined,
         },
         20000
       );

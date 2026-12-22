@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { mcpAuthorization } from '../electron/services/mcp-login';
 import { sendAgentMessage } from '../electron/services/orca';
 import { parseAgentDelivery, parseAgentTranscriptJson } from '../electron/services/orca-chat';
+import { ProjectChatService } from '../electron/services/project-chat-tools';
 import { relayStreamEvent } from '../electron/services/relay-events';
+import { mergeSessions } from '../electron/services/session-merge';
 import * as ssh from '../electron/services/ssh';
 import { emptyDraft, updateDraft } from '../src/renderer/components/chat-draft';
 import {
@@ -12,7 +14,12 @@ import {
   textToChatDoc,
 } from '../src/renderer/components/chat-markdown';
 import { splitMcpHistory } from '../src/renderer/components/chat-mcp';
-import type { AgentMessageRequest, ProjectConfig } from '../src/shared/types';
+import type {
+  AgentMessageRequest,
+  OrcaWorkspaceInfo,
+  ProjectConfig,
+  ProjectSnapshot,
+} from '../src/shared/types';
 
 const project: ProjectConfig = {
   id: 'project',
@@ -360,5 +367,188 @@ describe('rich chat markdown & drafts', () => {
     expect(failed.text).toBe(wire);
     expect(failed.doc).toEqual(richDoc);
     expect(failed.error).toBe('Offline');
+  });
+});
+
+describe('project chat workspace tools and session isolation', () => {
+  const workspace = (patch: Partial<OrcaWorkspaceInfo>): OrcaWorkspaceInfo => ({
+    id: 'ws-main',
+    repoId: null,
+    name: 'repo',
+    kind: 'git',
+    path: '/repo',
+    branch: 'main',
+    isMainWorktree: true,
+    isBaseBranch: true,
+    terminals: [],
+    agents: [],
+    linkedContainerIds: [],
+    lastActivityAt: null,
+    ...patch,
+  });
+
+  it('keeps project chat sessions in projectChats and out of workspace cards', () => {
+    const target: Pick<ProjectSnapshot, 'workspaces' | 'orphanTerminals' | 'projectChats'> = {
+      workspaces: [workspace({})],
+      orphanTerminals: [],
+    };
+    mergeSessions(target, {
+      ok: true,
+      agents: [
+        {
+          sessionId: 'benri-agent-proj1',
+          source: 'benri',
+          owned: true,
+          kind: 'chat',
+          agentType: 'claude',
+          state: 'working',
+          title: 'Ask GoMind',
+          worktreeId: null,
+          worktreePath: '/repo',
+          terminalHandle: null,
+          paneKey: null,
+          lastPrompt: 'List tasks',
+          lastReply: null,
+          projectChat: true,
+        },
+        {
+          sessionId: 'benri-agent-ws1',
+          source: 'benri',
+          owned: true,
+          kind: 'chat',
+          agentType: 'claude',
+          state: 'done',
+          title: 'Regular session',
+          worktreeId: null,
+          worktreePath: '/repo',
+          terminalHandle: null,
+          paneKey: null,
+          lastPrompt: 'Hi',
+          lastReply: 'Done',
+        },
+      ],
+      terminals: [],
+    });
+    expect(target.projectChats?.map((c) => c.sessionId)).toEqual(['benri-agent-proj1']);
+    expect(target.workspaces[0].agents.map((a) => a.sessionId)).toEqual(['benri-agent-ws1']);
+  });
+
+  it('enforces owner checks and routes workspace tool calls safely', async () => {
+    const rootWs = workspace({});
+    const featureWs = workspace({
+      id: 'ws-feat',
+      name: 'go-148',
+      path: '/repo-go-148',
+      branch: 'go-148',
+      isMainWorktree: false,
+    });
+    const snapshot = {
+      projectId: project.id,
+      connected: true,
+      workspaces: [rootWs, featureWs],
+      orphanTerminals: [],
+    } as unknown as ProjectSnapshot;
+    const createMock = mock(async () => ({ ok: true as const, workspaceId: featureWs.id }));
+    const removeMock = mock(async () => ({
+      ok: true as const,
+      workspaceId: featureWs.id,
+      branchDeleted: true,
+    }));
+    const service = new ProjectChatService({
+      getProject: (id) => (id === project.id ? { ...project, sharedRelay: true } : undefined),
+      monitor: {
+        getAllSnapshots: () => ({ [project.id]: snapshot }),
+        pollProject: async () => snapshot,
+        applyProjectChat: () => {},
+      },
+      auth: {
+        getStatus: () => ({
+          connected: true,
+          mcpUrl: 'https://gomind.test/mcp',
+          user: { id: 'u1', name: 'Yo', email: 'yo@test' },
+          collections: [],
+          clientId: null,
+          error: null,
+        }),
+        getMcpConnection: async () => null,
+      },
+      tasks: {
+        getSnapshot: () => ({
+          projectId: project.id,
+          configured: false,
+          collection: null,
+          config: null,
+          tasks: [],
+          syncing: false,
+          fetchedAt: null,
+          error: null,
+          source: null,
+        }),
+        syncProject: async () => ({
+          projectId: project.id,
+          configured: false,
+          collection: null,
+          config: null,
+          tasks: [],
+          syncing: false,
+          fetchedAt: null,
+          error: null,
+          source: null,
+        }),
+      },
+      taskWorkspaces: { create: createMock },
+      workspaceRemove: { remove: removeMock },
+      relay: {
+        isConnected: () => true,
+        sharedOwner: () => 'ssh-1',
+        listAccounts: async () => ({ ok: true, accounts: [] }),
+        startBenriAgent: async () => ({ ok: true, sessionId: 'benri-agent-1' }),
+        listBenriSessions: async () => ({ ok: true, agents: [], terminals: [], error: null }),
+      },
+    });
+
+    const wrongOwner = await service.executeHostTool(project.id, {
+      callId: 'c1',
+      sessionId: 'benri-agent-proj1',
+      ownerUserId: 'ssh-other',
+      action: 'list_workspaces',
+      params: {},
+    });
+    expect(wrongOwner.ok).toBe(false);
+
+    const listed = await service.executeHostTool(project.id, {
+      callId: 'c2',
+      sessionId: 'benri-agent-proj1',
+      ownerUserId: 'ssh-1',
+      action: 'list_workspaces',
+      params: {},
+    });
+    expect(listed.ok).toBe(true);
+
+    const created = await service.executeHostTool(project.id, {
+      callId: 'c3',
+      sessionId: 'benri-agent-proj1',
+      ownerUserId: 'ssh-1',
+      action: 'create_workspace',
+      params: { taskId: 'GO-148' },
+    });
+    expect(created.ok).toBe(true);
+    expect(createMock).toHaveBeenCalledTimes(1);
+
+    const removed = await service.executeHostTool(project.id, {
+      callId: 'c4',
+      sessionId: 'benri-agent-proj1',
+      ownerUserId: 'ssh-1',
+      action: 'remove_workspace',
+      params: { branch: 'go-148', deleteBranch: true },
+    });
+    expect(removed.ok).toBe(true);
+    expect(removeMock).toHaveBeenCalledWith({
+      projectId: project.id,
+      workspaceId: 'ws-feat',
+      deleteBranch: true,
+      force: false,
+      runHooks: true,
+    });
   });
 });

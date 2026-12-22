@@ -122,7 +122,7 @@ fn listen(listener: UnixListener, scope: Scope, key: String, stop: Arc<AtomicBoo
     }
 }
 
-fn command_path() -> io::Result<PathBuf> {
+pub(crate) fn command_path() -> io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let key = sha256_hex(exe.as_os_str().as_encoded_bytes());
     let bin = term_socket_dir().join(format!("cli-{}", &key[..16]));

@@ -535,6 +535,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             created_at: updated - 10.0,
             updated_at: updated,
         }

@@ -4,6 +4,7 @@ use super::{Error, Result};
 use crate::autopilot::is_autopilot_run_id;
 use crate::protocol::random_hex;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 pub const HELP: &str = "benri [--project ROOT] [--workspace PATH] COMMAND [--json]
 
@@ -15,6 +16,9 @@ pub const HELP: &str = "benri [--project ROOT] [--workspace PATH] COMMAND [--jso
   job list [--run-id RUN_ID]
   job status JOB_ID | job status --request-id ID
   job stop JOB_ID
+  workspace list
+  workspace create [--task TASK_ID | --branch BRANCH [--name DIR] [--base REF]]
+  workspace remove (--id ID | --branch BRANCH | --name NAME) [--delete-branch] [--force]
 
 In an agent or terminal the relay selects the workspace and Autopilot attempt.
 In SSH use a joined project. job run streams the command's output and exit code.";
@@ -44,6 +48,7 @@ pub enum Action {
     Show(String),
     Lookup(String),
     Stop(String),
+    HostTool { action: String, params: Value },
 }
 
 pub struct Request {
@@ -140,6 +145,88 @@ fn run_id(id: Option<&String>) -> Result<Option<String>> {
     Ok(id.cloned())
 }
 
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    if let Some(index) = args.iter().position(|s| s == flag) {
+        args.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+fn parse_workspace_create(rest: &[String]) -> Result<Action> {
+    let mut args = rest.to_vec();
+    let task_id = take(&mut args, "--task")?;
+    let branch = take(&mut args, "--branch")?;
+    let name = take(&mut args, "--name")?;
+    let base_branch = take(&mut args, "--base")?;
+    if !args.is_empty() || (task_id.is_none() && branch.is_none()) {
+        return Err(Error::Invalid);
+    }
+    let mut obj = serde_json::Map::new();
+    if let Some(v) = task_id {
+        obj.insert("taskId".into(), json!(v));
+    }
+    if let Some(v) = branch {
+        obj.insert("branch".into(), json!(v));
+    }
+    if let Some(v) = name {
+        obj.insert("name".into(), json!(v));
+    }
+    if let Some(v) = base_branch {
+        obj.insert("baseBranch".into(), json!(v));
+    }
+    Ok(Action::HostTool {
+        action: "create_workspace".into(),
+        params: Value::Object(obj),
+    })
+}
+
+fn parse_workspace_remove(rest: &[String]) -> Result<Action> {
+    let mut args = rest.to_vec();
+    let workspace_id = take(&mut args, "--id")?;
+    let branch = take(&mut args, "--branch")?;
+    let name = take(&mut args, "--name")?;
+    let delete_branch = take_flag(&mut args, "--delete-branch");
+    let force = take_flag(&mut args, "--force");
+    if !args.is_empty() || (workspace_id.is_none() && branch.is_none() && name.is_none()) {
+        return Err(Error::Invalid);
+    }
+    let mut obj = serde_json::Map::new();
+    if let Some(v) = workspace_id {
+        obj.insert("workspaceId".into(), json!(v));
+    }
+    if let Some(v) = branch {
+        obj.insert("branch".into(), json!(v));
+    }
+    if let Some(v) = name {
+        obj.insert("name".into(), json!(v));
+    }
+    obj.insert("deleteBranch".into(), json!(delete_branch));
+    obj.insert("force".into(), json!(force));
+    Ok(Action::HostTool {
+        action: "remove_workspace".into(),
+        params: Value::Object(obj),
+    })
+}
+
+fn parse_mcp_call(action: &str, raw_params: &str) -> Result<Action> {
+    if !matches!(
+        action,
+        "list_workspaces" | "create_workspace" | "remove_workspace"
+    ) {
+        return Err(Error::Invalid);
+    }
+    let params: Value = serde_json::from_str(raw_params).map_err(|_| Error::Invalid)?;
+    if !params.is_object() {
+        return Err(Error::Invalid);
+    }
+    Ok(Action::HostTool {
+        action: action.to_owned(),
+        params,
+    })
+}
+
 fn query(args: &[String]) -> Result<Action> {
     match args {
         [a] if a == "context" => Ok(Action::Context),
@@ -163,6 +250,13 @@ fn query(args: &[String]) -> Result<Action> {
             Ok(Action::Show(id.clone()))
         }
         [a, b, id] if a == "job" && b == "stop" && valid_job_id(id) => Ok(Action::Stop(id.clone())),
+        [a, b] if a == "workspace" && b == "list" => Ok(Action::HostTool {
+            action: "list_workspaces".into(),
+            params: json!({}),
+        }),
+        [a, b, rest @ ..] if a == "workspace" && b == "create" => parse_workspace_create(rest),
+        [a, b, rest @ ..] if a == "workspace" && b == "remove" => parse_workspace_remove(rest),
+        [a, action, raw_params] if a == "mcp-call" => parse_mcp_call(action, raw_params),
         _ => Err(Error::Invalid),
     }
 }

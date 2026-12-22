@@ -2,7 +2,7 @@ pub(crate) mod mcp_login;
 mod queue;
 pub(crate) mod rate_limit;
 mod transcript;
-use crate::accounts::AccountManager;
+use crate::accounts::{AccountManager, GomindMcpConfig, GOMIND_MCP_TOKEN_ENV};
 use crate::protocol::{
     augmented_path, random_hex, send, sha256_hex, strip_ansi, unix_ts_secs, which, SHUTDOWN,
 };
@@ -118,10 +118,18 @@ pub struct SessionMeta {
     pub(crate) rate_limit: Option<rate_limit::UsageLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autopilot: Option<AgentAutopilotTag>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub project_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
     #[serde(default)]
     pub archived: bool,
     pub created_at: f64,
     pub updated_at: f64,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl SessionMeta {
@@ -142,6 +150,12 @@ struct AgentTurnSpec {
     eval_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exec_cwd: Option<String>,
+    #[serde(default)]
+    project_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gomind_mcp_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -368,6 +382,14 @@ fn append_raw_line(dir: &Path, stream: &str, line: &str) {
 }
 
 pub(crate) fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Result<i32, String> {
+    spawn_detached_worker_with_mcp(worker_kind, session_dir, None)
+}
+
+fn spawn_detached_worker_with_mcp(
+    worker_kind: &str,
+    session_dir: &Path,
+    gomind_token: Option<&str>,
+) -> Result<i32, String> {
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate relay binary: {}", e))?;
     let mut cmd = Command::new(exe);
@@ -382,6 +404,11 @@ pub(crate) fn spawn_detached_worker(worker_kind: &str, session_dir: &Path) -> Re
     // Agents get the login shell's PATH. Terminals start their own shell.
     if matches!(worker_kind, "agent" | "autopilot") {
         crate::shell_env::apply(&mut cmd);
+    }
+    if let Some(token) = gomind_token {
+        cmd.env(GOMIND_MCP_TOKEN_ENV, token);
+    } else {
+        cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
     }
     // SAFETY: After fork the callback only calls setsid and returns without allocating.
     unsafe {
@@ -606,7 +633,71 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
     }
 }
 
-fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<bool, String> {
+fn apply_claude_project_mcp(
+    cmd: &mut Command,
+    cli_path: Option<&str>,
+    gomind: Option<&GomindMcpConfig>,
+) {
+    let mut servers = serde_json::Map::new();
+    if let Some(path) = cli_path {
+        servers.insert(
+            "benri".into(),
+            json!({ "type": "stdio", "command": path, "args": ["mcp"] }),
+        );
+    }
+    if let Some(mcp) = gomind {
+        servers.insert(
+            "gomind".into(),
+            json!({
+                "type": "http",
+                "url": mcp.url,
+                "headers": { "Authorization": format!("Bearer ${{{GOMIND_MCP_TOKEN_ENV}}}") },
+            }),
+        );
+        cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+    }
+    if !servers.is_empty() {
+        let config = json!({ "mcpServers": servers }).to_string();
+        cmd.args(["--mcp-config", &config]);
+    }
+}
+
+fn apply_codex_project_mcp(
+    cmd: &mut Command,
+    cli_path: Option<&str>,
+    gomind: Option<&GomindMcpConfig>,
+) {
+    if let Some(path) = cli_path {
+        let cmd_arg = format!("mcp_servers.benri.command=\"{path}\"");
+        cmd.args(["-c", &cmd_arg, "-c", "mcp_servers.benri.args=[\"mcp\"]"]);
+    }
+    if let Some(mcp) = gomind {
+        let url_arg = format!("mcp_servers.gomind.url=\"{}\"", mcp.url);
+        let token_arg =
+            format!("mcp_servers.gomind.bearer_token_env_var=\"{GOMIND_MCP_TOKEN_ENV}\"");
+        cmd.args(["-c", &url_arg, "-c", &token_arg]);
+        cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+    }
+}
+
+fn effective_prompt(spec: &AgentTurnSpec) -> String {
+    if spec.provider != "claude" && spec.resume_session_id.is_none() {
+        if let Some(ref sys) = spec.system_prompt {
+            if !sys.trim().is_empty() {
+                return format!("{sys}\n\nUser request:\n{}", spec.prompt);
+            }
+        }
+    }
+    spec.prompt.clone()
+}
+
+fn configure_work_command(
+    cmd: &mut Command,
+    spec: &AgentTurnSpec,
+    cli_path: Option<&str>,
+    gomind: Option<&GomindMcpConfig>,
+) -> Result<bool, String> {
+    let benri_mcp = spec.project_chat.then_some(cli_path).flatten();
     match spec.provider.as_str() {
         "claude" => {
             cmd.args([
@@ -616,12 +707,19 @@ fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                 "stream-json",
                 "--dangerously-skip-permissions",
             ]);
+            if let Some(ref sys) = spec.system_prompt {
+                if !sys.trim().is_empty() {
+                    cmd.args(["--append-system-prompt", sys]);
+                }
+            }
+            apply_claude_project_mcp(cmd, benri_mcp, gomind);
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
             }
             Ok(true)
         }
         "codex" => {
+            apply_codex_project_mcp(cmd, benri_mcp, gomind);
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args([
                     "exec",
@@ -652,14 +750,19 @@ fn configure_work_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
             }
-            cmd.arg(format!("--print={}", spec.prompt));
+            cmd.arg(format!("--print={}", effective_prompt(spec)));
             Ok(false)
         }
         other => Err(format!("Unsupported provider: {other}")),
     }
 }
 
-fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool), String> {
+fn agent_command(
+    bin_path: &str,
+    spec: &AgentTurnSpec,
+    cli_path: Option<&str>,
+    gomind: Option<&GomindMcpConfig>,
+) -> Result<(Command, bool), String> {
     let mut cmd = Command::new(bin_path);
     let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
     cmd.current_dir(cwd).env("PATH", augmented_path());
@@ -667,7 +770,7 @@ fn agent_command(bin_path: &str, spec: &AgentTurnSpec) -> Result<(Command, bool)
     let send_prompt_stdin = if spec.eval_only {
         configure_eval_command(&mut cmd, spec)?
     } else {
-        configure_work_command(&mut cmd, spec)?
+        configure_work_command(&mut cmd, spec, cli_path, gomind)?
     };
     apply_account_env(&mut cmd, &spec.env_overrides);
     Ok((cmd, send_prompt_stdin))
@@ -874,6 +977,10 @@ fn run_agent_worker(dir: &Path) {
         return;
     };
 
+    let gomind_token = std::env::var(GOMIND_MCP_TOKEN_ENV)
+        .ok()
+        .filter(|t| !t.is_empty());
+
     let mut turn_counter: u64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -898,13 +1005,25 @@ fn run_agent_worker(dir: &Path) {
             return;
         };
 
-        let (mut cmd, send_prompt_stdin) = match agent_command(&bin_path, &spec) {
-            Ok(command) => command,
-            Err(message) => {
-                record_worker_failure(dir, &mut meta, &message, 1);
-                return;
-            }
-        };
+        let cli_path = spec
+            .project_chat
+            .then(|| crate::cli::command_path().ok())
+            .flatten()
+            .map(|p| p.to_string_lossy().into_owned());
+        let gomind_mcp = spec.gomind_mcp_url.as_ref().and_then(|url| {
+            gomind_token.as_ref().map(|token| GomindMcpConfig {
+                url: url.clone(),
+                token: token.clone(),
+            })
+        });
+        let (mut cmd, send_prompt_stdin) =
+            match agent_command(&bin_path, &spec, cli_path.as_deref(), gomind_mcp.as_ref()) {
+                Ok(command) => command,
+                Err(message) => {
+                    record_worker_failure(dir, &mut meta, &message, 1);
+                    return;
+                }
+            };
 
         let endpoint = match crate::cli::bind_agent(&mut cmd, &meta, spec.eval_only) {
             Ok(endpoint) => endpoint,
@@ -913,7 +1032,8 @@ fn run_agent_worker(dir: &Path) {
                 return;
             }
         };
-        let workspace = (!spec.eval_only).then(|| Path::new(&meta.worktree_path));
+        let workspace =
+            (!spec.eval_only && !spec.project_chat).then(|| Path::new(&meta.worktree_path));
         let mut cmd = match crate::sandbox::protect(cmd, workspace) {
             Ok(cmd) => cmd,
             Err(error) => {
@@ -943,7 +1063,7 @@ fn run_agent_worker(dir: &Path) {
 
         if send_prompt_stdin {
             if let Some(mut stdin) = child.stdin.take() {
-                let bytes = spec.prompt.clone().into_bytes();
+                let bytes = effective_prompt(&spec).into_bytes();
                 thread::spawn(move || {
                     let _ = stdin.write_all(&bytes);
                 });
@@ -1586,6 +1706,7 @@ fn list_sessions_in(root: &Path, caller_owner_user_id: &str, active_only: bool) 
                     "lastPrompt": meta.last_prompt,
                     "lastReply": meta.last_reply,
                     "autopilot": meta.autopilot,
+                    "projectChat": meta.project_chat,
                     "createdAt": meta.created_at,
                     "updatedAt": meta.updated_at,
                 }));
@@ -1637,7 +1758,7 @@ pub(crate) fn list_agent_metas_for_worktree(worktree_path: &str) -> Vec<SessionM
         let Some(meta) = read_reconciled_meta(&path) else {
             continue;
         };
-        if meta.kind != "agent" || meta.archived {
+        if meta.kind != "agent" || meta.archived || meta.project_chat {
             continue;
         }
         if meta.worktree_path.trim().trim_end_matches('/') == target {
@@ -1659,6 +1780,9 @@ pub struct AgentStart {
     pub worktree_path: String,
     pub title: String,
     pub prompt: String,
+    pub project_chat: bool,
+    pub system_prompt: Option<String>,
+    pub gomind_mcp: Option<GomindMcpConfig>,
 }
 
 pub(crate) struct InternalAgentStart {
@@ -1671,6 +1795,9 @@ pub(crate) struct InternalAgentStart {
     pub autopilot: Option<AgentAutopilotTag>,
     pub eval_only: bool,
     pub exec_cwd: Option<String>,
+    pub project_chat: bool,
+    pub system_prompt: Option<String>,
+    pub gomind_mcp: Option<GomindMcpConfig>,
 }
 
 pub(crate) fn spawn_agent_session(
@@ -1687,6 +1814,9 @@ pub(crate) fn spawn_agent_session(
         autopilot,
         eval_only,
         exec_cwd,
+        project_chat,
+        system_prompt,
+        gomind_mcp,
     } = params;
     let bin_name = provider_cli_name(&provider)?;
     // The CLI lookup and account PATH below use the login shell's PATH.
@@ -1742,6 +1872,8 @@ pub(crate) fn spawn_agent_session(
         last_reply: None,
         rate_limit: None,
         autopilot,
+        project_chat,
+        system_prompt: system_prompt.clone(),
         archived: false,
         created_at: now,
         updated_at: now,
@@ -1769,11 +1901,18 @@ pub(crate) fn spawn_agent_session(
             resume_session_id: None,
             eval_only,
             exec_cwd,
+            project_chat,
+            system_prompt,
+            gomind_mcp_url: gomind_mcp.as_ref().map(|m| m.url.clone()),
         },
     )?;
 
     let _startup = Queue::lock(&dir)?;
-    let pid = spawn_detached_worker("agent", &dir)?;
+    let pid = spawn_detached_worker_with_mcp(
+        "agent",
+        &dir,
+        gomind_mcp.as_ref().map(|m| m.token.as_str()),
+    )?;
     meta.pid = Some(pid);
     write_json_atomic(&meta_path(&dir), &meta)?;
     crate::shared::started(&meta.worktree_path, "agent");
@@ -1795,6 +1934,9 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                     autopilot: None,
                     eval_only: false,
                     exec_cwd: None,
+                    project_chat: request.project_chat,
+                    system_prompt: request.system_prompt,
+                    gomind_mcp: request.gomind_mcp,
                 },
             )?;
             Ok(json!({ "sessionId": session_id, "meta": meta }))
@@ -1823,6 +1965,7 @@ pub fn handle_agent_send(
     owner_user_id: String,
     session_id: String,
     text: String,
+    gomind_mcp: Option<GomindMcpConfig>,
 ) {
     thread::spawn(move || {
         // Account overrides capture PATH, so read it before taking the queue lock.
@@ -1894,6 +2037,9 @@ pub fn handle_agent_send(
                     resume_session_id: Some(resume_sid),
                     eval_only: false,
                     exec_cwd: None,
+                    project_chat: meta.project_chat,
+                    system_prompt: meta.system_prompt.clone(),
+                    gomind_mcp_url: gomind_mcp.as_ref().map(|m| m.url.clone()),
                 },
             )?;
 
@@ -1905,7 +2051,11 @@ pub fn handle_agent_send(
             meta.updated_at = now;
             write_json_atomic(&meta_path(&dir), &meta)?;
 
-            let pid = spawn_detached_worker("agent", &dir)?;
+            let pid = spawn_detached_worker_with_mcp(
+                "agent",
+                &dir,
+                gomind_mcp.as_ref().map(|m| m.token.as_str()),
+            )?;
             meta.pid = Some(pid);
             write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "ok": true, "queued": false }))
@@ -2076,6 +2226,8 @@ pub fn handle_terminal_create(
                 last_reply: None,
                 rate_limit: None,
                 autopilot: None,
+                project_chat: false,
+                system_prompt: None,
                 archived: false,
                 created_at: now,
                 updated_at: now,
@@ -2733,6 +2885,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -2843,6 +2997,8 @@ mod tests {
                 last_reply: Some("long final report".to_string()),
                 rate_limit: None,
                 autopilot: None,
+                project_chat: false,
+                system_prompt: None,
                 archived,
                 created_at: 1.0,
                 updated_at,
@@ -2914,6 +3070,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             archived: false,
             created_at: 1.0,
             updated_at: unix_ts_secs(),
@@ -3016,6 +3174,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3135,6 +3295,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3217,6 +3379,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3309,6 +3473,8 @@ mod tests {
             last_reply: None,
             rate_limit: None,
             autopilot: None,
+            project_chat: false,
+            system_prompt: None,
             archived: false,
             created_at: now,
             updated_at: now,

@@ -87,6 +87,14 @@ export type WorkspaceTerminalCreateResult =
   | { ok: true; terminal: OrcaTerminalInfo }
   | { ok: false; error: string };
 
+export interface ProjectChatStartRequest {
+  projectId: string;
+  agent: ProviderKind;
+  prompt: string;
+  title?: string;
+  accountId?: string;
+}
+
 export interface WorkspaceAgentCreateRequest {
   projectId: string;
   workspaceId: string;
@@ -637,6 +645,7 @@ export interface OrcaAgentInfo {
   lastPrompt: string | null;
   lastReply: string | null;
   autopilot?: AgentAutopilotTag | null;
+  projectChat?: boolean;
   createdAt?: number | null;
   updatedAt?: number | null;
 }
@@ -739,6 +748,7 @@ type RelayConnectionState =
 export interface RelayStatus {
   jobs?: boolean;
   githubApp?: boolean;
+  projectChat?: boolean;
   sharedOwner?: string;
   state: RelayConnectionState;
   version: string | null;
@@ -774,6 +784,7 @@ export interface ProjectSnapshot {
   orcaRuntime: OrcaRuntimeStatus;
   workspaces: OrcaWorkspaceInfo[];
   autopilotRuns?: AutopilotRunInfo[];
+  projectChats?: OrcaAgentInfo[];
   orphanTerminals: OrcaTerminalInfo[];
   allPorts: OrcaPortInfo[];
   warnings: string[];
@@ -1077,6 +1088,7 @@ export interface BenriApi {
   createWorkspaceAgent: (
     request: WorkspaceAgentCreateRequest
   ) => Promise<WorkspaceAgentCreateResult>;
+  startProjectChat: (request: ProjectChatStartRequest) => Promise<WorkspaceAgentCreateResult>;
   killBenriTerminal: (
     projectId: string,
     handle: string

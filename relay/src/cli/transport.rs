@@ -168,7 +168,7 @@ fn receive(mut socket: UnixStream, request: &Request) -> io::Result<ExitCode> {
     }
 }
 
-pub(super) fn call(request: &Request, raw: &[String]) -> Result<ExitCode> {
+fn open_request(request: &Request, raw: &[String]) -> Result<UnixStream> {
     let data = serde_json::to_vec(raw)?;
     if data.len() > MAX {
         return Err(Error::Invalid);
@@ -186,7 +186,28 @@ pub(super) fn call(request: &Request, raw: &[String]) -> Result<ExitCode> {
             Error::Unavailable
         });
     }
-    socket.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let read_timeout = if matches!(request.action, args::Action::HostTool { .. }) {
+        Duration::from_secs(135)
+    } else {
+        Duration::from_secs(60)
+    };
+    socket.set_read_timeout(Some(read_timeout))?;
     write_bytes(&mut socket, &data).map_err(|_| Error::Unknown)?;
+    Ok(socket)
+}
+
+pub(super) fn call(request: &Request, raw: &[String]) -> Result<ExitCode> {
+    let socket = open_request(request, raw)?;
     receive(socket, request).map_err(|_| Error::Unknown)
+}
+
+pub(super) fn call_json(request: &Request, raw: &[String]) -> Result<Value> {
+    let mut socket = open_request(request, raw)?;
+    let mut kind = [0];
+    socket.read_exact(&mut kind).map_err(|_| Error::Unknown)?;
+    if kind[0] != JSON {
+        return Err(Error::Unknown);
+    }
+    let bytes = read_bytes(&mut socket, MAX_REPLY).map_err(|_| Error::Unknown)?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Unknown)
 }

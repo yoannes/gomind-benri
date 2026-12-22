@@ -111,6 +111,7 @@ const api: BenriApi = {
     ipcRenderer.invoke('workspaces:list-agents', projectId, workspaceId),
   createWorkspaceTerminal: (request) => ipcRenderer.invoke('workspaces:create-terminal', request),
   createWorkspaceAgent: (request) => ipcRenderer.invoke('workspaces:create-agent', request),
+  startProjectChat: (request) => ipcRenderer.invoke('workspaces:start-project-chat', request),
   killBenriTerminal: (projectId: string, handle: string) =>
     ipcRenderer.invoke('benri:terminal-kill', projectId, handle),
   closeTerminal: (projectId: string, handle: string) =>

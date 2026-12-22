@@ -450,14 +450,12 @@ export async function listRepoWorktrees(project: ProjectConfig, repoId: string) 
   });
 }
 
-export async function createOrcaWorktree(
+export async function createNamedOrcaWorktree(
   project: ProjectConfig,
   repoId: string,
-  taskId: string,
-  config: WorkflowConfig
+  options: { name: string; branch: string; baseBranch?: string | null; runSetup: boolean }
 ): Promise<{ ok: true; worktreeId: string } | { ok: false; error: string }> {
-  const { name, branch } = taskWorkspaceNames(taskId, config);
-  const { baseBranch, runSetup } = config.workspaceCreate;
+  const { name, branch, baseBranch, runSetup } = options;
   const invalid = (value: string) =>
     !value.trim() || value.startsWith('-') || hasControlCharacters(value);
   if (
@@ -501,6 +499,17 @@ export async function createOrcaWorktree(
     };
   }
   return { ok: true, worktreeId };
+}
+
+export async function createOrcaWorktree(
+  project: ProjectConfig,
+  repoId: string,
+  taskId: string,
+  config: WorkflowConfig
+): Promise<{ ok: true; worktreeId: string } | { ok: false; error: string }> {
+  const { name, branch } = taskWorkspaceNames(taskId, config);
+  const { baseBranch, runSetup } = config.workspaceCreate;
+  return createNamedOrcaWorktree(project, repoId, { name, branch, baseBranch, runSetup });
 }
 
 async function fetchLocalOrcaSnapshot(

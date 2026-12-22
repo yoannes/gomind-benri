@@ -416,6 +416,9 @@ fn start_step_agent(
             }),
             eval_only: false,
             exec_cwd: None,
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp: None,
         },
     )?;
     let now = unix_ts_secs();
@@ -480,6 +483,9 @@ fn start_evaluator_agent(
             }),
             eval_only: true,
             exec_cwd: Some(eval_cwd.to_string_lossy().into_owned()),
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp: None,
         },
     )?;
     if let Some(s) = meta.steps.get_mut(step_idx) {

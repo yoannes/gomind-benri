@@ -28,6 +28,7 @@ import {
   tabCloseAction,
 } from '../workspace-sessions';
 import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
+import { ProjectChat } from './ProjectChat';
 import { ProviderIcon } from './ProviderIcon';
 import { SharedActivityButton } from './SharedActivity';
 import { TerminalSession } from './TerminalSession';
@@ -379,6 +380,22 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
         <div className="main-scroll" hidden={!!tabs.view}>
           {children}
         </div>
+        {dashboard.selectedProject && (
+          <ProjectChat
+            key={dashboard.selectedProject.id}
+            project={dashboard.selectedProject}
+            snapshot={snapshot}
+            gomindStatus={dashboard.gomindStatuses[projectId]}
+            tasksConfigured={Boolean(dashboard.tasksSnap?.configured)}
+            hidden={!!tabs.view}
+            onManageAccounts={() =>
+              dashboard.setSettings({ project: dashboard.selectedProject, section: 'providers' })
+            }
+            onManageRelay={() =>
+              dashboard.setSettings({ project: dashboard.selectedProject, section: 'relay' })
+            }
+          />
+        )}
         {current && !tabs.active && dashboard.selectedProject && (
           <WorkspaceOverview
             key={JSON.stringify([

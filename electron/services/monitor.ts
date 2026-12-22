@@ -504,6 +504,21 @@ export class FactoryMonitor {
     this.onUpdate(next);
   }
 
+  applyProjectChat(project: ProjectConfig, agent: OrcaAgentInfo): void {
+    if (
+      !agent.sessionId ||
+      !this.getProjects().some((p) => p.id === project.id && p.updatedAt === project.updatedAt)
+    )
+      return;
+    const current = this.snapshots.get(project.id);
+    if (!current) return;
+    const existing = current.projectChats ?? [];
+    const nextChats = [agent, ...existing.filter((item) => item.sessionId !== agent.sessionId)];
+    const next = { ...current, projectChats: nextChats };
+    this.snapshots.set(project.id, next);
+    this.onUpdate(next);
+  }
+
   removeWorkspaceAgent(project: ProjectConfig, sessionId: string): void {
     const current = this.snapshots.get(project.id);
     if (!current || !sessionId) return;
@@ -512,7 +527,8 @@ export class FactoryMonitor {
         ? { ...ws, agents: ws.agents.filter((a) => a.sessionId !== sessionId) }
         : ws
     );
-    const next = { ...current, workspaces };
+    const projectChats = current.projectChats?.filter((chat) => chat.sessionId !== sessionId);
+    const next = { ...current, workspaces, ...(projectChats ? { projectChats } : {}) };
     this.snapshots.set(project.id, next);
     this.onUpdate(next);
   }

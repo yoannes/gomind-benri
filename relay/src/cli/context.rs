@@ -18,6 +18,8 @@ pub(super) struct Scope {
     pub account: Option<String>,
     pub(super) turn: Option<String>,
     worker: Option<i32>,
+    #[serde(default)]
+    pub project_chat: bool,
 }
 
 impl Scope {
@@ -42,6 +44,7 @@ impl Scope {
             turn: meta.turn_id.clone(),
             worker: i32::try_from(std::process::id()).ok(),
             parent_job: None,
+            project_chat: meta.project_chat,
         }
     }
 
@@ -57,6 +60,7 @@ impl Scope {
             provider: None,
             account: None,
             parent_job: None,
+            project_chat: false,
         }
     }
 
@@ -73,6 +77,7 @@ impl Scope {
             && meta.account_id == self.account
             && meta.provider == self.provider
             && meta.autopilot == self.tag
+            && meta.project_chat == self.project_chat
             && meta.owner_user_id.as_deref().unwrap_or("") == self.owner;
         if !current {
             return Err(Error::Stale);

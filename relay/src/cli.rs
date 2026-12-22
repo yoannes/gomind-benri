@@ -12,7 +12,7 @@ mod transport;
 use crate::protocol::RELAY_VERSION;
 use args::{Action, Request};
 use context::Scope;
-pub(crate) use endpoint::{bind_agent, bind_terminal, cleanup_turn, serve_shell};
+pub(crate) use endpoint::{bind_agent, bind_terminal, cleanup_turn, command_path, serve_shell};
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
@@ -119,7 +119,29 @@ fn query(scope: &Scope, action: Action) -> Result<Value> {
         Action::List(run) => jobs::list(scope, run.as_deref()),
         Action::Show(id) => jobs::single(scope, &id, false),
         Action::Stop(id) => jobs::single(scope, &id, true),
-        Action::Run(_) => Err(Error::Invalid),
+        Action::Run(_) | Action::HostTool { .. } => Err(Error::Invalid),
+    }
+}
+
+fn handle_host_tool(
+    socket: &mut UnixStream,
+    scope: &Scope,
+    action: &str,
+    params: Value,
+) -> Result<()> {
+    scope.check()?;
+    let Some(session_id) = scope.session.as_deref() else {
+        return Err(Error::Denied);
+    };
+    if !scope.project_chat {
+        return Err(Error::Denied);
+    }
+    match crate::host_tools::call_host_tool(session_id, &scope.owner, action, params) {
+        Ok(result) => transport::reply(socket, &json!({"version":1,"ok":true,"result":result})),
+        Err(error) => transport::reply(
+            socket,
+            &json!({"version":1,"ok":false,"code":"tool_error","error":error}),
+        ),
     }
 }
 
@@ -139,8 +161,27 @@ fn handle(socket: &mut UnixStream, scope: Scope, request: Request) -> Result<()>
         let status = supervisor::run(socket, scope, job)?;
         return transport::exit(socket, status);
     }
+    if let Action::HostTool { action, params } = request.action {
+        return handle_host_tool(socket, &scope, &action, params);
+    }
     let result = query(&scope, request.action)?;
     transport::reply(socket, &json!({"version":1,"ok":true,"result":result}))
+}
+
+pub(crate) fn call_host_tool(action: &str, params: &Value) -> std::result::Result<Value, String> {
+    let serialized = serde_json::to_string(params).map_err(|e| e.to_string())?;
+    let raw = vec!["mcp-call".to_owned(), action.to_owned(), serialized];
+    let request = args::parse(&raw).map_err(|e| e.description().1.to_owned())?;
+    let reply = transport::call_json(&request, &raw).map_err(|e| e.description().1.to_owned())?;
+    if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(reply
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Workspace tool call failed.")
+            .to_owned())
+    }
 }
 
 fn render(value: &Value, machine: bool) -> io::Result<ExitCode> {
@@ -187,6 +228,7 @@ pub fn entry(argv: &[String]) -> Option<ExitCode> {
         [arg] if arg == "--version" => {
             writeln!(io::stdout().lock(), "benri {RELAY_VERSION}").map(|()| ExitCode::SUCCESS)
         }
+        [arg] if arg == "mcp" => return Some(crate::mcp_server::run()),
         _ => match args::parse(raw).and_then(|request| transport::call(&request, raw)) {
             Ok(exit) => Ok(exit),
             Err(error) => render(&error.wire(), json),

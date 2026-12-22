@@ -24,6 +24,7 @@ import type {
   McpLoginResult,
   McpRelayUpdateResult,
   OrcaAgentInfo,
+  ProjectChatStartRequest,
   ProjectConfig,
   ProjectInput,
   ProjectSnapshot,
@@ -65,6 +66,7 @@ import {
 } from './services/orca';
 import { readPendingChat } from './services/orca-pending-chat';
 import { usesPersonalRelay } from './services/personal-relay';
+import { ProjectChatService } from './services/project-chat-tools';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
@@ -93,6 +95,7 @@ let github: GitHubService;
 let gomindAuth: GomindAuthService;
 let gomindTasks: GomindTasksService;
 let taskChat: TaskChatService;
+let projectChats: ProjectChatService;
 let codeRules: CodeRulesService;
 // The main window has a single foreground workspace overview.
 let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
@@ -293,6 +296,10 @@ async function startBenriWorkspaceAgent(
 function projectChat(projectId: string, sessionId: string) {
   const snapshot = monitor.getAllSnapshots()[projectId];
   if (!snapshot?.connected) return;
+  const projectScoped = snapshot.projectChats?.find(
+    (agent) => agent.kind === 'chat' && agent.sessionId === sessionId
+  );
+  if (projectScoped && !projectScoped.readOnly && !projectScoped.archived) return projectScoped;
   for (const workspace of snapshot.workspaces) {
     const chat = workspace.agents.find(
       (agent) => agent.kind === 'chat' && agent.sessionId === sessionId
@@ -1160,6 +1167,20 @@ function registerIpcHandlers(history: TaskChatStore): void {
   ipcMain.handle('workspaces:remove', (_event, request: WorkspaceRemoveRequest) =>
     workspaceRemovals.remove(request)
   );
+  projectChats = new ProjectChatService({
+    getProject: (id) => store.get(id),
+    monitor,
+    auth: gomindAuth,
+    tasks: gomindTasks,
+    taskWorkspaces,
+    workspaceRemove: workspaceRemovals,
+    relay: relayManager,
+  });
+  ipcMain.handle('workspaces:start-project-chat', (event, request: ProjectChatStartRequest) =>
+    isAuthorizedFrame(event)
+      ? projectChats.start(request)
+      : { ok: false, error: 'Request not allowed.' }
+  );
 
   ipcMain.handle('monitor:get-snapshots', () => monitor.getAllSnapshots());
 
@@ -1196,10 +1217,12 @@ function registerIpcHandlers(history: TaskChatStore): void {
       return { ok: false, error: 'This chat is no longer available in the selected project.' };
     }
     if (isBenriAgentId(request.sessionId)) {
+      const gomindMcp = await projectChats.gomindMcpForSession(project.id, request.sessionId);
       const result = await relayManager.sendBenriAgentMessage(
         project.id,
         request.sessionId,
-        request.text
+        request.text,
+        gomindMcp
       );
       if (result.ok) void monitor.pollProject(project, true).catch(() => {});
       return result;
@@ -1776,6 +1799,10 @@ function startApplication(): void {
         monitor.applyRelayHostContainers(projectId, payload),
       onStreamEvent: broadcastStreamEvent,
       onAccountLoginEvent: broadcastAccountLoginEvent,
+      onHostToolCall: (projectId, call) =>
+        projectChats
+          ? projectChats.executeHostTool(projectId, call)
+          : Promise.resolve({ ok: false, error: 'Project chat service is not ready.' }),
       resolveOwnerUserId: async (projectId) =>
         (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
       getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,

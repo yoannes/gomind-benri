@@ -3,6 +3,8 @@ mod autopilot;
 mod claude_usage;
 mod cli;
 mod docker;
+mod host_tools;
+mod mcp_server;
 mod orca;
 mod prompt_jobs;
 mod protocol;
@@ -63,6 +65,56 @@ fn str_field(msg: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
+    let req_id = str_field(msg, "reqId");
+    let gomind_mcp = match accounts::parse_gomind_mcp(msg, false) {
+        Ok(mcp) => mcp,
+        Err(err) => {
+            send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": err }));
+            return;
+        }
+    };
+    let system_prompt = msg
+        .get("systemPrompt")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let request = sessions::AgentStart {
+        owner_user_id: str_field(msg, "ownerUserId"),
+        account_id: str_field(msg, "accountId"),
+        provider: str_field(msg, "provider"),
+        worktree_path: str_field(msg, "worktreePath"),
+        title: str_field(msg, "title"),
+        prompt: str_field(msg, "prompt"),
+        project_chat: msg
+            .get("projectChat")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        system_prompt,
+        gomind_mcp,
+    };
+    handle_agent_start(Arc::clone(accounts), req_id, request);
+}
+
+fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
+    let req_id = str_field(msg, "reqId");
+    let gomind_mcp = match accounts::parse_gomind_mcp(msg, false) {
+        Ok(mcp) => mcp,
+        Err(err) => {
+            send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": err }));
+            return;
+        }
+    };
+    handle_agent_send(
+        Arc::clone(accounts),
+        req_id,
+        str_field(msg, "ownerUserId"),
+        str_field(msg, "sessionId"),
+        str_field(msg, "text"),
+        gomind_mcp,
+    );
 }
 
 fn dispatch_autopilot_command(
@@ -212,6 +264,9 @@ fn run(mcp_only: bool) {
     let docker = DockerState::new();
     let accounts = AccountManager::new();
     let mut mcp_login = sessions::mcp_login::Logins::default();
+    let host_bridge = (!mcp_only)
+        .then(|| host_tools::Bridge::start().ok())
+        .flatten();
     let mut subs = HashMap::<String, SubHandle>::new();
 
     send(&json!({
@@ -225,6 +280,7 @@ fn run(mcp_only: bool) {
         "mcpLogin": true,
         "mcpLoginTerminal": true,
         "detachedPrompts": true,
+        "projectChat": host_bridge.is_some(),
         "agentSandbox": cfg!(target_os = "linux").then_some("bubblewrap"),
         "arch": std::env::consts::ARCH,
         "hostname": get_hostname(),
@@ -544,52 +600,13 @@ fn run(mcp_only: bool) {
             }
             "mcp_login_start" => mcp_login.start(&msg, Arc::clone(&accounts)),
             "mcp_login_input" | "mcp_login_cancel" => mcp_login.control(&msg),
-            "benri_agent_start" => {
-                let field = |key: &str| {
-                    msg.get(key)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                let request = sessions::AgentStart {
-                    owner_user_id: field("ownerUserId"),
-                    account_id: field("accountId"),
-                    provider: field("provider"),
-                    worktree_path: field("worktreePath"),
-                    title: field("title"),
-                    prompt: field("prompt"),
-                };
-                handle_agent_start(Arc::clone(&accounts), field("reqId"), request);
+            "host_tool_result" => {
+                if let Some(ref bridge) = host_bridge {
+                    bridge.resolve(&msg);
+                }
             }
-            "benri_agent_send" => {
-                let req_id = msg
-                    .get("reqId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let owner_user_id = msg
-                    .get("ownerUserId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let session_id = msg
-                    .get("sessionId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let text = msg
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                handle_agent_send(
-                    Arc::clone(&accounts),
-                    req_id,
-                    owner_user_id,
-                    session_id,
-                    text,
-                );
-            }
+            "benri_agent_start" => dispatch_agent_start(&accounts, &msg),
+            "benri_agent_send" => dispatch_agent_send(&accounts, &msg),
             "benri_agent_steer" => {
                 let field = |key: &str| {
                     msg.get(key)
@@ -718,6 +735,7 @@ fn run(mcp_only: bool) {
     }
 
     SHUTDOWN.store(true, Ordering::SeqCst);
+    drop(host_bridge);
     mcp_login.shutdown();
     for (_, sub) in subs.drain() {
         sub.cancel();

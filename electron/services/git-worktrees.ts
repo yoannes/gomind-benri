@@ -145,14 +145,20 @@ done`;
   return worktrees;
 }
 
-export async function createGitWorktree(
+export interface NamedGitWorktreeOptions {
+  name: string;
+  branch: string;
+  worktreeRoot: string;
+  baseBranch?: string | null;
+  provider: WorkflowConfig['workspaceCreate']['provider'];
+}
+
+export async function createNamedGitWorktree(
   project: ProjectInput,
   root: string,
-  taskId: string,
-  config: WorkflowConfig
+  options: NamedGitWorktreeOptions
 ): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
-  const { name, branch } = taskWorkspaceNames(taskId, config);
-  const { worktreeRoot, baseBranch, provider } = config.workspaceCreate;
+  const { name, branch, worktreeRoot, baseBranch, provider } = options;
   const invalid = (value: string) =>
     !value.trim() || value.startsWith('-') || hasControlCharacters(value);
   if (invalid(name) || /[/\\]/.test(name) || ['.', '..', '.git'].includes(name.toLowerCase())) {
@@ -196,6 +202,23 @@ pwd -P`;
     };
   }
   return { ok: true, path: createdPath };
+}
+
+export async function createGitWorktree(
+  project: ProjectInput,
+  root: string,
+  taskId: string,
+  config: WorkflowConfig
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  const { name, branch } = taskWorkspaceNames(taskId, config);
+  const { worktreeRoot, baseBranch, provider } = config.workspaceCreate;
+  return createNamedGitWorktree(project, root, {
+    name,
+    branch,
+    worktreeRoot,
+    baseBranch,
+    provider,
+  });
 }
 
 export interface GitWorktreeRemoveOptions {
