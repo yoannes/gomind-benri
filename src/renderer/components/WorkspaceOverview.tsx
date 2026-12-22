@@ -1,4 +1,14 @@
-import { Bot, Clock, FolderGit2, Globe, Layers, Terminal, Workflow } from 'lucide-react';
+import {
+  Bot,
+  Clock,
+  FolderGit2,
+  Globe,
+  Layers,
+  Loader2,
+  Terminal,
+  Trash2,
+  Workflow,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
 import { taskChatScope } from '../../shared/task-chat';
@@ -21,25 +31,56 @@ interface Props {
   nowMs: number;
   autoRefresh: boolean;
   onLaunch?: (kind: 'agent' | 'terminal' | 'autopilot') => void;
+  onRemove?: () => void;
   relayConnected: boolean;
   removing: boolean;
   children: ReactNode;
 }
 
-function LaunchActions({ onLaunch, relayConnected }: Pick<Props, 'onLaunch' | 'relayConnected'>) {
-  if (!onLaunch) return null;
+function OverviewActions({
+  onLaunch,
+  onRemove,
+  relayConnected,
+  removing,
+  current,
+}: Pick<Props, 'onLaunch' | 'onRemove' | 'relayConnected' | 'removing' | 'current'>) {
+  if (!onLaunch && !onRemove && !removing) return null;
+  const isStaleStack = current.attention.kind === 'stale_stack';
   return (
     <div className="overview-actions">
-      <button type="button" className="btn btn-primary" onClick={() => onLaunch('terminal')}>
-        <Terminal size={14} /> New terminal
-      </button>
-      <button type="button" className="btn" onClick={() => onLaunch('agent')}>
-        <Bot size={14} /> New agent
-      </button>
-      {relayConnected && (
-        <button type="button" className="btn" onClick={() => onLaunch('autopilot')}>
-          <Workflow size={14} /> Autopilot
+      {onLaunch && (
+        <>
+          <button type="button" className="btn btn-primary" onClick={() => onLaunch('terminal')}>
+            <Terminal size={14} /> New terminal
+          </button>
+          <button type="button" className="btn" onClick={() => onLaunch('agent')}>
+            <Bot size={14} /> New agent
+          </button>
+          {relayConnected && (
+            <button type="button" className="btn" onClick={() => onLaunch('autopilot')}>
+              <Workflow size={14} /> Autopilot
+            </button>
+          )}
+        </>
+      )}
+      {removing ? (
+        <button type="button" className="btn btn-danger" disabled>
+          <Loader2 size={14} className="spin" /> Removing…
         </button>
+      ) : (
+        onRemove && (
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={onRemove}
+            aria-label={`Remove workspace ${current.workspace.name}`}
+            title={
+              isStaleStack ? 'Remove stale workspace and run archive hooks' : 'Remove workspace'
+            }
+          >
+            <Trash2 size={14} /> Remove
+          </button>
+        )
       )}
     </div>
   );
@@ -139,7 +180,13 @@ function OverviewContent(props: Props) {
             </h2>
             {workspace.path && <p className="mono">{workspace.path}</p>}
           </div>
-          <LaunchActions onLaunch={props.onLaunch} relayConnected={props.relayConnected} />
+          <OverviewActions
+            onLaunch={props.onLaunch}
+            onRemove={props.onRemove}
+            relayConnected={props.relayConnected}
+            removing={removing}
+            current={current}
+          />
         </header>
         {workspace.comment && <p className="overview-note">{workspace.comment}</p>}
         <div className="overview-columns">

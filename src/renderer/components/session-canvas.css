@@ -76,7 +76,7 @@
   flex: none;
   padding-right: 5px;
   border-radius: 7px;
-  max-width: min(230px, 100%);
+  max-width: 230px;
 }
 
 .terminal-tab + .terminal-tab::before {
@@ -134,8 +134,13 @@
   color: var(--text-primary);
 }
 
+.terminal-add,
+.terminal-picker-toggle,
 .terminal-bar-actions {
   flex: none;
+}
+
+.terminal-bar-actions {
   margin-left: auto;
   gap: 3px;
 }

@@ -283,16 +283,38 @@ interface Props {
   children: ReactNode;
 }
 
-export function SessionCanvas({ dashboard, projectId, children }: Props) {
+function workspaceCanvasActions(dashboard: Props['dashboard'], projectId: string) {
   const {
-    sessionTabs: tabs,
-    snapshot,
     canLaunchSessions,
     workspaceRemoval,
     selectedWorkspaceId,
     allEnrichedWorkspaces,
     setLaunchTarget,
   } = dashboard;
+  const current = allEnrichedWorkspaces.find(
+    ({ workspace }) => workspace.id === selectedWorkspaceId
+  );
+  const removing = workspaceRemoval.isRemoving(selectedWorkspaceId);
+  const launch =
+    !removing && canLaunchSessions && current?.workspace.path
+      ? (kind: 'terminal' | 'agent' | 'autopilot') =>
+          setLaunchTarget({ projectId, kind, workspace: current.workspace, task: current.task })
+      : undefined;
+  const remove =
+    current && workspaceRemoval.canRemove(current)
+      ? () => workspaceRemoval.requestRemoval(current)
+      : undefined;
+  return {
+    current,
+    removing,
+    launch,
+    remove,
+    name: current?.workspace.name ?? 'Unassigned sessions',
+  };
+}
+
+export function SessionCanvas({ dashboard, projectId, children }: Props) {
+  const { sessionTabs: tabs, snapshot } = dashboard;
   const panelId = useId();
   const bar = useRef<HTMLDivElement>(null);
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null);
@@ -310,16 +332,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
     buttons[next].click();
   }
 
-  const current = allEnrichedWorkspaces.find(
-    ({ workspace }) => workspace.id === selectedWorkspaceId
-  );
-  const removing = workspaceRemoval.isRemoving(selectedWorkspaceId);
-  const launch =
-    !removing && canLaunchSessions && current?.workspace.path
-      ? (kind: 'terminal' | 'agent' | 'autopilot') =>
-          setLaunchTarget({ projectId, kind, workspace: current.workspace, task: current.task })
-      : undefined;
-  const name = current?.workspace.name ?? 'Unassigned sessions';
+  const { current, removing, launch, remove, name } = workspaceCanvasActions(dashboard, projectId);
 
   return (
     <>
@@ -345,6 +358,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
               <Plus size={17} />
             </button>
           )}
+          <div className="terminal-bar-actions" ref={setActionsHost} />
           {current && (
             <SharedActivityButton
               target={{ projectId, workspaceId: current.workspace.id }}
@@ -352,7 +366,6 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
               name={name}
             />
           )}
-          <div className="terminal-bar-actions" ref={setActionsHost} />
           {tabs.available.length > 0 && <SessionPicker tabs={tabs} />}
         </div>
       )}
@@ -389,6 +402,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             autoRefresh={dashboard.autoRefresh && !dashboard.settings}
             nowMs={dashboard.nowMs}
             onLaunch={launch}
+            onRemove={remove}
             relayConnected={snapshot?.relay?.state === 'connected'}
             removing={removing}
           >

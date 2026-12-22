@@ -373,17 +373,6 @@ function pullRequestFor(task: GomindTaskInfo | null, prByUrl: Dashboard['prByUrl
   return task?.prUrl ? (prByUrl[githubPullUrl(task.prUrl) ?? ''] ?? null) : undefined;
 }
 
-function canRemoveWorkspace(
-  ws: EnrichedWorkspace['workspace'],
-  isRoot: boolean,
-  snapshot: Dashboard['snapshot']
-): boolean {
-  if (isRoot || !ws.path) return false;
-  return ws.kind === 'git-worktree'
-    ? Boolean(snapshot?.connected)
-    : Boolean(snapshot?.orcaRuntime.running);
-}
-
 function buildWorkspaceAutopilotHandlers(
   ws: EnrichedWorkspace['workspace'],
   task: EnrichedWorkspace['task'],
@@ -412,20 +401,17 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     setPendingCloseTerminal,
     workspaceRemoval,
     setSkillRun,
-    snapshot,
     canLaunchSessions,
     setLaunchTarget,
     workspaceCreation,
     prByUrl,
   } = dashboard;
   const allTasks = tasksSnap?.tasks ?? [];
-  function renderWorkspace({ workspace: ws, task, attention, isMine, isRoot }: EnrichedWorkspace) {
+  function renderWorkspace(item: EnrichedWorkspace) {
+    const { workspace: ws, task, attention, isMine } = item;
     const removing = workspaceRemoval.isRemoving(ws.id);
     const canLaunch = Boolean(!removing && canLaunchSessions && ws.path);
-    const canRemove = !removing && canRemoveWorkspace(ws, isRoot, snapshot);
-    const linkedContainers = ws.linkedContainerIds
-      .map((id) => containersById.get(id))
-      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    const canRemove = workspaceRemoval.canRemove(item);
     const autopilotHandlers = buildWorkspaceAutopilotHandlers(
       ws,
       task,
@@ -478,19 +464,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
         onOpenAutopilot={autopilotHandlers.onOpenAutopilot}
         onCreateAgent={launch('agent')}
         onCreateTerminal={launch('terminal')}
-        onRemoveWorkspace={
-          canRemove
-            ? () =>
-                workspaceRemoval.setPending({
-                  projectId: selectedProject.id,
-                  workspace: ws,
-                  task,
-                  linkedContainers,
-                  supportsArchiveHooks:
-                    ws.kind !== 'git-worktree' || Boolean(snapshot?.gitWorktrees?.hasOrcaConfig),
-                })
-            : undefined
-        }
+        onRemoveWorkspace={canRemove ? () => workspaceRemoval.requestRemoval(item) : undefined}
         skillPending={workspaceCreation.requests.some(
           (item) => !item.result && item.taskId === task?.id
         )}

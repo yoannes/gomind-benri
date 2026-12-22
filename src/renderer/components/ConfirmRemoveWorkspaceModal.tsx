@@ -78,11 +78,28 @@ function workspaceLabel(workspace: OrcaWorkspaceInfo): string {
   return workspace.branch || workspace.name;
 }
 
+const FALLBACK_FOCUS_SELECTORS = [
+  '.overview-header button',
+  '.terminal-bar button',
+  '.workspace-card button',
+  '.section-header button',
+  '.sidebar-workspace',
+  '.sidebar button',
+];
+
+function isFocusable(el: HTMLElement | null): el is HTMLElement {
+  return Boolean(el?.isConnected && !el.closest('[hidden]') && !el.matches(':disabled'));
+}
+
 function focusFallbackControl() {
-  const next = document.querySelector<HTMLElement>(
-    '.workspace-card button, .section-header button, main'
-  );
-  next?.focus();
+  for (const selector of FALLBACK_FOCUS_SELECTORS) {
+    for (const candidate of document.querySelectorAll<HTMLElement>(selector)) {
+      if (isFocusable(candidate)) {
+        candidate.focus();
+        return;
+      }
+    }
+  }
 }
 
 function OptionCheckbox({
@@ -289,7 +306,7 @@ export function ConfirmRemoveWorkspaceModal({
     cancelBtn.current?.focus();
     return () => {
       if (el.open) el.close();
-      if (trigger?.isConnected) trigger.focus();
+      if (isFocusable(trigger)) trigger.focus();
       else focusFallbackControl();
     };
   }, []);
