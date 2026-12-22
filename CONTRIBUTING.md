@@ -128,11 +128,14 @@ example, changing `AGENTS.md`, redirecting the `CLAUDE.md` symlink, editing
 `e2e/e2e.config.ts`, adding a workflow or modifying `.github/CODEOWNERS` fails
 the check.
 
-Version updates must preserve the existing package names, range operators,
-registries, build settings, scripts and trust settings. A changed package
-checksum requires a version bump. Updates that change the dependency graph
-or workflow pins need a separate maintainer decision. Discuss those changes
-before preparing a patch.
+Version updates must preserve direct dependency names, range operators,
+registries, build settings, scripts and trust settings. Lockfiles may add,
+remove or re-resolve transitive registry packages, prune unused entries from
+`trustedDependencies`, and update package metadata while keeping registry
+sources, valid checksums and forward direct-dependency versions. A changed
+package checksum requires a version bump. Updates that add or remove direct
+dependencies or change workflow pins need a separate maintainer decision.
+Discuss those changes before preparing a patch.
 
 The `Desktop and relay` job runs the comparison during `bun test`. A separate
 `Protected files` job loads its workflow and checker from `main` on pull
