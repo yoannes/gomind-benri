@@ -37,7 +37,7 @@ pub struct StoredAccount {
     pub created_at: String,
 }
 
-fn sanitize_owner_id(owner_user_id: &str) -> Result<String, String> {
+pub(crate) fn sanitize_owner_id(owner_user_id: &str) -> Result<String, String> {
     let trimmed = owner_user_id.trim();
     if trimmed.is_empty() || trimmed.len() > 96 {
         return Err("Sign in with Gomind first (missing owner user ID).".to_string());
@@ -267,7 +267,7 @@ fn stop_prompt(child: &mut std::process::Child, group: bool) {
     let _ = child.wait();
 }
 
-fn wait_for_prompt(
+pub(crate) fn wait_for_prompt(
     child: &mut std::process::Child,
     limit: Duration,
     group: bool,
@@ -440,7 +440,10 @@ impl AccountManager {
         Ok(Self::build_provider_env(&rec.provider, &cdir))
     }
 
-    fn build_provider_env(provider: &str, cdir: &Path) -> HashMap<String, Option<String>> {
+    pub(crate) fn build_provider_env(
+        provider: &str,
+        cdir: &Path,
+    ) -> HashMap<String, Option<String>> {
         let mut envs = HashMap::new();
         envs.insert("PATH".into(), Some(augmented_path()));
         envs.insert("BROWSER".into(), Some("false".into()));
@@ -856,85 +859,219 @@ impl AccountManager {
             }));
         });
     }
+}
 
-    fn prompt_command(
-        bin_path: &str,
-        provider: &str,
-        work_dir: Option<&Path>,
-        timeout_sec: u64,
-        prompt: &str,
-        rules: bool,
-        account_dir: &Path,
-    ) -> (Command, Option<PathBuf>) {
-        let mut tmp_out_file: Option<PathBuf> = None;
+pub(crate) struct PromptTarget {
+    pub(crate) account_id: String,
+    pub(crate) provider: String,
+    pub(crate) bin_path: String,
+    pub(crate) account_dir: PathBuf,
+}
 
-        let mut cmd = Command::new(bin_path);
-        if let Some(wd) = work_dir {
-            cmd.current_dir(wd);
-        }
-        if provider == "claude" {
-            cmd.args([
-                "-p",
-                "--output-format",
-                "text",
-                "--no-session-persistence",
-                "--tools",
-                if rules {
-                    "Read,Glob,Grep,WebSearch,WebFetch"
-                } else {
-                    "Read,Glob,Grep"
+pub(crate) const GOMIND_MCP_TOKEN_ENV: &str = "BENRI_GOMIND_MCP_TOKEN";
+
+pub(crate) struct GomindMcpConfig {
+    pub(crate) url: String,
+    pub(crate) token: String,
+}
+
+pub(crate) struct PromptLaunch<'a> {
+    pub(crate) bin_path: &'a str,
+    pub(crate) provider: &'a str,
+    pub(crate) work_dir: Option<&'a Path>,
+    pub(crate) timeout_sec: u64,
+    pub(crate) prompt: &'a str,
+    pub(crate) rules: bool,
+    pub(crate) account_dir: &'a Path,
+    pub(crate) gomind_mcp: Option<&'a GomindMcpConfig>,
+}
+
+fn valid_gomind_mcp_url(url: &str) -> bool {
+    let valid_scheme = url.starts_with("https://")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("http://localhost/")
+        || url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://127.0.0.1/");
+    valid_scheme
+        && url.len() <= 512
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'\\'))
+}
+
+pub(crate) fn parse_gomind_mcp(
+    msg: &Value,
+    rules: bool,
+) -> Result<Option<GomindMcpConfig>, &'static str> {
+    if rules {
+        return Ok(None);
+    }
+    let Some(value) = msg.get("gomindMcp").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let obj = value
+        .as_object()
+        .ok_or("Invalid GoMind MCP configuration.")?;
+    let url = obj
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|u| valid_gomind_mcp_url(u))
+        .ok_or("Invalid GoMind MCP configuration.")?;
+    let token = obj
+        .get("token")
+        .and_then(|v| v.as_str())
+        .filter(|t| !t.is_empty() && t.len() <= 8192 && t.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or("Invalid GoMind MCP configuration.")?;
+    Ok(Some(GomindMcpConfig {
+        url: url.to_owned(),
+        token: token.to_owned(),
+    }))
+}
+
+fn apply_claude_mcp(cmd: &mut Command, mcp: &GomindMcpConfig) {
+    let config = json!({
+        "mcpServers": {
+            "gomind": {
+                "type": "http",
+                "url": mcp.url,
+                "headers": {
+                    "Authorization": format!("Bearer ${{{GOMIND_MCP_TOKEN_ENV}}}"),
                 },
-            ]);
-            if rules {
-                cmd.args([
-                    "--disable-slash-commands",
-                    "--strict-mcp-config",
-                    "--allowedTools",
-                    "WebSearch,WebFetch",
-                ]);
-            }
-        } else if provider == "antigravity" {
-            let print_timeout = format!("{}s", timeout_sec.clamp(15, 240));
-            cmd.args([
-                "--sandbox",
-                "--disable-slash-commands",
-                "--output-format",
-                "text",
-                "--print-timeout",
-                print_timeout.as_str(),
-            ]);
-            cmd.arg(format!("--print={prompt}"));
-        } else {
-            // The sandbox has a private /tmp. The selected CLI home is the
-            // writable directory shared with the relay for this response.
-            let output_dir = if cfg!(target_os = "linux") {
-                account_dir.to_path_buf()
+            },
+        },
+    })
+    .to_string();
+    cmd.args([
+        "--disable-slash-commands",
+        "--strict-mcp-config",
+        "--mcp-config",
+        &config,
+        "--allowedTools",
+        "Read,Glob,Grep,mcp__gomind__*",
+    ]);
+    cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+}
+
+fn apply_codex_mcp(cmd: &mut Command, mcp: &GomindMcpConfig) {
+    let url_arg = format!("mcp_servers.gomind.url=\"{}\"", mcp.url);
+    let token_arg = format!("mcp_servers.gomind.bearer_token_env_var=\"{GOMIND_MCP_TOKEN_ENV}\"");
+    cmd.args(["-c", &url_arg, "-c", &token_arg]);
+    cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+}
+
+pub(crate) fn build_prompt_command(launch: &PromptLaunch<'_>) -> (Command, Option<PathBuf>) {
+    let mut tmp_out_file: Option<PathBuf> = None;
+
+    let mut cmd = Command::new(launch.bin_path);
+    if let Some(wd) = launch.work_dir {
+        cmd.current_dir(wd);
+    }
+    if launch.provider == "claude" {
+        cmd.args([
+            "-p",
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--tools",
+            if launch.rules {
+                "Read,Glob,Grep,WebSearch,WebFetch"
             } else {
-                std::env::temp_dir()
-            };
-            let out_path = output_dir.join(format!("benri-codex-out-{}.txt", random_hex(8)));
-            if rules {
-                cmd.arg("--search");
-            }
+                "Read,Glob,Grep"
+            },
+        ]);
+        if launch.rules {
             cmd.args([
-                "exec",
-                "--sandbox",
-                "read-only",
-                "--skip-git-repo-check",
-                "-o",
+                "--disable-slash-commands",
+                "--strict-mcp-config",
+                "--allowedTools",
+                "WebSearch,WebFetch",
             ]);
-            cmd.arg(&out_path);
-            if rules {
-                cmd.arg("--ephemeral");
-            }
-            if let Some(wd) = work_dir {
-                cmd.arg("-C");
-                cmd.arg(wd);
-            }
-            cmd.arg("-");
-            tmp_out_file = Some(out_path);
+        } else if let Some(mcp) = launch.gomind_mcp {
+            apply_claude_mcp(&mut cmd, mcp);
         }
-        (cmd, tmp_out_file)
+    } else if launch.provider == "antigravity" {
+        let print_timeout = format!("{}s", launch.timeout_sec.clamp(15, 240));
+        cmd.args([
+            "--sandbox",
+            "--disable-slash-commands",
+            "--output-format",
+            "text",
+            "--print-timeout",
+            print_timeout.as_str(),
+        ]);
+        cmd.arg(format!("--print={}", launch.prompt));
+    } else {
+        // The sandbox has a private /tmp. The selected CLI home is the
+        // writable directory shared with the relay for this response.
+        let output_dir = if cfg!(target_os = "linux") {
+            launch.account_dir.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        let out_path = output_dir.join(format!("benri-codex-out-{}.txt", random_hex(8)));
+        if launch.rules {
+            cmd.arg("--search");
+        } else if let Some(mcp) = launch.gomind_mcp {
+            apply_codex_mcp(&mut cmd, mcp);
+        }
+        cmd.args([
+            "exec",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "-o",
+        ]);
+        cmd.arg(&out_path);
+        if launch.rules {
+            cmd.arg("--ephemeral");
+        }
+        if let Some(wd) = launch.work_dir {
+            cmd.arg("-C");
+            cmd.arg(wd);
+        }
+        cmd.arg("-");
+        tmp_out_file = Some(out_path);
+    }
+    (cmd, tmp_out_file)
+}
+
+impl AccountManager {
+    pub(crate) fn resolve_prompt_target(
+        &self,
+        safe_owner: &str,
+        account_id: &str,
+    ) -> Result<PromptTarget, String> {
+        let record = {
+            let _g = self.index_lock.lock().expect("index lock mutex poisoned");
+            self.load_index(safe_owner)
+                .into_iter()
+                .find(|r| r.id == account_id)
+        };
+        let Some(rec) = record else {
+            return Err(format!(
+                "Account not found for your user on relay: {account_id}"
+            ));
+        };
+        let bin_name = cli_name(&rec.provider);
+        let Some(bin_path) = which(bin_name) else {
+            return Err(format!("`{bin_name}` CLI is not installed on this server."));
+        };
+        let account_dir = Self::account_dir(safe_owner, &rec.provider, &rec.id)
+            .ok()
+            .filter(|d| d.is_dir())
+            .ok_or_else(|| {
+                format!(
+                    "Credentials directory missing for account {}. Sign in again.",
+                    rec.id
+                )
+            })?;
+        Ok(PromptTarget {
+            account_id: rec.id,
+            provider: rec.provider,
+            bin_path,
+            account_dir,
+        })
     }
 
     pub fn stop_rule_prompt(&self, msg: &Value) {
@@ -987,6 +1124,13 @@ impl AccountManager {
             }
         };
         let rules = turn.is_some();
+        let gomind_mcp = match parse_gomind_mcp(msg, rules) {
+            Ok(mcp) => mcp,
+            Err(error) => {
+                send(&json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":error}));
+                return;
+            }
+        };
         let mgr = Arc::clone(self);
         let worker = thread::spawn(move || {
             let stopped = || {
@@ -1073,15 +1217,16 @@ impl AccountManager {
                 );
                 return;
             }
-            let (mut cmd, tmp_out_file) = Self::prompt_command(
-                &bin_path,
-                &rec.provider,
-                work_dir.as_deref(),
+            let (mut cmd, tmp_out_file) = build_prompt_command(&PromptLaunch {
+                bin_path: &bin_path,
+                provider: &rec.provider,
+                work_dir: work_dir.as_deref(),
                 timeout_sec,
-                &prompt,
+                prompt: &prompt,
                 rules,
-                &cdir,
-            );
+                account_dir: &cdir,
+                gomind_mcp: gomind_mcp.as_ref(),
+            });
             crate::sessions::apply_account_env(&mut cmd, &env_overrides);
             let mut cmd = match crate::sandbox::protect(cmd, None) {
                 Ok(cmd) => cmd,
@@ -1783,15 +1928,16 @@ mod tests {
     fn rule_lookup_keeps_read_only_permissions_and_is_opt_in() {
         for provider in ["claude", "codex"] {
             for rules in [true, false] {
-                let (cmd, _) = AccountManager::prompt_command(
+                let (cmd, _) = build_prompt_command(&PromptLaunch {
+                    bin_path: provider,
                     provider,
-                    provider,
-                    None,
-                    30,
-                    "private",
+                    work_dir: None,
+                    timeout_sec: 30,
+                    prompt: "private",
                     rules,
-                    Path::new("/profile"),
-                );
+                    account_dir: Path::new("/profile"),
+                    gomind_mcp: None,
+                });
                 let args = cmd
                     .get_args()
                     .map(|s| s.to_string_lossy())
@@ -1924,5 +2070,76 @@ mod tests {
             .to_string_lossy()
             .ends_with("users/user_a/accounts/antigravity/antigravity-12345"));
         assert!(AccountManager::account_dir("user_a", "agy", "antigravity-12345").is_err());
+    }
+
+    #[test]
+    fn attaches_gomind_mcp_via_env_without_exposing_token_in_args() {
+        let msg = json!({
+            "gomindMcp": {
+                "url": "https://api.gominddb.com/mcp",
+                "token": "secret-token-value",
+            }
+        });
+        assert!(parse_gomind_mcp(&msg, true).unwrap().is_none());
+        let mcp = parse_gomind_mcp(&msg, false).unwrap().unwrap();
+        assert_eq!(mcp.url, "https://api.gominddb.com/mcp");
+
+        let bad_scheme = json!({"gomindMcp": {"url": "http://example.com/mcp", "token": "abc"}});
+        assert!(parse_gomind_mcp(&bad_scheme, false).is_err());
+        let bad_quote =
+            json!({"gomindMcp": {"url": "https://api.gominddb.com/\"mcp", "token": "abc"}});
+        assert!(parse_gomind_mcp(&bad_quote, false).is_err());
+        let bad_token =
+            json!({"gomindMcp": {"url": "https://api.gominddb.com/mcp", "token": "a b"}});
+        assert!(parse_gomind_mcp(&bad_token, false).is_err());
+
+        let (claude_cmd, _) = build_prompt_command(&PromptLaunch {
+            bin_path: "claude",
+            provider: "claude",
+            work_dir: None,
+            timeout_sec: 120,
+            prompt: "hi",
+            rules: false,
+            account_dir: Path::new("/tmp"),
+            gomind_mcp: Some(&mcp),
+        });
+        let claude_args: Vec<String> = claude_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(claude_args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(claude_args
+            .iter()
+            .any(|a| a.contains("Read,Glob,Grep,mcp__gomind__*")));
+        assert!(claude_args
+            .iter()
+            .any(|a| a.contains("${BENRI_GOMIND_MCP_TOKEN}")));
+        assert!(!claude_args.iter().any(|a| a.contains("secret-token-value")));
+        assert!(claude_cmd.get_envs().any(|(k, v)| k == GOMIND_MCP_TOKEN_ENV
+            && v == Some(std::ffi::OsStr::new("secret-token-value"))));
+
+        let (codex_cmd, _) = build_prompt_command(&PromptLaunch {
+            bin_path: "codex",
+            provider: "codex",
+            work_dir: None,
+            timeout_sec: 120,
+            prompt: "hi",
+            rules: false,
+            account_dir: Path::new("/tmp"),
+            gomind_mcp: Some(&mcp),
+        });
+        let codex_args: Vec<String> = codex_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(codex_args
+            .iter()
+            .any(|a| a == "mcp_servers.gomind.url=\"https://api.gominddb.com/mcp\""));
+        assert!(codex_args
+            .iter()
+            .any(|a| a == "mcp_servers.gomind.bearer_token_env_var=\"BENRI_GOMIND_MCP_TOKEN\""));
+        assert!(!codex_args.iter().any(|a| a.contains("secret-token-value")));
+        assert!(codex_cmd.get_envs().any(|(k, v)| k == GOMIND_MCP_TOKEN_ENV
+            && v == Some(std::ffi::OsStr::new("secret-token-value"))));
     }
 }

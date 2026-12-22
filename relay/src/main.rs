@@ -4,6 +4,7 @@ mod claude_usage;
 mod cli;
 mod docker;
 mod orca;
+mod prompt_jobs;
 mod protocol;
 mod pty;
 mod sandbox;
@@ -223,6 +224,7 @@ fn run(mcp_only: bool) {
         "githubApp": shared::owner().is_some(),
         "mcpLogin": true,
         "mcpLoginTerminal": true,
+        "detachedPrompts": true,
         "agentSandbox": cfg!(target_os = "linux").then_some("bubblewrap"),
         "arch": std::env::consts::ARCH,
         "hostname": get_hostname(),
@@ -473,6 +475,8 @@ fn run(mcp_only: bool) {
                 accounts.handle_delete(req_id, owner_user_id, acc_id);
             }
             "account_run_prompt" => accounts.handle_run_prompt(&msg),
+            "account_prompt_start" => prompt_jobs::handle_start(&accounts, &msg),
+            "account_prompt_status" => prompt_jobs::handle_status(&msg),
             "account_stop_rule_prompt" => accounts.stop_rule_prompt(&msg),
             "account_login_start" => {
                 let login_id = msg

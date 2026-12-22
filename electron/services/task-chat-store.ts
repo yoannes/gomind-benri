@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   type TaskChatConversation,
+  type TaskChatPending,
   type TaskChatTurn,
   taskMessageLimit,
   taskReplyLimit,
@@ -19,6 +20,7 @@ export interface TaskChatArchive {
   key: string;
   revision: string | null;
   conversations: TaskChatConversation[];
+  pending: TaskChatPending | null;
   sessionOnly: boolean;
 }
 
@@ -79,6 +81,26 @@ function validate(value: unknown): asserts value is TaskChatConversation[] {
     throw new HistoryReadError('corrupt');
 }
 
+function validPending(value: unknown): value is TaskChatPending {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Partial<TaskChatPending>;
+  const keys = Object.keys(item);
+  if (keys.length < 5 || keys.length > 6) return false;
+  if (item.gomindMcp !== undefined && typeof item.gomindMcp !== 'boolean') return false;
+  return (
+    validId(item.jobId) &&
+    (item.conversationId === null || validId(item.conversationId)) &&
+    typeof item.question === 'string' &&
+    !!item.question.trim() &&
+    item.question.length <= taskMessageLimit &&
+    PROVIDER_KINDS.some((kind) => kind === item.provider) &&
+    typeof item.startedAtMs === 'number' &&
+    Number.isSafeInteger(item.startedAtMs) &&
+    item.startedAtMs > 0 &&
+    item.startedAtMs <= 8.64e15
+  );
+}
+
 function decode(plain: string, key: string) {
   if (Buffer.byteLength(plain) > maxBytes) throw new HistoryReadError('corrupt');
   let data: unknown;
@@ -93,7 +115,14 @@ function decode(plain: string, key: string) {
   if (!('key' in data) || data.key !== key || !('conversations' in data))
     throw new HistoryReadError('corrupt');
   validate(data.conversations);
-  return data.conversations;
+  const rawPending = 'pending' in data ? data.pending : null;
+  if (rawPending !== null && rawPending !== undefined && !validPending(rawPending)) {
+    throw new HistoryReadError('corrupt');
+  }
+  return {
+    conversations: data.conversations,
+    pending: rawPending ?? null,
+  };
 }
 
 function revision(file: string) {
@@ -140,7 +169,8 @@ export class TaskChatStore {
     if (unsaved) return unsaved;
     const file = this.file(key);
     const stamp = revision(file);
-    if (!stamp) return { key, revision: null, conversations: [], sessionOnly: false };
+    if (!stamp)
+      return { key, revision: null, conversations: [], pending: null, sessionOnly: false };
     const handle = await fs.promises.open(
       file,
       fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
@@ -156,33 +186,39 @@ export class TaskChatStore {
     } finally {
       await handle.close();
     }
-    const conversations = decode(await this.cipher.decrypt(encrypted), key);
+    const { conversations, pending } = decode(await this.cipher.decrypt(encrypted), key);
     if (revision(file) !== stamp) throw new Error('Task history changed');
-    return { key, revision: stamp, conversations, sessionOnly: false };
+    return { key, revision: stamp, conversations, pending, sessionOnly: false };
   }
 
   async save(
     archive: TaskChatArchive,
     conversations: TaskChatConversation[],
-    current: () => boolean
+    current: () => boolean,
+    pending: TaskChatPending | null = null
   ): Promise<TaskChatArchive | null> {
     const { key } = archive;
     const removing = conversations.length < archive.conversations.length;
     validate(conversations);
-    const plain = JSON.stringify({ version: 1, key, conversations });
+    if (pending !== null && !validPending(pending)) throw new HistoryReadError('corrupt');
+    const payload = pending
+      ? { version: 1, key, conversations, pending }
+      : { version: 1, key, conversations };
+    const plain = JSON.stringify(payload);
     if (Buffer.byteLength(plain) > maxBytes) throw new Error('Task history full');
+    const hasContent = conversations.length > 0 || pending !== null;
     try {
-      const encrypted = conversations.length ? await this.cipher.encrypt(plain) : null;
-      if (conversations.length && !encrypted) throw new Error('Secure storage unavailable');
+      const encrypted = hasContent ? await this.cipher.encrypt(plain) : null;
+      if (hasContent && !encrypted) throw new Error('Secure storage unavailable');
       if (!current()) return null;
       const stamp = await this.replace(archive, encrypted, current);
       this.unsaved.delete(key);
-      return { key, revision: stamp, conversations, sessionOnly: false };
+      return { key, revision: stamp, conversations, pending, sessionOnly: false };
     } catch {
       if (!current() || (removing && archive.revision)) return null;
       // A successful answer should remain available through navigation even if
       // the keychain locks. Never replace the previous file with plaintext.
-      const next = { ...archive, conversations, sessionOnly: true };
+      const next = { ...archive, conversations, pending, sessionOnly: true };
       this.unsaved.set(key, next);
       return next;
     }

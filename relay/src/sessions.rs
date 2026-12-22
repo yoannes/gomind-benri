@@ -556,13 +556,14 @@ fn read_terminal_preview(dir: &Path) -> Option<String> {
 
 pub fn run_worker(kind: &str, dir_arg: &str) {
     let dir = PathBuf::from(dir_arg);
-    if matches!(kind, "agent" | "autopilot") {
+    if matches!(kind, "agent" | "autopilot" | "prompt") {
         crate::shared::watch_worker();
     }
     match kind {
         "agent" => run_agent_worker(&dir),
         "terminal" => run_terminal_worker(&dir),
         "autopilot" => crate::autopilot::run_autopilot_worker(&dir),
+        "prompt" => crate::prompt_jobs::run_worker(&dir),
         _ => {}
     }
 }

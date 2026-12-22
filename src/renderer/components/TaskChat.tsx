@@ -379,12 +379,12 @@ function Discussion({
   chat: ReturnType<typeof useTaskChat>;
   input: RefObject<HTMLTextAreaElement | null>;
 }) {
-  const { provider, draft, turns, pending } = chat;
+  const { provider, pendingProvider, draft, turns, pending } = chat;
   const ready = connected && !pending && !!draft.trim();
   return (
     <>
       {(turns.length > 0 || pending) && (
-        <Conversation turns={turns} pending={pending} provider={provider} />
+        <Conversation turns={turns} pending={pending} provider={pendingProvider} />
       )}
       {!turns.length && !pending && (
         <div className="task-chat-intro">

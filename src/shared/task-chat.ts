@@ -39,8 +39,22 @@ export interface TaskChatConversation {
   turns: TaskChatTurn[];
 }
 
+export interface TaskChatPending {
+  jobId: string;
+  conversationId: string | null;
+  question: string;
+  provider: ProviderKind;
+  startedAtMs: number;
+  gomindMcp?: boolean;
+}
+
 export type TaskChatHistoryResult =
-  | { ok: true; conversations: TaskChatConversation[]; sessionOnly: boolean }
+  | {
+      ok: true;
+      conversations: TaskChatConversation[];
+      pending?: TaskChatPending | null;
+      sessionOnly: boolean;
+    }
   | { ok: false; code: 'changed' | 'unavailable' | 'unsupported' | 'corrupt' };
 
 export type TaskChatResult =
@@ -49,6 +63,14 @@ export type TaskChatResult =
       ok: false;
       code: 'invalid' | 'changed' | 'account' | 'checkout' | 'busy' | 'failed' | 'full' | 'long';
     };
+
+export interface TaskChatUpdateEvent {
+  scope: string;
+  conversations: TaskChatConversation[];
+  pending: TaskChatPending | null;
+  sessionOnly: boolean;
+  error?: Extract<TaskChatResult, { ok: false }>['code'];
+}
 
 // Live requests bind to the settings revision and sign-in. History survives
 // reauthentication and settings edits as long as the owner and target match.

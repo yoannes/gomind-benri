@@ -30,6 +30,7 @@ import type {
   TaskChatHistoryResult,
   TaskChatRequest,
   TaskChatResult,
+  TaskChatUpdateEvent,
   TaskChatView,
 } from './task-chat';
 import type { UsageSnapshot } from './usage';
@@ -1130,6 +1131,7 @@ export interface BenriApi {
   deleteTaskChat: (view: TaskChatView, conversationId: string) => Promise<TaskChatHistoryResult>;
   sendTaskChat: (request: TaskChatRequest) => Promise<TaskChatResult>;
   endTaskChat: (viewId: string) => Promise<void>;
+  onTaskChatUpdate: (cb: (event: TaskChatUpdateEvent) => void) => () => void;
   removeWorkspace: (request: WorkspaceRemoveRequest) => Promise<WorkspaceRemoveResult>;
   getTaskComments: (
     projectId: string,

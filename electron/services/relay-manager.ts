@@ -227,6 +227,7 @@ const agentRequests = new Set([
 class ProjectRelayConnection {
   private supportsMcpLogin = false;
   private supportsMcpTerminal = false;
+  private detachedPrompts = false;
   private agentRuntime: 'bubblewrap' | 'darwin' | null = null;
   private binary: RelayBinaryInfo | null = null;
   private sharedArtifact: string | null = null;
@@ -268,6 +269,10 @@ class ProjectRelayConnection {
 
   getStatus(): RelayStatus {
     return { ...this.status };
+  }
+
+  hasDetachedPrompts(): boolean {
+    return this.status.state === 'connected' && this.detachedPrompts;
   }
 
   getProject(): ProjectConfig {
@@ -650,6 +655,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
   }
 
   private async openConnection(generation: number) {
+    this.detachedPrompts = false;
     this.setStatus({
       sharedOwner: undefined,
       sha256Short: null,
@@ -847,6 +853,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.agentRuntime = this.resolveAgentRuntime(os, msg.agentSandbox);
     this.supportsMcpLogin = msg.mcpLogin === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
+    this.detachedPrompts = msg.detachedPrompts === true;
     const sharedOwner =
       this.project.sharedRelay &&
       typeof msg.sharedOwner === 'string' &&
@@ -956,6 +963,10 @@ function isValidTerminalInput(input: TerminalInput, allowResize = false): boolea
   if (typeof input?.text !== 'string' || input.text.includes('\0')) return false;
   if (input.kind === 'line') return !/[\r\n]/.test(input.text);
   return input.kind === 'keys' && input.text.length > 0;
+}
+
+function parseProviderKind(value: unknown): ProviderKind | null {
+  return PROVIDER_KINDS.find((kind) => kind === value) ?? null;
 }
 
 function promptResult(
@@ -1374,6 +1385,38 @@ export class RelayManager {
     }
   }
 
+  private failPrompt(error: string) {
+    return {
+      ok: false,
+      output: '',
+      provider: null as ProviderKind | null,
+      durationMs: 0,
+      error,
+    };
+  }
+
+  private async resolvePromptRelay(
+    projectId: string,
+    current?: (owner: string) => boolean
+  ): Promise<{ relay: ProjectRelayConnection; ownerUserId: string } | { error: string }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return {
+        error: `Server relay is ${relay?.getStatus().state ?? 'not connected'}. Wait for Relay to connect first.`,
+      };
+    }
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? null;
+    if (!ownerUserId) {
+      return {
+        error: 'Sign in with Gomind on this project first to run prompts with your relay account.',
+      };
+    }
+    if (current && (this.relays.get(projectId) !== relay || !current(ownerUserId))) {
+      return { error: 'The selection changed.' };
+    }
+    return { relay, ownerUserId };
+  }
+
   async runAccountPrompt(params: {
     projectId: string;
     accountId: string;
@@ -1384,6 +1427,8 @@ export class RelayManager {
     current?: (owner: string) => boolean;
     /** Only Code Rules turns opt into public documentation lookup and cancellation. */
     ruleSignal?: AbortSignal;
+    /** Optional GoMind MCP credentials attached only to Task Chat turns. */
+    gomindMcp?: { url: string; token: string } | null;
   }): Promise<{
     ok: boolean;
     output: string;
@@ -1391,38 +1436,9 @@ export class RelayManager {
     durationMs: number;
     error: string | null;
   }> {
-    const relay = this.relays.get(params.projectId);
-    if (relay?.getStatus().state !== 'connected') {
-      return {
-        ok: false,
-        output: '',
-        provider: null,
-        durationMs: 0,
-        error: `Server relay is ${relay?.getStatus().state ?? 'not connected'}. Wait for Relay to connect first.`,
-      };
-    }
-    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? null;
-    if (!ownerUserId) {
-      return {
-        ok: false,
-        output: '',
-        provider: null,
-        durationMs: 0,
-        error: 'Sign in with Gomind on this project first to run prompts with your relay account.',
-      };
-    }
-    if (
-      params.current &&
-      (this.relays.get(params.projectId) !== relay || !params.current(ownerUserId))
-    ) {
-      return {
-        ok: false,
-        output: '',
-        provider: null,
-        durationMs: 0,
-        error: 'The selection changed.',
-      };
-    }
+    const target = await this.resolvePromptRelay(params.projectId, params.current);
+    if ('error' in target) return this.failPrompt(target.error);
+    const { relay, ownerUserId } = target;
     const timeoutSec = Math.max(15, Math.min(240, params.timeoutSec ?? 120));
     const rulePromptId = params.ruleSignal ? crypto.randomUUID() : undefined;
     const cancel = () =>
@@ -1439,6 +1455,7 @@ export class RelayManager {
           cwd: params.cwd ?? '',
           prompt: params.prompt,
           timeoutSec,
+          gomindMcp: params.ruleSignal ? undefined : (params.gomindMcp ?? undefined),
         },
         (timeoutSec + 15) * 1000
       );
@@ -1448,15 +1465,115 @@ export class RelayManager {
         rulePromptId
       );
     } catch (err) {
-      return {
-        ok: false,
-        output: '',
-        provider: null,
-        durationMs: 0,
-        error: err instanceof Error ? err.message : String(err),
-      };
+      return this.failPrompt(err instanceof Error ? err.message : String(err));
     } finally {
       params.ruleSignal?.removeEventListener('abort', cancel);
+    }
+  }
+
+  supportsDetachedPrompts(projectId: string): boolean {
+    return this.relays.get(projectId)?.hasDetachedPrompts() ?? false;
+  }
+
+  async startAccountPrompt(params: {
+    projectId: string;
+    accountId: string;
+    jobId: string;
+    cwd?: string;
+    prompt: string;
+    timeoutSec?: number;
+    current?: (owner: string) => boolean;
+    gomindMcp?: { url: string; token: string } | null;
+  }): Promise<{
+    ok: boolean;
+    jobId: string | null;
+    provider: ProviderKind | null;
+    error: string | null;
+  }> {
+    const target = await this.resolvePromptRelay(params.projectId, params.current);
+    if ('error' in target) {
+      return { ok: false, jobId: null, provider: null, error: target.error };
+    }
+    const { relay, ownerUserId } = target;
+    const timeoutSec = Math.max(15, Math.min(240, params.timeoutSec ?? 120));
+    try {
+      const res = await relay.callRpc(
+        {
+          type: 'account_prompt_start',
+          jobId: params.jobId,
+          ownerUserId,
+          accountId: params.accountId,
+          cwd: params.cwd ?? '',
+          prompt: params.prompt,
+          timeoutSec,
+          gomindMcp: params.gomindMcp ?? undefined,
+        },
+        15_000
+      );
+      const record = res as Record<string, unknown> | undefined;
+      const provider = parseProviderKind(record?.provider);
+      const jobId = typeof record?.jobId === 'string' ? record.jobId : null;
+      if (!provider || !jobId) {
+        return { ok: false, jobId: null, provider: null, error: 'Invalid relay response.' };
+      }
+      return { ok: true, jobId, provider, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        jobId: null,
+        provider: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async getAccountPromptStatus(params: {
+    projectId: string;
+    jobId: string;
+    ack?: boolean;
+  }): Promise<
+    | { state: 'running'; provider: ProviderKind | null }
+    | {
+        state: 'done';
+        ok: boolean;
+        output: string;
+        provider: ProviderKind | null;
+        error: string | null;
+      }
+    | { state: 'missing' }
+    | { state: 'offline' }
+  > {
+    const target = await this.resolvePromptRelay(params.projectId);
+    if ('error' in target) return { state: 'offline' };
+    try {
+      const res = await target.relay.callRpc(
+        {
+          type: 'account_prompt_status',
+          ownerUserId: target.ownerUserId,
+          jobId: params.jobId,
+          ack: Boolean(params.ack),
+        },
+        10_000
+      );
+      const record = res as Record<string, unknown> | undefined;
+      if (record?.state === 'running') {
+        return {
+          state: 'running',
+          provider: parseProviderKind(record.provider),
+        };
+      }
+      if (record?.state === 'done') {
+        return {
+          state: 'done',
+          ok: record.ok === true,
+          output: typeof record.output === 'string' ? record.output : '',
+          provider: parseProviderKind(record.provider),
+          error: typeof record.error === 'string' ? record.error : null,
+        };
+      }
+      return { state: 'missing' };
+    } catch {
+      return { state: 'offline' };
     }
   }
 

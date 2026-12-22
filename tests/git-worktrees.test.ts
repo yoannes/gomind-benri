@@ -454,6 +454,8 @@ describe('task chat boundaries', () => {
     };
     const second = { ...account, id: 'second', provider: 'codex' };
     const sent: string[] = [];
+    const sentMcp: Array<{ url: string; token: string } | null | undefined> = [];
+    let synced = 0;
     let changeOwner = false;
     const createChat = () =>
       new TaskChatService({
@@ -461,8 +463,21 @@ describe('task chat boundaries', () => {
         getProject: () => project,
         workspaces: service,
         monitor,
-        tasks,
-        auth: { getStatus: () => status },
+        tasks: {
+          getSnapshot: (p) => tasks.getSnapshot(p),
+          getTaskComments: (p, id, mode) => tasks.getTaskComments(p, id, mode),
+          syncProject: async () => {
+            synced += 1;
+            return tasks.getSnapshot(project);
+          },
+        },
+        auth: {
+          getStatus: () => status,
+          getMcpConnection: async () => ({
+            url: 'https://api.gominddb.com/mcp',
+            token: 'gomind-test-token',
+          }),
+        },
         relay: {
           isConnected: () => true,
           sharedOwner: () => null,
@@ -473,8 +488,9 @@ describe('task chat boundaries', () => {
               ownerUserId: 'one',
               error: null,
             }) as RelayAccountsListResult,
-          runAccountPrompt: async ({ prompt, accountId }) => {
+          runAccountPrompt: async ({ prompt, accountId, gomindMcp }) => {
             sent.push(prompt);
+            sentMcp.push(gomindMcp);
             if (changeOwner) user.id = 'two';
             return {
               ok: true,
@@ -528,13 +544,22 @@ describe('task chat boundaries', () => {
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain(task.id);
+    expect(sent[0]).toContain('"mcpServer":"gomind"');
+    expect(sent[0]).toContain('"author":"Demo (via Claude)"');
+    expect(sent[0]).toContain('gomind.author');
     expect(sent[0]).toContain('"commitScope":"since-branch-start","commits":[]');
+    expect(sentMcp[0]).toEqual({
+      url: 'https://api.gominddb.com/mcp',
+      token: 'gomind-test-token',
+    });
+    expect(synced).toBe(1);
     second.ownerUserId = 'one';
     const secondAnswer = await chat.send(followUp, allowed);
     assert(secondAnswer.ok);
     expect(secondAnswer.conversation.turns[1].reply).toBe('second reply');
     expect(sent[1]).toContain('private reply');
     expect(sent[1]).toContain('"answeredBy":"claude"');
+    expect(sent[1]).toContain('"author":"Demo (via Codex)"');
     const fresh = await chat.send({ ...question, message: 'New question' }, allowed);
     assert(fresh.ok);
     expect(sent[2]).toContain('"earlierTurns":[]');
@@ -578,6 +603,158 @@ describe('task chat boundaries', () => {
       conversations: [secondAnswer.conversation],
     });
     expect(writes()).toHaveLength(0);
+  });
+
+  it('survives page navigation and app restart via detached relay prompts', async () => {
+    const { parent, root, project, tasks, monitor, service } = await fixture(yaml);
+    project.claudeAccountId = 'private';
+    git(root, 'switch', '-c', 'ex-110');
+    const {
+      tasks: [task],
+      collection,
+    } = await tasks.syncProject(project);
+    const [ws] = (await monitor.pollProject(project)).workspaces;
+    assert(task && ws && collection);
+    const status = {
+      connected: true,
+      user: { id: 'one', name: 'Demo', email: '', orgId: null, orgName: null },
+      sessionOnly: true,
+      mcpUrl: 'https://example.invalid/mcp',
+      collection,
+      clientId: null,
+      expiresAt: null,
+      hasRefreshToken: false,
+      scopes: [],
+      serverName: null,
+      serverVersion: null,
+      tools: [],
+      toolCount: null,
+      lastVerifiedAt: null,
+      error: null,
+    };
+    const jobs = new Map<string, { state: 'running' | 'done'; output: string; acked: boolean }>();
+    const updates: Array<{ pending: string | null; turns: number }> = [];
+    let synced = 0;
+    let resolveStarted: (() => void) | undefined;
+    const jobStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+
+    const createChat = () =>
+      new TaskChatService({
+        history: new TaskChatStore(parent, cipher),
+        getProject: () => project,
+        workspaces: service,
+        monitor,
+        tasks: {
+          getSnapshot: (p) => tasks.getSnapshot(p),
+          getTaskComments: (p, id, mode) => tasks.getTaskComments(p, id, mode),
+          syncProject: async () => {
+            synced += 1;
+            return tasks.getSnapshot(project);
+          },
+        },
+        auth: {
+          getStatus: () => status,
+          getMcpConnection: async () => ({
+            url: 'https://api.gominddb.com/mcp',
+            token: 'gomind-token',
+          }),
+        },
+        relay: {
+          isConnected: () => true,
+          sharedOwner: () => null,
+          supportsDetachedPrompts: () => true,
+          listAccounts: async () =>
+            ({
+              ok: true,
+              accounts: [
+                {
+                  id: 'private',
+                  provider: 'claude',
+                  ownerUserId: 'one',
+                  loggedIn: true,
+                  configDir: root,
+                },
+              ],
+              ownerUserId: 'one',
+              error: null,
+            }) as RelayAccountsListResult,
+          runAccountPrompt: async () => {
+            throw new Error('should use detached prompt');
+          },
+          startAccountPrompt: async ({ jobId }) => {
+            jobs.set(jobId, { state: 'running', output: '', acked: false });
+            resolveStarted?.();
+            return { ok: true, jobId, provider: 'claude', error: null };
+          },
+          getAccountPromptStatus: async ({ jobId, ack }) => {
+            const job = jobs.get(jobId);
+            if (!job) return { state: 'missing' as const };
+            if (job.state === 'running') return { state: 'running' as const, provider: 'claude' };
+            if (ack) job.acked = true;
+            return {
+              state: 'done' as const,
+              ok: true,
+              output: job.output,
+              provider: 'claude' as const,
+              error: null,
+            };
+          },
+        },
+        onUpdate: (event) => {
+          updates.push({
+            pending: event.pending?.question ?? null,
+            turns: event.conversations[0]?.turns.length ?? 0,
+          });
+        },
+      });
+
+    const scope = taskChatScope(project, ws, task, collection, status);
+    const view = { projectId: project.id, workspaceId: ws.id, viewId: 'v1', scope };
+    const chat = createChat();
+    expect(await chat.open(view, () => true)).toEqual({
+      ok: true,
+      conversations: [],
+      sessionOnly: false,
+    });
+
+    // Start a detached turn, then immediately navigate away and close the app.
+    const inFlight = chat.send(
+      { ...view, conversationId: null, provider: 'claude', message: 'Move to canceled' },
+      () => true
+    );
+    await jobStarted;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(jobs.size).toBe(1);
+    const [jobId, job] = [...jobs.entries()][0];
+    expect(updates[0]).toEqual({ pending: 'Move to canceled', turns: 0 });
+
+    // Leaving Overview keeps the pending turn visible when reopening.
+    chat.end(view.viewId);
+    const reopenedSameApp = await chat.open({ ...view, viewId: 'v2' }, () => true);
+    assert(reopenedSameApp.ok);
+    expect(reopenedSameApp.pending?.jobId).toBe(jobId);
+
+    // Closing the app stops local polling while the detached relay worker completes.
+    chat.clear();
+    expect(await inFlight).toEqual({ ok: false, code: 'changed' });
+    job.state = 'done';
+    job.output = 'Moved EX-110 to canceled.';
+
+    // Reopening Benri recovers the finished reply, saves it encrypted, syncs GoMind, and acks relay.
+    const restarted = createChat();
+    const recovered = await restarted.open({ ...view, viewId: 'v3' }, () => true);
+    assert(recovered.ok);
+    expect(recovered.pending).toBeUndefined();
+    expect(recovered.conversations).toHaveLength(1);
+    expect(recovered.conversations[0].turns[0]).toMatchObject({
+      question: 'Move to canceled',
+      provider: 'claude',
+      reply: 'Moved EX-110 to canceled.',
+    });
+    expect(job.acked).toBe(true);
+    expect(synced).toBe(1);
   });
 });
 

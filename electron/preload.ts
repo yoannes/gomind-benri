@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { TaskChatUpdateEvent } from '../src/shared/task-chat';
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
@@ -66,6 +67,14 @@ const api: BenriApi = {
   deleteTaskChat: (view, id) => ipcRenderer.invoke('workspaces:delete-task-chat', view, id),
   sendTaskChat: (request) => ipcRenderer.invoke('workspaces:task-chat', request),
   endTaskChat: (viewId) => ipcRenderer.invoke('workspaces:end-task-chat', viewId),
+  onTaskChatUpdate: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, data: TaskChatUpdateEvent) =>
+      callback(data);
+    ipcRenderer.on('workspaces:task-chat-update', listener);
+    return () => {
+      ipcRenderer.removeListener('workspaces:task-chat-update', listener);
+    };
+  },
   removeWorkspace: (request) => ipcRenderer.invoke('workspaces:remove', request),
   getProjectUsage: (projectId: string, includeUnselected: boolean) =>
     ipcRenderer.invoke('relay:project-usage', projectId, includeUnselected),

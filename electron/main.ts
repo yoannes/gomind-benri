@@ -1117,6 +1117,11 @@ function registerIpcHandlers(history: TaskChatStore): void {
     tasks: gomindTasks,
     workspaces: taskWorkspaces,
     relay: relayManager,
+    onUpdate: (event) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('workspaces:task-chat-update', event);
+      }
+    },
   });
   ipcMain.handle('workspaces:open-task-chat', (event, view: unknown) =>
     taskChat.open(view, () => isAuthorizedFrame(event))

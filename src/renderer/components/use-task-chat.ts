@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { TaskChatHistoryResult, TaskChatResult, TaskChatView } from '../../shared/task-chat';
+import type {
+  TaskChatHistoryResult,
+  TaskChatPending,
+  TaskChatResult,
+  TaskChatView,
+} from '../../shared/task-chat';
 import { PROVIDER_KINDS, type ProjectConfig, type ProviderKind } from '../../shared/types';
 
 const errors = {
@@ -25,11 +30,17 @@ interface Composer {
   provider?: ProviderKind;
 }
 
-// TaskChat is keyed by the live scope. Minimize keeps this view and its drafts
-// alive. Unmount releases it, even if an older conversation was just reopened.
+// TaskChat is keyed by the live scope. In-flight turns survive navigation and
+// app restarts via the main process and detached relay prompt workers.
 export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: string) {
-  const [view, setView] = useState<TaskChatView | null>(null);
+  const [view, setView] = useState<TaskChatView>(() => ({
+    projectId: project.id,
+    workspaceId,
+    scope,
+    viewId: crypto.randomUUID(),
+  }));
   const [history, setHistory] = useState<TaskChatHistoryResult | null>(null);
+  const [activePending, setActivePending] = useState<TaskChatPending | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [composers, setComposers] = useState<Record<string, Composer>>({});
   const [operation, setOperation] = useState<'send' | 'delete' | null>(null);
@@ -41,7 +52,6 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
   }
 
   useEffect(() => {
-    if (!view) return;
     let current = true;
     void window.benri
       .openTaskChat(view)
@@ -49,13 +59,40 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
       .then((result) => {
         if (!current) return;
         setHistory(result);
-        if (result.ok) setSelectedId(result.conversations[0]?.id ?? null);
+        if (result.ok) {
+          const pending = result.pending ?? null;
+          setActivePending(pending);
+          setSelectedId(pending ? pending.conversationId : (result.conversations[0]?.id ?? null));
+        }
       });
     return () => {
       current = false;
       void window.benri.endTaskChat(view.viewId).catch(() => {});
     };
   }, [view]);
+
+  useEffect(() => {
+    return window.benri.onTaskChatUpdate((event) => {
+      if (event.scope !== scope) return;
+      setHistory({
+        ok: true,
+        conversations: event.conversations,
+        pending: event.pending,
+        sessionOnly: event.sessionOnly,
+      });
+      setActivePending(event.pending);
+      if (event.pending) {
+        setSelectedId(event.pending.conversationId);
+        return;
+      }
+      setOperation(null);
+      if (event.error) {
+        setError(errors[event.error]);
+      } else if (event.conversations[0]) {
+        setSelectedId(event.conversations[0].id);
+      }
+    });
+  }, [scope]);
 
   const conversations = history?.ok ? history.conversations : [];
   const selected = conversations.find((entry) => entry.id === selectedId);
@@ -68,6 +105,8 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
       ? preferred
       : PROVIDER_KINDS.find((kind) => project[`${kind}AccountId`]);
   const question = draft.trim();
+  const pending = activePending?.question ?? (operation === 'send' ? question : null);
+  const pendingProvider = activePending?.provider ?? provider;
 
   function edit(next: Composer) {
     setComposers((previous) => ({ ...previous, [key]: next }));
@@ -75,7 +114,7 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
   }
 
   function select(id: string | null) {
-    if (operation) return;
+    if (operation || activePending) return;
     if (!id && !composers.new) {
       setComposers((previous) => ({ ...previous, new: { draft: '', provider } }));
     }
@@ -92,7 +131,7 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
   }
 
   async function send() {
-    if (!view || !history?.ok || !question || !provider || operation) return;
+    if (!history?.ok || !question || !provider || operation || activePending) return;
     setOperation('send');
     setError('');
     const result = await window.benri
@@ -104,6 +143,7 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
       return;
     }
     const { conversation, sessionOnly } = result;
+    setActivePending(null);
     setHistory({
       ok: true,
       sessionOnly,
@@ -114,7 +154,7 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
   }
 
   async function remove(id: string) {
-    if (!view || operation) return;
+    if (operation || activePending) return;
     setOperation('delete');
     setError('');
     const result = await window.benri.deleteTaskChat(view, id).catch(() => null);
@@ -130,7 +170,7 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
 
   return {
     load,
-    started: !!view,
+    started: true,
     loaded: !!history?.ok,
     loadError: history && !history.ok ? readErrors[history.code] : '',
     sessionOnly: history?.ok && history.sessionOnly,
@@ -140,10 +180,11 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
     turns,
     draft,
     provider,
+    pendingProvider,
     setDraft: (text: string) => edit({ draft: text, provider }),
     setProvider: (agent: ProviderKind) => edit({ draft, provider: agent }),
     hasDraft: Object.values(composers).some((entry) => !!entry.draft),
-    pending: operation === 'send' ? question : null,
+    pending,
     deleting: operation === 'delete',
     error,
     send,

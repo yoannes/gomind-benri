@@ -1260,6 +1260,23 @@ export class GomindAuthService {
     }
   }
 
+  async getMcpConnection(
+    projectId: string,
+    overrideMcpUrl?: string
+  ): Promise<{ url: string; token: string } | null> {
+    const rec = this.records[projectId];
+    if (!rec) return null;
+    const expectedUrl = overrideMcpUrl ? normalizeMcpUrl(overrideMcpUrl) : rec.mcpUrl;
+    if (rec.mcpUrl !== expectedUrl) return null;
+    try {
+      const { record, accessToken } = await this.ensureFreshAccessToken(projectId);
+      if (record.mcpUrl !== expectedUrl) return null;
+      return { url: expectedUrl, token: accessToken };
+    } catch {
+      return null;
+    }
+  }
+
   async disconnect(projectId: string): Promise<GomindAuthStatus> {
     const rec = this.records[projectId];
     const mcpUrl = rec?.mcpUrl ?? DEFAULT_GOMIND_MCP_URL;
