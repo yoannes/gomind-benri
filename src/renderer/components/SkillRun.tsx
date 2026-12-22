@@ -7,6 +7,7 @@ import {
   type OrcaWorkspaceInfo,
   PROVIDER_KINDS,
   type ProjectConfig,
+  type ProviderKind,
   providerLabel,
   type SkillSelection,
   type TaskWorkspaceResult,
@@ -15,6 +16,14 @@ import {
 import { taskWorkspaceNames } from '../../shared/workflow';
 import { readSkillChoice } from '../workspace-preferences';
 import { ProviderIcon } from './ProviderIcon';
+import {
+  defaultProviderAccountId,
+  isLaunchAccountValid,
+  type LaunchAccountOption,
+  type LaunchAccountsState,
+  providerAccountOptions,
+  useLaunchAccounts,
+} from './use-launch-accounts';
 import './skill-run.css';
 
 export interface SkillTarget {
@@ -91,15 +100,96 @@ export function SkillRun({ launch, onClose }: Omit<SkillFormProps, 'onStart'>) {
 
 function selectedSkillAccount(
   project: ProjectConfig,
-  agent: string,
-  choice: Pick<SkillSelection, 'accountId'>
+  provider: ProviderKind | undefined,
+  choice: Pick<SkillSelection, 'accountId'>,
+  accountOptions: readonly LaunchAccountOption[]
 ) {
-  const selectedProvider = PROVIDER_KINDS.find((kind) => kind === agent);
-  return (
-    (project.sharedRelay && selectedProvider
-      ? project[`${selectedProvider}AccountId`]
-      : choice.accountId) ?? ''
-  );
+  if (choice.accountId !== undefined) return choice.accountId;
+  if (project.sharedRelay) return defaultProviderAccountId(project, provider, accountOptions);
+  return '';
+}
+
+function loadSkillCatalog(
+  project: ProjectConfig,
+  repoId: string | undefined,
+  previous: SkillSelection | undefined,
+  choiceKey: string,
+  callbacks: {
+    isCancelled: () => boolean;
+    onAccounts: (state: LaunchAccountsState) => void;
+    onChoice: (choice: Omit<SkillSelection, 'arguments'>) => void;
+    onCatalog: (catalog: Catalog) => void;
+  }
+) {
+  void Promise.all([
+    window.benri.listProjectSkills(project.id, repoId),
+    window.benri.listRelayAccounts(project.id).catch(() => null),
+  ])
+    .then(([result, accountsRes]) => {
+      if (callbacks.isCancelled()) return;
+      const loadedAccounts = accountsRes?.ok ? accountsRes.accounts : undefined;
+      if (loadedAccounts) callbacks.onAccounts({ loaded: true, accounts: loadedAccounts });
+      if (!previous && result.ok) {
+        const saved = readSkillChoice(choiceKey, project, result, loadedAccounts);
+        if (saved) callbacks.onChoice(saved);
+      }
+      callbacks.onCatalog(result);
+    })
+    .catch((err: unknown) => {
+      if (!callbacks.isCancelled()) {
+        callbacks.onCatalog({ ok: false, root: null, skills: [], error: String(err) });
+      }
+    });
+}
+
+function resolveSkillState(params: {
+  catalog: Catalog | null;
+  project: ProjectConfig;
+  name: string;
+  agent: string;
+  provider: ProviderKind | undefined;
+  runtime: 'benri' | 'orca';
+  accountId: string;
+  accountOptions: readonly LaunchAccountOption[];
+  args: string;
+  pending: boolean;
+}) {
+  const {
+    catalog,
+    project,
+    name,
+    agent,
+    provider,
+    runtime,
+    accountId,
+    accountOptions,
+    args,
+    pending,
+  } = params;
+  const skill = catalog?.skills.find((item) => item.name === name);
+  const agents = catalog?.agents ?? [];
+  const orca = catalog?.provider === 'orca';
+  const useOrca = !project.sharedRelay && orca && runtime === 'orca' && !accountId;
+  const agentSupported = useOrca
+    ? agents.includes(agent)
+    : Boolean(provider) && agents.includes(agent);
+  const accountValid = isLaunchAccountValid(accountId, accountOptions);
+  const ready =
+    !pending &&
+    catalog?.ok &&
+    skill &&
+    agentSupported &&
+    (!project.sharedRelay || Boolean(accountId)) &&
+    accountValid &&
+    validSkillArguments(args);
+  const selection: SkillSelection = {
+    name,
+    agent,
+    arguments: args,
+    accountId: accountId || undefined,
+    runtime: useOrca ? 'orca' : 'benri',
+  };
+  return { skill, agents, orca, useOrca, accountValid, ready, selection };
 }
 
 export function SkillForm({
@@ -109,36 +199,38 @@ export function SkillForm({
   headingId,
 }: SkillFormProps & { headingId?: string }) {
   const id = useId();
-  const { target, choiceKey, project, config, pending } = launch;
+  const { target, choiceKey, project, config, pending, relayConnected } = launch;
   const { task, workspace, previous } = target;
   const repoId = workspace?.repoId ?? target.repoId;
   const defaults = config.workspaceCreate.skill;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [initialAccounts, setInitialAccounts] = useState<LaunchAccountsState>({
+    loaded: false,
+    accounts: [],
+  });
+  const liveAccounts = useLaunchAccounts(project.id, relayConnected);
+  const accountsState = liveAccounts.loaded ? liveAccounts : initialAccounts;
   const retry = useRef<() => void>(() => {});
   const [choice, setChoice] = useState<Omit<SkillSelection, 'arguments'>>(
     previous ?? { name: defaults.default ?? '', agent: defaults.agent }
   );
   const { name, agent, runtime = 'benri' } = choice;
-  const accountId = selectedSkillAccount(project, agent, choice);
+  const provider = PROVIDER_KINDS.find((kind) => kind === agent);
+  const accountOptions = providerAccountOptions(project, provider, accountsState);
+  const accountId = selectedSkillAccount(project, provider, choice, accountOptions);
   const [args, setArgs] = useState(previous?.arguments ?? '');
 
   useEffect(() => {
     let cancelled = false;
     const load = () => {
       setCatalog(null);
-      void window.benri
-        .listProjectSkills(project.id, repoId)
-        .then((result) => {
-          if (cancelled) return;
-          if (!previous && result.ok) {
-            const saved = readSkillChoice(choiceKey, project, result);
-            if (saved) setChoice(saved);
-          }
-          setCatalog(result);
-        })
-        .catch((err: unknown) => {
-          if (!cancelled) setCatalog({ ok: false, root: null, skills: [], error: String(err) });
-        });
+      setInitialAccounts({ loaded: false, accounts: [] });
+      loadSkillCatalog(project, repoId, previous, choiceKey, {
+        isCancelled: () => cancelled,
+        onAccounts: setInitialAccounts,
+        onChoice: setChoice,
+        onCatalog: setCatalog,
+      });
     };
     retry.current = load;
     load();
@@ -147,10 +239,20 @@ export function SkillForm({
     };
   }, [project, repoId, previous, choiceKey]);
 
-  const { skill, agents, provider, privateId, privateLabel, orca, useOrca, ready, selection } =
-    resolveSkill();
+  const { skill, agents, orca, useOrca, accountValid, ready, selection } = resolveSkillState({
+    catalog,
+    project,
+    name,
+    agent,
+    provider,
+    runtime,
+    accountId,
+    accountOptions,
+    args,
+    pending,
+  });
   const missing = catalogProblem(catalog);
-  const offline = workspace && !useOrca && !launch.relayConnected;
+  const offline = workspace && !useOrca && !relayConnected;
 
   function renderAgentFields() {
     return (
@@ -189,12 +291,18 @@ export function SkillForm({
             }}
           >
             {project.sharedRelay ? (
-              !privateId && <option value="">Select an account in AI providers</option>
+              accountOptions.length === 0 && (
+                <option value="">Select an account in AI providers</option>
+              )
             ) : (
               <option value="">{useOrca ? 'Orca default' : 'Server default'}</option>
             )}
-            {privateId && <option value={privateId}>{privateLabel || 'Benri account'}</option>}
-            {accountId && accountId !== privateId && (
+            {accountOptions.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+            {accountId && !accountValid && (
               <option value={accountId} disabled>
                 Account unavailable
               </option>
@@ -330,33 +438,18 @@ export function SkillForm({
     );
   }
 
-  function resolveSkill() {
-    const skill = catalog?.skills.find((item) => item.name === name);
-    const agents = catalog?.agents ?? [];
-    const provider = PROVIDER_KINDS.find((kind) => kind === agent);
-    const privateId = provider && project[`${provider}AccountId`];
-    const privateLabel = provider && project[`${provider}AccountLabel`];
-    const orca = catalog?.provider === 'orca';
-    const useOrca = !project.sharedRelay && orca && runtime === 'orca' && !accountId;
-    const agentSupported = useOrca
-      ? agents.includes(agent)
-      : Boolean(provider) && agents.includes(agent);
-    const ready =
-      !pending &&
-      catalog?.ok &&
-      skill &&
-      agentSupported &&
-      (!project.sharedRelay || Boolean(privateId)) &&
-      (!accountId || accountId === privateId) &&
-      validSkillArguments(args);
-    const selection: SkillSelection = {
-      name,
-      agent,
-      arguments: args,
-      accountId: accountId || undefined,
-      runtime: useOrca ? 'orca' : 'benri',
-    };
-    return { skill, agents, provider, privateId, privateLabel, orca, useOrca, ready, selection };
+  function renderFooter() {
+    return (
+      <footer className="skill-picker-foot">
+        <button type="button" className="btn" onClick={onClose}>
+          {pending ? 'Hide' : 'Cancel'}
+        </button>
+        <button type="submit" className="btn btn-primary" disabled={!ready || offline}>
+          {pending ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+          {pending ? 'Starting…' : workspace ? 'Run skill' : 'Create & run'}
+        </button>
+      </footer>
+    );
   }
 
   return (
@@ -386,15 +479,7 @@ export function SkillForm({
           The server relay must be connected to start a Benri session.
         </p>
       )}
-      <footer className="skill-picker-foot">
-        <button type="button" className="btn" onClick={onClose}>
-          {pending ? 'Hide' : 'Cancel'}
-        </button>
-        <button type="submit" className="btn btn-primary" disabled={!ready || offline}>
-          {pending ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
-          {pending ? 'Starting…' : workspace ? 'Run skill' : 'Create & run'}
-        </button>
-      </footer>
+      {renderFooter()}
     </form>
   );
 }

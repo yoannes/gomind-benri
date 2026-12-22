@@ -61,7 +61,7 @@ export type SkillRunResult =
   | { ok: true; sessionId?: string; session?: OrcaAgentInfo | OrcaTerminalInfo }
   | { ok: false; error: string; unconfirmed?: boolean };
 
-export type SessionRuntime = 'benri' | 'orca';
+type SessionRuntime = 'benri' | 'orca';
 
 export interface BenriTerminalCreateRequest {
   projectId: string;

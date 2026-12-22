@@ -5,8 +5,10 @@ import {
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProviderKind,
+  type RelayAccountInfo,
   type SkillSelection,
   type TaskWorkspaceResult,
+  type WorkspaceAgentCreateResult,
   type WorkspaceRemoveRequest,
   type WorkspaceRemoveResult,
 } from '../shared/types';
@@ -14,8 +16,9 @@ import {
 type Catalog = Awaited<ReturnType<BenriApi['listProjectSkills']>>;
 type SkillChoice = Omit<SkillSelection, 'arguments'>;
 type AutopilotChoice = { harness: ProviderKind; evaluator: 'default' | ProviderKind };
+type AgentChoice = { agent: ProviderKind; accountId?: string };
 
-const choiceKinds = ['skillChoice', 'workspaceRemoval', 'autopilotChoice'] as const;
+const choiceKinds = ['skillChoice', 'workspaceRemoval', 'autopilotChoice', 'agentChoice'] as const;
 
 function projectPrefix(kind: (typeof choiceKinds)[number], projectId: string) {
   return `benri:${kind}:v1:${JSON.stringify(projectId)}:`;
@@ -38,15 +41,33 @@ export function autopilotChoiceKey(project: ProjectConfig, userId?: string) {
   return projectPrefix('autopilotChoice', project.id) + JSON.stringify([project.createdAt, userId]);
 }
 
+export function agentChoiceKey(project: ProjectConfig, userId?: string) {
+  return projectPrefix('agentChoice', project.id) + JSON.stringify([project.createdAt, userId]);
+}
+
 // Compare targets in memory to avoid copying host and path details into local storage.
 export function projectTargetChanged(before: ProjectConfig, after: ProjectConfig) {
   return projectTarget(before) !== projectTarget(after);
 }
 
+function isAllowedSkillAccount(
+  accountId: unknown,
+  provider: ProviderKind,
+  project: ProjectConfig,
+  accounts?: readonly RelayAccountInfo[]
+): accountId is string {
+  if (typeof accountId !== 'string' || !accountId) return false;
+  if (!accounts) return accountId === project[`${provider}AccountId`];
+  return accounts.some(
+    (account) => account.id === accountId && account.provider === provider && account.loggedIn
+  );
+}
+
 export function parseSkillChoice(
   saved: unknown,
   project: ProjectConfig,
-  catalog: Catalog
+  catalog: Catalog,
+  accounts?: readonly RelayAccountInfo[]
 ): SkillChoice | null {
   if (!saved || typeof saved !== 'object' || !('name' in saved) || !('agent' in saved)) {
     return null;
@@ -62,13 +83,7 @@ export function parseSkillChoice(
   const provider = PROVIDER_KINDS.find((kind) => kind === agent);
   if (runtime !== 'benri' || !provider) return null;
   if (accountId === undefined) return { name, agent, runtime };
-  if (
-    typeof accountId !== 'string' ||
-    !accountId ||
-    accountId !== project[`${provider}AccountId`]
-  ) {
-    return null;
-  }
+  if (!isAllowedSkillAccount(accountId, provider, project, accounts)) return null;
   return { name, agent, runtime, accountId };
 }
 
@@ -82,8 +97,13 @@ function readChoice(key: string): unknown {
   }
 }
 
-export function readSkillChoice(key: string, project: ProjectConfig, catalog: Catalog) {
-  return parseSkillChoice(readChoice(key), project, catalog);
+export function readSkillChoice(
+  key: string,
+  project: ProjectConfig,
+  catalog: Catalog,
+  accounts?: readonly RelayAccountInfo[]
+) {
+  return parseSkillChoice(readChoice(key), project, catalog, accounts);
 }
 
 export function readAutopilotChoice(key: string): AutopilotChoice | null {
@@ -95,6 +115,16 @@ export function readAutopilotChoice(key: string): AutopilotChoice | null {
     harness: saved.harness,
     evaluator: isAutopilotHarness(evaluator) ? evaluator : 'default',
   };
+}
+
+export function readAgentChoice(key: string): AgentChoice | null {
+  const saved = readChoice(key);
+  if (!saved || typeof saved !== 'object' || !('agent' in saved)) return null;
+  const agent = PROVIDER_KINDS.find((kind) => kind === saved.agent);
+  if (!agent) return null;
+  const rawAccount = 'accountId' in saved ? saved.accountId : undefined;
+  if (rawAccount === undefined) return { agent };
+  return typeof rawAccount === 'string' && rawAccount ? { agent, accountId: rawAccount } : null;
 }
 
 export type RemovalChoice = Required<
@@ -124,7 +154,7 @@ const lastSuccess = new Map<string, number>();
 
 async function rememberChoice<T>(
   key: string,
-  choice: SkillChoice | RemovalChoice | AutopilotChoice,
+  choice: SkillChoice | RemovalChoice | AutopilotChoice | AgentChoice,
   operation: Promise<T>,
   succeeded: (result: T) => boolean
 ) {
@@ -166,6 +196,19 @@ export function rememberAutopilotChoice(
   save: Promise<AutopilotSaveResult>
 ) {
   return rememberChoice(key, { harness, evaluator }, save, (result) => result.ok);
+}
+
+export function rememberAgentChoice(
+  key: string,
+  { agent, accountId }: AgentChoice,
+  launch: Promise<WorkspaceAgentCreateResult>
+) {
+  return rememberChoice(
+    key,
+    accountId ? { agent, accountId } : { agent },
+    launch,
+    (result) => result.ok
+  );
 }
 
 export function forgetWorkspaceChoices(projectId: string) {

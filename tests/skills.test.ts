@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  defaultProviderAccountId,
+  providerAccountOptions,
+} from '../src/renderer/components/use-launch-accounts';
+import {
   parseSkillChoice,
   projectTargetChanged,
   skillChoiceKey,
 } from '../src/renderer/workspace-preferences';
 import { parseSkillListing, parseSkillMarkdown, skillExcludeEntry } from '../src/shared/skills';
+import type { RelayAccountInfo } from '../src/shared/types';
 
 describe('root worktree skills', () => {
   it('reads the skill name and description from frontmatter', () => {
@@ -103,5 +108,91 @@ describe('saved skill choices', () => {
     expect(parseSkillChoice(orca, project, catalog)).toEqual(orca);
     expect(parseSkillChoice(orca, project, { ...catalog, provider: 'git' })).toBeNull();
     expect(parseSkillChoice({ ...orca, runtime: 'benri' }, project, catalog)).toBeNull();
+  });
+
+  it('lists all signed-in relay accounts for a provider and restores secondary account choices', () => {
+    const relayAccounts: RelayAccountInfo[] = [
+      {
+        id: 'agy-2',
+        provider: 'antigravity',
+        ownerUserId: 'me',
+        label: 'work@example.com',
+        authMode: 'oauth',
+        configDir: '/srv/agy-2',
+        createdAt: null,
+        loggedIn: true,
+        email: 'work@example.com',
+        plan: null,
+        authMethod: 'google',
+        statusText: 'Signed in',
+      },
+      {
+        id: 'agy-1',
+        provider: 'antigravity',
+        ownerUserId: 'me',
+        label: 'personal@example.com',
+        authMode: 'oauth',
+        configDir: '/srv/agy-1',
+        createdAt: null,
+        loggedIn: true,
+        email: 'personal@example.com',
+        plan: null,
+        authMethod: 'google',
+        statusText: 'Signed in',
+      },
+      {
+        id: 'agy-out',
+        provider: 'antigravity',
+        ownerUserId: 'me',
+        label: 'expired@example.com',
+        authMode: 'oauth',
+        configDir: '/srv/agy-out',
+        createdAt: null,
+        loggedIn: false,
+        email: 'expired@example.com',
+        plan: null,
+        authMethod: 'google',
+        statusText: 'Signed out',
+      },
+    ];
+    const agyProject = {
+      ...project,
+      antigravityAccountId: 'agy-1',
+      antigravityAccountLabel: 'personal@example.com',
+    };
+    const agyCatalog = { ...catalog, agents: ['antigravity', 'codex'] };
+
+    // Before relay accounts finish loading, falls back to the saved project default.
+    expect(
+      providerAccountOptions(agyProject, 'antigravity', { loaded: false, accounts: [] })
+    ).toEqual([{ id: 'agy-1', label: 'personal@example.com' }]);
+
+    // Once loaded, includes every signed-in account for that provider with the project default first.
+    const options = providerAccountOptions(agyProject, 'antigravity', {
+      loaded: true,
+      accounts: relayAccounts,
+    });
+    expect(options).toEqual([
+      { id: 'agy-1', label: 'personal@example.com' },
+      { id: 'agy-2', label: 'work@example.com' },
+    ]);
+    expect(defaultProviderAccountId(agyProject, 'antigravity', options)).toBe('agy-1');
+
+    // Restores a saved choice using the second signed-in account, and rejects signed-out ones.
+    const secondary = {
+      name: 'review',
+      agent: 'antigravity',
+      runtime: 'benri',
+      accountId: 'agy-2',
+    };
+    expect(parseSkillChoice(secondary, agyProject, agyCatalog, relayAccounts)).toEqual(secondary);
+    expect(
+      parseSkillChoice(
+        { ...secondary, accountId: 'agy-out' },
+        agyProject,
+        agyCatalog,
+        relayAccounts
+      )
+    ).toBeNull();
   });
 });

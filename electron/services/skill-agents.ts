@@ -38,14 +38,15 @@ export async function verifyAgentAccount(
   accountId: string,
   relay?: Pick<RelayManager, 'listAccounts'>
 ) {
-  if (project[`${agent}AccountId`] !== accountId || !relay) {
-    throw new Error('Select an account configured for this project and agent.');
+  if (!accountId.trim() || !relay) {
+    throw new Error('Select a signed-in account for this agent.');
   }
   const roster = await relay.listAccounts(project.id, true);
   const record = roster.accounts.find(
     (account) =>
       account.id === accountId &&
       account.provider === agent &&
+      Boolean(roster.ownerUserId) &&
       account.ownerUserId === roster.ownerUserId
   );
   if (!roster.ok || !record?.loggedIn || !record.configDir.startsWith('/')) {

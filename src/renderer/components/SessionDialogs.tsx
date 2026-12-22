@@ -1,5 +1,5 @@
 import type { Dashboard } from '../use-dashboard';
-import { rememberSkillChoice, skillChoiceKey } from '../workspace-preferences';
+import { agentChoiceKey, rememberSkillChoice, skillChoiceKey } from '../workspace-preferences';
 import { ConfirmCloseSessionModal } from './ConfirmCloseSessionModal';
 import { ConfirmRemoveWorkspaceModal } from './ConfirmRemoveWorkspaceModal';
 import { InspectorDrawer } from './InspectorDrawer';
@@ -65,7 +65,6 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
     closeTabOnly,
     workspaceRemoval,
     launchTarget,
-    direct,
     setLaunchTarget,
   } = dashboard;
   const pendingRemoveWorkspace = workspaceRemoval.pending;
@@ -138,8 +137,8 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           workspaces={snapshot?.workspaces ?? []}
           tasksSnap={dashboard.tasksSnap}
           project={selectedProject}
+          agentChoiceKey={agentChoiceKey(selectedProject, dashboard.selectedGomindUser?.id)}
           relayConnected={snapshot?.relay?.state === 'connected'}
-          orcaAvailable={!direct && Boolean(snapshot?.orcaRuntime.running)}
           onClose={() => setLaunchTarget(null)}
           onOpened={(session) => {
             setLaunchTarget(null);

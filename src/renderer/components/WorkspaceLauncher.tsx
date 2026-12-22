@@ -19,13 +19,20 @@ import {
   type ProjectConfig,
   type ProjectTasksSnapshot,
   providerLabel,
-  type SessionRuntime,
   type SkillSelection,
   type WorkspaceAgentCatalogResult,
 } from '../../shared/types';
+import { readAgentChoice, rememberAgentChoice } from '../workspace-preferences';
 import { AutopilotLaunchForm } from './AutopilotLaunchForm';
 import { ProviderIcon } from './ProviderIcon';
 import { SkillForm, type SkillLaunch } from './SkillRun';
+import {
+  defaultProviderAccountId,
+  isLaunchAccountValid,
+  type LaunchAccountsState,
+  providerAccountOptions,
+  useLaunchAccounts,
+} from './use-launch-accounts';
 import './workspace-launcher.css';
 
 export interface WorkspaceLaunchTarget {
@@ -42,15 +49,14 @@ interface Props {
   workspaces: OrcaWorkspaceInfo[];
   tasksSnap: ProjectTasksSnapshot | null;
   project: ProjectConfig;
+  agentChoiceKey: string;
   relayConnected: boolean;
-  orcaAvailable: boolean;
   onClose: () => void;
   onOpened: (session: OrcaTerminalInfo | OrcaAgentInfo) => void;
   onOpenedAutopilot: (run: AutopilotRunInfo) => void;
   onManageAutopilot: () => void;
 }
 
-const RUNTIME_STORAGE_KEY = 'benri:launchRuntime:v1';
 const launchKinds = [
   { kind: 'terminal', label: 'Terminal', icon: TerminalIcon },
   { kind: 'agent', label: 'Agent', icon: Bot },
@@ -65,34 +71,25 @@ const headings = {
   autopilot: 'Run Autopilot',
 };
 
-function readSavedRuntime(): SessionRuntime {
-  try {
-    return window.localStorage.getItem(RUNTIME_STORAGE_KEY) === 'orca' ? 'orca' : 'benri';
-  } catch {
-    return 'benri';
-  }
-}
-
-function writeSavedRuntime(runtime: SessionRuntime): void {
-  try {
-    window.localStorage.setItem(RUNTIME_STORAGE_KEY, runtime);
-  } catch {
-    // ignore storage errors
-  }
-}
-
 function agentLabel(id: string): string {
   const provider = PROVIDER_KINDS.find((kind) => kind === id);
   return provider ? providerLabel(provider) : id;
 }
 
-function agentAccount(project: ProjectConfig, agent: string, selectedAccount: string) {
+function agentAccount(
+  project: ProjectConfig,
+  agent: string,
+  selectedAccount: string,
+  accountsState: LaunchAccountsState
+) {
   const provider = PROVIDER_KINDS.find((p) => p === agent);
-  const privateId = provider && project[`${provider}AccountId`];
-  const accountId = project.sharedRelay ? privateId || '' : selectedAccount;
-  const privateLabel = provider && project[`${provider}AccountLabel`];
+  const accountOptions = providerAccountOptions(project, provider, accountsState);
+  const accountId =
+    selectedAccount ||
+    (project.sharedRelay ? defaultProviderAccountId(project, provider, accountOptions) : '');
+  const accountValid = isLaunchAccountValid(accountId, accountOptions);
 
-  return { provider, privateId, accountId, privateLabel };
+  return { provider, accountOptions, accountId, accountValid };
 }
 
 export function WorkspaceLauncher({
@@ -102,8 +99,8 @@ export function WorkspaceLauncher({
   workspaces,
   tasksSnap,
   project,
+  agentChoiceKey: choiceKey,
   relayConnected,
-  orcaAvailable,
   onClose,
   onOpened,
   onOpenedAutopilot,
@@ -113,24 +110,16 @@ export function WorkspaceLauncher({
   const id = useId();
   const { workspace } = target;
   const task = skill?.target.task ?? target.task;
-
-  const initialRuntime = (): SessionRuntime => {
-    if (project.sharedRelay) return 'benri';
-    const saved = readSavedRuntime();
-    if (saved === 'orca' && orcaAvailable) return 'orca';
-    if (saved === 'benri' && relayConnected) return 'benri';
-    if (relayConnected) return 'benri';
-    return orcaAvailable ? 'orca' : 'benri';
-  };
+  const [savedChoice] = useState(() => readAgentChoice(choiceKey));
 
   const [kind, setKind] = useState<LaunchKind>(target.kind);
   const [skillVisited, setSkillVisited] = useState(false);
-  const [runtime, setRuntime] = useState<SessionRuntime>(initialRuntime);
   const [shellTitle, setShellTitle] = useState(`${workspace.name} shell`);
   const [agentTitle, setAgentTitle] = useState('');
   const [command, setCommand] = useState('');
-  const [agent, setAgent] = useState<string>('claude');
-  const [selectedAccount, setAccountId] = useState('');
+  const [agent, setAgent] = useState<string>(savedChoice?.agent ?? 'claude');
+  const [selectedAccount, setAccountId] = useState(savedChoice?.accountId ?? '');
+  const [accountTouched, setAccountTouched] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [catalog, setCatalog] = useState<WorkspaceAgentCatalogResult | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -160,7 +149,7 @@ export function WorkspaceLauncher({
           ok: false,
           benriAgents: [],
           orcaAgents: [],
-          orcaAvailable,
+          orcaAvailable: false,
           error: err instanceof Error ? err.message : String(err),
         });
       })
@@ -170,21 +159,11 @@ export function WorkspaceLauncher({
     return () => {
       cancelled = true;
     };
-  }, [kind, project.id, workspace.id, orcaAvailable]);
+  }, [kind, project.id, workspace.id]);
 
-  function agentOptions() {
-    return runtime === 'orca'
-      ? catalog?.orcaAgents.length
-        ? catalog.orcaAgents
-        : ['claude', 'codex', 'antigravity']
-      : catalog?.benriAgents.length
-        ? catalog.benriAgents
-        : [...PROVIDER_KINDS];
-  }
-
-  const effectiveOrcaAvailable =
-    !project.sharedRelay && (catalog ? catalog.orcaAvailable : orcaAvailable);
-  const availableAgents: string[] = agentOptions();
+  const availableAgents: string[] = catalog?.benriAgents.length
+    ? catalog.benriAgents
+    : [...PROVIDER_KINDS];
 
   useEffect(() => {
     if (kind !== 'agent') return;
@@ -194,27 +173,29 @@ export function WorkspaceLauncher({
     }
   }, [kind, agent, availableAgents]);
 
-  const chooseRuntime = (next: SessionRuntime) => {
-    setRuntime(next);
-    writeSavedRuntime(next);
-    if (next === 'orca') setAccountId('');
-    setError(null);
-  };
-
-  const { provider, privateId, accountId, privateLabel } = agentAccount(
+  const accountsState = useLaunchAccounts(project.id, relayConnected, kind === 'agent');
+  const { provider, accountOptions, accountId, accountValid } = agentAccount(
     project,
     agent,
-    selectedAccount
+    selectedAccount,
+    accountsState
   );
-  const runtimeReady = runtime === 'benri' ? relayConnected : effectiveOrcaAvailable;
+
+  useEffect(() => {
+    if (kind !== 'agent' || !accountsState.loaded || accountTouched || !selectedAccount) return;
+    if (!accountOptions.some((option) => option.id === selectedAccount)) {
+      setAccountId('');
+    }
+  }, [kind, accountsState.loaded, accountTouched, selectedAccount, accountOptions]);
   const canSubmit =
     !submitting &&
-    runtimeReady &&
+    relayConnected &&
     (kind === 'terminal' ||
       (!catalogLoading &&
         availableAgents.includes(agent) &&
         (!project.sharedRelay || Boolean(accountId)) &&
-        (runtime === 'orca' || prompt.trim().length > 0)));
+        accountValid &&
+        prompt.trim().length > 0));
 
   async function startSkill(selection: SkillSelection) {
     if (kind !== 'skill' || !skill || skill.pending || submitting) return;
@@ -245,15 +226,22 @@ export function WorkspaceLauncher({
   }
 
   async function createAgent() {
-    const res = await window.benri.createWorkspaceAgent({
+    const launch = window.benri.createWorkspaceAgent({
       projectId: project.id,
       workspaceId: workspace.id,
-      runtime,
+      runtime: 'benri',
       agent,
       prompt: prompt.trim() || undefined,
       title: agentTitle.trim() || undefined,
-      accountId: runtime === 'benri' && accountId ? accountId : undefined,
+      accountId: accountId || undefined,
     });
+    const res = await (provider
+      ? rememberAgentChoice(
+          choiceKey,
+          { agent: provider, accountId: accountId || undefined },
+          launch
+        )
+      : launch);
     if (!dialog.current?.open) return;
     if (!res.ok) {
       setError(res.error);
@@ -266,7 +254,7 @@ export function WorkspaceLauncher({
     const res = await window.benri.createWorkspaceTerminal({
       projectId: project.id,
       workspaceId: workspace.id,
-      runtime,
+      runtime: 'benri',
       title: shellTitle.trim() || undefined,
       command: command.trim() || undefined,
     });
@@ -312,6 +300,7 @@ export function WorkspaceLauncher({
               onChange={(e) => {
                 setAgent(e.target.value);
                 setAccountId('');
+                setAccountTouched(true);
               }}
             >
               {availableAgents.map((item) => (
@@ -321,54 +310,58 @@ export function WorkspaceLauncher({
               ))}
             </select>
           </div>
-          {runtime === 'benri' && (
-            <div className="field">
-              <label htmlFor={`${id}-account`}>Account</label>
-              <select
-                id={`${id}-account`}
-                value={accountId}
-                onChange={(e) => setAccountId(e.target.value)}
-              >
-                {project.sharedRelay ? (
-                  !privateId && <option value="">Select an account in AI providers</option>
-                ) : (
-                  <option value="">Server default</option>
-                )}
-                {privateId && <option value={privateId}>{privateLabel || 'Benri account'}</option>}
-              </select>
-            </div>
-          )}
+          <div className="field">
+            <label htmlFor={`${id}-account`}>Account</label>
+            <select
+              id={`${id}-account`}
+              value={accountId}
+              onChange={(e) => {
+                setAccountId(e.target.value);
+                setAccountTouched(true);
+              }}
+            >
+              {project.sharedRelay ? (
+                accountOptions.length === 0 && (
+                  <option value="">Select an account in AI providers</option>
+                )
+              ) : (
+                <option value="">Server default</option>
+              )}
+              {accountOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+              {accountId && !accountValid && (
+                <option value={accountId} disabled>
+                  {accountsState.loaded ? 'Account unavailable' : 'Loading account…'}
+                </option>
+              )}
+            </select>
+          </div>
         </div>
         <div className="field">
-          <label htmlFor={`${id}-prompt`}>
-            {runtime === 'benri' ? 'Initial prompt' : 'Initial prompt (optional)'}
-          </label>
+          <label htmlFor={`${id}-prompt`}>Initial prompt</label>
           <textarea
             id={`${id}-prompt`}
             className="launcher-prompt"
             rows={4}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder={
-              runtime === 'benri'
-                ? 'What should the agent work on?'
-                : 'Optional prompt to send immediately on launch…'
-            }
-            required={runtime === 'benri'}
+            placeholder="What should the agent work on?"
+            required
           />
         </div>
-        {runtime === 'benri' && (
-          <div className="field">
-            <label htmlFor={`${id}-agent-title`}>Title (optional)</label>
-            <input
-              id={`${id}-agent-title`}
-              type="text"
-              value={agentTitle}
-              onChange={(e) => setAgentTitle(e.target.value)}
-              placeholder="Defaults to first line of prompt"
-            />
-          </div>
-        )}
+        <div className="field">
+          <label htmlFor={`${id}-agent-title`}>Title (optional)</label>
+          <input
+            id={`${id}-agent-title`}
+            type="text"
+            value={agentTitle}
+            onChange={(e) => setAgentTitle(e.target.value)}
+            placeholder="Defaults to first line of prompt"
+          />
+        </div>
       </>
     );
   }
@@ -381,9 +374,7 @@ export function WorkspaceLauncher({
         </button>
         <button type="submit" className="btn btn-primary" disabled={!canSubmit}>
           {submitting ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
-          {kind === 'terminal'
-            ? `Open in ${runtime === 'orca' ? 'Orca' : 'Benri'}`
-            : `Start in ${runtime === 'orca' ? 'Orca' : 'Benri'}`}
+          {kind === 'terminal' ? 'Open terminal' : 'Start agent'}
         </button>
       </footer>
     );
@@ -433,48 +424,6 @@ export function WorkspaceLauncher({
     );
   }
 
-  function renderRuntime() {
-    return (
-      <div className="field">
-        <span className="field-label">Open using</span>
-        <fieldset className="launcher-runtime-grid" aria-label="Execution runtime">
-          <button
-            type="button"
-            aria-pressed={runtime === 'benri'}
-            className={`launcher-runtime-card ${runtime === 'benri' ? 'active' : ''}`}
-            disabled={!relayConnected}
-            onClick={() => chooseRuntime('benri')}
-          >
-            <strong>Benri</strong>
-            <span>
-              {!relayConnected
-                ? 'Server relay offline'
-                : kind === 'terminal'
-                  ? 'Persistent detached PTY + full log'
-                  : 'Chat mode (detached, logged & resumable)'}
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={runtime === 'orca'}
-            className={`launcher-runtime-card ${runtime === 'orca' ? 'active' : ''}`}
-            disabled={!effectiveOrcaAvailable}
-            onClick={() => chooseRuntime('orca')}
-          >
-            <strong>Orca</strong>
-            <span>
-              {!effectiveOrcaAvailable
-                ? 'Orca unavailable on this project'
-                : kind === 'terminal'
-                  ? 'Create terminal via Orca CLI'
-                  : 'Launch agent via Orca CLI'}
-            </span>
-          </button>
-        </fieldset>
-      </div>
-    );
-  }
-
   return (
     <dialog
       ref={dialog}
@@ -500,8 +449,6 @@ export function WorkspaceLauncher({
       </div>
       {kind !== 'skill' && kind !== 'autopilot' && (
         <form onSubmit={(event) => void handleSubmit(event)}>
-          {renderRuntime()}
-
           {kind === 'terminal' ? (
             <>
               <div className="field">
@@ -528,6 +475,12 @@ export function WorkspaceLauncher({
             </>
           ) : (
             renderAgentFields()
+          )}
+
+          {!relayConnected && (
+            <div className="skill-warn" role="alert">
+              Server relay is offline. Connect the relay to start a session.
+            </div>
           )}
 
           {error && (
