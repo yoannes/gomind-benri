@@ -92,7 +92,7 @@
     "lefthook": "2.3.3",
     "typescript": "^5.8.3",
     "vite": "^8.4.4",
-    "wait-on": "^8.0.3"
+    "wait-on": "^9.5.1"
   },
   "knip": {
     "entry": [
