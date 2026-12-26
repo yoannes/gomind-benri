@@ -132,3 +132,54 @@ export function tabCloseAction(row: SessionRow, listed: boolean): TabCloseAction
   }
   return { kind: 'hide' };
 }
+
+/** Omits sessions whose close request is in flight so every view agrees immediately. */
+function withoutClosingSessions(
+  snapshot: ProjectSnapshot,
+  closingKeys: readonly string[] | undefined
+): ProjectSnapshot {
+  if (!closingKeys?.length) return snapshot;
+  const closing = new Set(closingKeys);
+  let changed = false;
+  const workspaces = snapshot.workspaces.map((workspace) => {
+    const agents = workspace.agents.filter(
+      (agent) => !closing.has(sessionRow(agent, workspace.name, workspace.id).key)
+    );
+    const terminals = workspace.terminals.filter(
+      (terminal) => !closing.has(sessionRow(terminal, workspace.name, workspace.id).key)
+    );
+    if (
+      agents.length === workspace.agents.length &&
+      terminals.length === workspace.terminals.length
+    ) {
+      return workspace;
+    }
+    changed = true;
+    return { ...workspace, agents, terminals };
+  });
+  const orphanTerminals = snapshot.orphanTerminals.filter(
+    (terminal) => !closing.has(sessionRow(terminal, '(unassigned)', null).key)
+  );
+  if (orphanTerminals.length !== snapshot.orphanTerminals.length) changed = true;
+  return changed ? { ...snapshot, workspaces, orphanTerminals } : snapshot;
+}
+
+export function applyClosingSessions(
+  snapshots: Record<string, ProjectSnapshot>,
+  closingByProject: Record<string, readonly string[]>
+): Record<string, ProjectSnapshot> {
+  const entries = Object.entries(closingByProject).filter(([, keys]) => keys.length > 0);
+  if (!entries.length) return snapshots;
+  let changed = false;
+  const next: Record<string, ProjectSnapshot> = { ...snapshots };
+  for (const [projectId, keys] of entries) {
+    const current = snapshots[projectId];
+    if (!current) continue;
+    const filtered = withoutClosingSessions(current, keys);
+    if (filtered !== current) {
+      next[projectId] = filtered;
+      changed = true;
+    }
+  }
+  return changed ? next : snapshots;
+}

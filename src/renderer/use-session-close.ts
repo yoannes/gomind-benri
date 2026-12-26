@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import type { AgentInfo, ProjectConfig, TerminalInfo } from '../shared/types';
+import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 'react';
+import type { AgentInfo, ProjectConfig, ProjectSnapshot, TerminalInfo } from '../shared/types';
 import type { useSessionTabs } from './use-session-tabs';
-import { type SessionRow, tabCloseAction } from './workspace-sessions';
+import { projectSessions, type SessionRow, sessionRow, tabCloseAction } from './workspace-sessions';
 
 export interface PendingCloseTerminal {
   projectId: string;
@@ -21,6 +21,31 @@ export interface PendingCloseAgent {
 
 type SessionTabs = ReturnType<typeof useSessionTabs>;
 type CloseResult = { ok: boolean; busy?: boolean; error?: string };
+type ClosingSetter = Dispatch<SetStateAction<Record<string, string[]>>>;
+
+function addClosingKey(
+  prev: Record<string, string[]>,
+  projectId: string,
+  key: string
+): Record<string, string[]> {
+  const existing = prev[projectId] ?? [];
+  if (existing.includes(key)) return prev;
+  return { ...prev, [projectId]: [...existing, key] };
+}
+
+function removeClosingKey(
+  prev: Record<string, string[]>,
+  projectId: string,
+  key: string
+): Record<string, string[]> {
+  const existing = prev[projectId];
+  if (!existing?.includes(key)) return prev;
+  const remaining = existing.filter((item) => item !== key);
+  if (remaining.length > 0) return { ...prev, [projectId]: remaining };
+  const next = { ...prev };
+  delete next[projectId];
+  return next;
+}
 
 /**
  * Closing a session from its tab stops it on the server, then drops the tab.
@@ -28,33 +53,48 @@ type CloseResult = { ok: boolean; busy?: boolean; error?: string };
  * running. Chats confirm while the agent works; the relay checks again because
  * the snapshot can lag behind a turn that just started.
  */
-export function useSessionClose(selectedProject: ProjectConfig | null, sessionTabs: SessionTabs) {
+export function useSessionClose(
+  selectedProject: ProjectConfig | null,
+  sessionTabs: SessionTabs,
+  rawSnapshot: ProjectSnapshot | null,
+  setClosingByProject: ClosingSetter
+) {
   const [pendingCloseTerminal, setPendingCloseTerminal] = useState<PendingCloseTerminal | null>(
     null
   );
   const [pendingCloseAgent, setPendingCloseAgent] = useState<PendingCloseAgent | null>(null);
-  // Results arrive after later renders: read the current project and tabs,
-  // and drop results for a project the user has since left.
-  const current = useRef({ projectId: selectedProject?.id, sessionTabs });
+  // Results arrive after later renders: read the current project, tabs and
+  // authoritative snapshot, and drop results for a project the user left.
+  const current = useRef({ projectId: selectedProject?.id, sessionTabs, rawSnapshot });
   useEffect(() => {
-    current.current = { projectId: selectedProject?.id, sessionTabs };
+    current.current = { projectId: selectedProject?.id, sessionTabs, rawSnapshot };
   });
 
   /**
-   * Hides the tab before closing its session, so focus moves on and a second
-   * click can't repeat the request. If the close fails, the tab comes back
-   * while the project still lists its session; `reopened` says whether it did.
+   * Hides the session across tabs and sidebar before closing it on the server,
+   * so focus moves on and a second click can't repeat the request. If the close
+   * fails, the session and tab come back while the server still lists it;
+   * `reopened` says whether the tab reopened.
    */
-  const closeWithTab = async (row: SessionRow | undefined, close: () => Promise<CloseResult>) => {
+  const closeWithTab = async (
+    projectId: string,
+    row: SessionRow | undefined,
+    close: () => Promise<CloseResult>,
+    optimisticKey?: string
+  ) => {
+    const key = row?.key ?? optimisticKey;
     if (row) sessionTabs.close(row.key);
+    if (key) setClosingByProject((prev) => addClosingKey(prev, projectId, key));
     const res = await close().catch(
       (err: unknown): CloseResult => ({
         ok: false,
         error: err instanceof Error ? err.message : undefined,
       })
     );
-    const tabs = current.current.sessionTabs;
-    const reopened = !res.ok && row !== undefined && tabs.isListed(row.key);
+    if (key) setClosingByProject((prev) => removeClosingKey(prev, projectId, key));
+    const { sessionTabs: tabs, rawSnapshot: latest } = current.current;
+    const stillListed = row !== undefined && Boolean(projectSessions(latest)?.rows.has(row.key));
+    const reopened = !res.ok && row !== undefined && stillListed;
     if (reopened) tabs.open(row);
     return { ...res, reopened };
   };
@@ -78,7 +118,7 @@ export function useSessionClose(selectedProject: ProjectConfig | null, sessionTa
       setPendingCloseAgent(pending);
       return false;
     }
-    void closeWithTab(row, () =>
+    void closeWithTab(projectId, row, () =>
       window.benri.closeAgent(projectId, agent.sessionId ?? '', false)
     ).then((res) => {
       // A chat that left the project meanwhile has nothing left to close.
@@ -97,8 +137,16 @@ export function useSessionClose(selectedProject: ProjectConfig | null, sessionTa
     if (!pending || selectedProject?.id !== pending.projectId) {
       return { ok: false, error: 'No terminal selected.' };
     }
-    const res = await closeWithTab(pending.row, () =>
-      window.benri.closeTerminal(pending.projectId, pending.terminal.handle)
+    const fallbackKey = sessionRow(
+      pending.terminal,
+      pending.workspaceName,
+      pending.terminal.worktreeId
+    ).key;
+    const res = await closeWithTab(
+      pending.projectId,
+      pending.row,
+      () => window.benri.closeTerminal(pending.projectId, pending.terminal.handle),
+      fallbackKey
     );
     if (res.ok) {
       setPendingCloseTerminal((prev) => (prev === pending ? null : prev));
@@ -112,7 +160,7 @@ export function useSessionClose(selectedProject: ProjectConfig | null, sessionTa
     if (!pending || selectedProject?.id !== pending.projectId) {
       return { ok: false, error: 'No chat selected.' };
     }
-    const res = await closeWithTab(pending.row, () =>
+    const res = await closeWithTab(pending.projectId, pending.row, () =>
       window.benri.closeAgent(pending.projectId, pending.agent.sessionId ?? '', true)
     );
     if (res.ok) setPendingCloseAgent((prev) => (prev === pending ? null : prev));

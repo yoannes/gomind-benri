@@ -265,4 +265,60 @@ describe('FactoryMonitor live session refresh', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('does not let an in-flight poll resurrect an agent removed meanwhile', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-poll-close-'));
+    try {
+      const project: ProjectConfig = {
+        id: 'p',
+        name: 'Demo',
+        connectionType: 'ssh',
+        serverAddress: 'example.test',
+        repositoryPath: dir,
+        pollIntervalSec: 30,
+        createdAt: '',
+        updatedAt: 'v1',
+      };
+      spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => ({
+        ok: true,
+        exitCode: 0,
+        stderr: '',
+        durationMs: 1,
+        error: null,
+        stdout: script.includes('___BENRI_HOST___')
+          ? '___BENRI_RUNTIME___\nnone\n'
+          : `${dir}\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
+      }));
+      const kept = agent('benri-agent-keep', { worktreePath: dir, state: 'done', owned: true });
+      const closed = agent('benri-agent-close', { worktreePath: dir, state: 'done', owned: true });
+      let provide: () => Promise<BenriSessions> = async () => ({
+        ok: true,
+        agents: [kept, closed],
+        terminals: [],
+      });
+      const monitor = new FactoryMonitor(
+        () => [project],
+        () => {}
+      );
+      monitor.setAutoRefresh(false);
+      monitor.setBenriSessionsProvider(() => provide());
+      await monitor.pollProject(project, true);
+
+      let finishStalePoll: (value: BenriSessions) => void = () => {};
+      provide = () =>
+        new Promise((resolve) => {
+          finishStalePoll = resolve;
+        });
+      const stalePoll = monitor.pollProject(project);
+      await flush();
+      monitor.removeWorkspaceAgent(project, 'benri-agent-close');
+      finishStalePoll({ ok: true, agents: [kept, closed], terminals: [] });
+      await stalePoll;
+      expect(
+        (monitor.getAllSnapshots()[project.id]?.workspaces[0]?.agents ?? []).map((a) => a.sessionId)
+      ).toEqual(['benri-agent-keep']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -12,6 +12,7 @@ import {
   workspaceTabs,
 } from '../src/renderer/use-session-tabs';
 import {
+  applyClosingSessions,
   autopilotRow,
   projectSessions,
   type SessionRow,
@@ -20,7 +21,7 @@ import {
   workspaceSessions,
 } from '../src/renderer/workspace-sessions';
 import type { AutopilotRunInfo } from '../src/shared/autopilot';
-import type { AgentInfo, TerminalInfo } from '../src/shared/types';
+import type { AgentInfo, ProjectSnapshot, TerminalInfo } from '../src/shared/types';
 
 function fixture() {
   const workspaces = parseGitWorktrees(
@@ -255,4 +256,44 @@ it('closes terminals and own Benri chats with their tab and only hides the rest'
   for (const row of [sessionRow(chat(), 'feature', 'w'), sessionRow(terminal(), 'feature', 'w')]) {
     expect(tabCloseAction(row, false).kind).toBe('hide');
   }
+});
+
+it('omits in-flight closing sessions across snapshots scoped to their project', () => {
+  const makeSnapshot = (projectId: string): ProjectSnapshot => {
+    const base = fixture();
+    return {
+      projectId,
+      fetchedAt: '',
+      durationMs: 10,
+      connected: true,
+      connectionError: null,
+      overallHealth: 'healthy',
+      host: null,
+      containerRuntime: { available: false, runtime: null, error: null },
+      containers: [],
+      projectContainerIds: null,
+      workspaces: base.workspaces,
+      orphanTerminals: base.orphanTerminals,
+      allPorts: [],
+      warnings: [],
+    };
+  };
+  const atlas = makeSnapshot('atlas');
+  const studio = makeSnapshot('studio');
+  const ws = atlas.workspaces[1];
+  const closingAgent = sessionRow(ws.agents[0], ws.name, ws.id).key;
+  const closingOrphan = sessionRow(atlas.orphanTerminals[1], '(unassigned)', null).key;
+
+  const unchanged = applyClosingSessions({ atlas, studio }, {});
+  expect(unchanged.atlas).toBe(atlas);
+  expect(unchanged.studio).toBe(studio);
+
+  const filtered = applyClosingSessions(
+    { atlas, studio },
+    { atlas: [closingAgent, closingOrphan] }
+  );
+  expect(filtered.atlas.workspaces[1].agents).toEqual([]);
+  expect(filtered.atlas.orphanTerminals.map((t) => t.handle)).toEqual(['dev']);
+  expect(filtered.studio).toBe(studio);
+  expect(filtered.studio.workspaces[1].agents).toHaveLength(1);
 });

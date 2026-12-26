@@ -1656,11 +1656,20 @@ fn handle_terminal_socket_cmd(master_fd: libc::c_int, child_pid: libc::pid_t, ra
     }
 }
 
-/// Whether the caller started this session. Sessions without a recorded
-/// owner belong to nobody, so callers only stop them after confirming.
+/// Whether the caller may close this session from its tab. Sessions with a
+/// recorded owner match only that owner; sessions without a recorded owner
+/// belong to the caller unless protected by another user's private account.
 fn is_session_owned_by(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
     let caller = caller_owner_user_id.trim();
-    !caller.is_empty() && meta.owner_user_id.as_deref().map(str::trim) == Some(caller)
+    match meta
+        .owner_user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(owner) => !caller.is_empty() && owner == caller,
+        None => !is_session_read_only_for(meta, caller),
+    }
 }
 
 pub(crate) fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id: &str) -> bool {
@@ -2378,6 +2387,7 @@ fn archive_session_dir(
     updated.archived = true;
     updated.state = "exited".to_string();
     updated.pid = None;
+    updated.turn_id = None;
     rate_limit::clear_schedule(&mut updated);
     updated.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(dir), &updated)?;
@@ -3125,9 +3135,59 @@ mod tests {
 
         meta.state = "done".to_string();
         meta.pid = None;
+        meta.turn_id = Some("turn-stale".to_string());
         write_json_atomic(&meta_path(&dir), &meta).unwrap();
         let archived = archive_session_dir(&dir, "user-a", true).unwrap().unwrap();
         assert!(archived.archived);
+        assert!(archived.turn_id.is_none());
+
+        // Unowned sessions without a private account remain closable (e.g. personal relay without GoMind).
+        let unowned_dir = root.join("benri-agent-unowned");
+        fs::create_dir_all(&unowned_dir).unwrap();
+        let unowned = SessionMeta {
+            id: "benri-agent-unowned".to_string(),
+            owner_user_id: None,
+            account_id: None,
+            archived: false,
+            ..meta.clone()
+        };
+        write_json_atomic(&meta_path(&unowned_dir), &unowned).unwrap();
+        let unowned_priv_dir = root.join("benri-agent-unowned-priv");
+        fs::create_dir_all(&unowned_priv_dir).unwrap();
+        let unowned_priv = SessionMeta {
+            id: "benri-agent-unowned-priv".to_string(),
+            owner_user_id: None,
+            account_id: Some("acc-1".to_string()),
+            archived: false,
+            ..meta
+        };
+        write_json_atomic(&meta_path(&unowned_priv_dir), &unowned_priv).unwrap();
+        let owned_by_id = |listed: &Value, id: &str| {
+            listed["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["sessionId"] == id)
+                .map(|item| (item["owned"].clone(), item["readOnly"].clone()))
+        };
+        assert_eq!(
+            owned_by_id(&list_sessions_in(&root, "", false), "benri-agent-unowned"),
+            Some((json!(true), json!(false)))
+        );
+        assert_eq!(
+            owned_by_id(
+                &list_sessions_in(&root, "user-a", false),
+                "benri-agent-unowned"
+            ),
+            Some((json!(true), json!(false)))
+        );
+        assert_eq!(
+            owned_by_id(
+                &list_sessions_in(&root, "user-a", false),
+                "benri-agent-unowned-priv"
+            ),
+            Some((json!(false), json!(true)))
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

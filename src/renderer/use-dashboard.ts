@@ -20,8 +20,7 @@ import {
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useAutopilotConfig } from './use-autopilot-config';
 import { useProjectNavigation } from './use-project-navigation';
-import { useSessionClose } from './use-session-close';
-import { useSessionTabs } from './use-session-tabs';
+import { useProjectSessions } from './use-project-sessions';
 import { useWorkspaceList } from './use-workspace-list';
 import { forgetWorkspaceChoices, projectTargetChanged } from './workspace-preferences';
 
@@ -51,7 +50,7 @@ export function useDashboard() {
     statusFilter,
     showRoot,
   } = navigation;
-  const [snapshots, setSnapshots] = useState<Record<string, ProjectSnapshot>>({});
+  const [rawSnapshots, setRawSnapshots] = useState<Record<string, ProjectSnapshot>>({});
   const [gomindStatuses, setGomindStatuses] = useState<Record<string, GomindAuthStatus>>({});
   const [tasksSnapshots, setTasksSnapshots] = useState<Record<string, ProjectTasksSnapshot>>({});
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -106,13 +105,13 @@ export function useDashboard() {
       if (!mounted) return;
       setAutoRefresh(autoRefreshEnabled);
       setProjects(projList);
-      setSnapshots(snapMap);
+      setRawSnapshots(snapMap);
       setGomindStatuses(gmMap ?? {});
     };
     void boot();
 
     const unsub = window.benri.onSnapshotUpdate((snap) => {
-      setSnapshots((prev) => ({ ...prev, [snap.projectId]: snap }));
+      setRawSnapshots((prev) => ({ ...prev, [snap.projectId]: snap }));
     });
 
     const unsubPoll = window.benri.onPollState(({ projectId, polling }) => {
@@ -144,6 +143,12 @@ export function useDashboard() {
     };
   }, []);
 
+  const query = search.trim().toLowerCase();
+  const { snapshots, sessionTabs, sessionClose } = useProjectSessions(
+    rawSnapshots,
+    selectedProject,
+    query
+  );
   const { snapshot, tasksSnap, selectedGomindStatus, showContainers } = projectView(
     selectedProject,
     snapshots,
@@ -169,9 +174,6 @@ export function useDashboard() {
     if (pendingLaunch && !launchTarget) setLaunchTarget(null);
   }, [pendingLaunch, launchTarget]);
 
-  const query = search.trim().toLowerCase();
-  const sessionTabs = useSessionTabs(selectedProject, snapshot, query);
-  const sessionClose = useSessionClose(selectedProject, sessionTabs);
   const showTerminals = sessionTabs.total > 0;
   useEffect(() => {
     if (

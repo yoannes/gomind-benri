@@ -209,6 +209,7 @@ export class FactoryMonitor {
   >();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly inFlight = new Map<string, Promise<ProjectSnapshot>>();
+  private readonly snapshotRevision = new Map<string, number>();
   private liveTimer: NodeJS.Timeout | null = null;
   private readonly liveInFlight = new Set<string>();
   private benriSessionsProvider?: (projectId: string) => Promise<BenriSessions>;
@@ -246,6 +247,12 @@ export class FactoryMonitor {
     return sessions;
   }
 
+  private commitMutation(projectId: string, next: ProjectSnapshot): void {
+    this.snapshotRevision.set(projectId, (this.snapshotRevision.get(projectId) ?? 0) + 1);
+    this.snapshots.set(projectId, next);
+    this.onUpdate(next);
+  }
+
   applyCliAgent(project: ProjectConfig, agent: AgentInfo): void {
     if (
       !agent.worktreeId ||
@@ -268,9 +275,7 @@ export class FactoryMonitor {
           }
         : ws
     );
-    const next = { ...current, workspaces };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, { ...current, workspaces });
   }
 
   applyWorkspaceTerminal(project: ProjectConfig, terminal: TerminalInfo): void {
@@ -296,9 +301,7 @@ export class FactoryMonitor {
         lastActivityAt: hasAgentTs ? ws.lastActivityAt : new Date().toISOString(),
       };
     });
-    const next = { ...current, workspaces };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, { ...current, workspaces });
   }
 
   applyWorkspaceAgent(project: ProjectConfig, agent: AgentInfo): void {
@@ -321,9 +324,7 @@ export class FactoryMonitor {
         : [...ws.agents, stamped];
       return { ...ws, agents, lastActivityAt: new Date().toISOString() };
     });
-    const next = { ...current, workspaces };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, { ...current, workspaces });
   }
 
   applyWorkspaceAutopilot(project: ProjectConfig, run: AutopilotRunInfo): void {
@@ -349,8 +350,7 @@ export class FactoryMonitor {
       return { ...ws, autopilot: linked, lastActivityAt: new Date().toISOString() };
     });
     const next: ProjectSnapshot = { ...current, workspaces, autopilotRuns };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, next);
   }
 
   removeWorkspaceTerminal(project: ProjectConfig, handle: string): void {
@@ -362,9 +362,7 @@ export class FactoryMonitor {
         : ws
     );
     const orphanTerminals = current.orphanTerminals.filter((t) => t.handle !== handle);
-    const next = { ...current, workspaces, orphanTerminals };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, { ...current, workspaces, orphanTerminals });
   }
 
   applyProjectChat(project: ProjectConfig, agent: AgentInfo): void {
@@ -377,9 +375,7 @@ export class FactoryMonitor {
     if (!current) return;
     const existing = current.projectChats ?? [];
     const nextChats = [agent, ...existing.filter((item) => item.sessionId !== agent.sessionId)];
-    const next = { ...current, projectChats: nextChats };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, { ...current, projectChats: nextChats });
   }
 
   removeWorkspaceAgent(project: ProjectConfig, sessionId: string): void {
@@ -391,9 +387,11 @@ export class FactoryMonitor {
         : ws
     );
     const projectChats = current.projectChats?.filter((chat) => chat.sessionId !== sessionId);
-    const next = { ...current, workspaces, ...(projectChats ? { projectChats } : {}) };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, {
+      ...current,
+      workspaces,
+      ...(projectChats ? { projectChats } : {}),
+    });
   }
 
   removeWorkspace(project: ProjectConfig, workspaceId: string): void {
@@ -405,9 +403,7 @@ export class FactoryMonitor {
     const workspaces = current.workspaces.filter((ws) => ws.id !== workspaceId);
     if (workspaces.length === current.workspaces.length) return;
     const projectContainerIds = resolveProjectContainerIds(project, workspaces, current.containers);
-    const next = { ...current, workspaces, projectContainerIds };
-    this.snapshots.set(project.id, next);
-    this.onUpdate(next);
+    this.commitMutation(project.id, { ...current, workspaces, projectContainerIds });
   }
 
   private stampWorkspaceActivity(
@@ -534,6 +530,7 @@ export class FactoryMonitor {
       gitWorktrees,
       workspaces,
       autopilotRuns: existing?.autopilotRuns ?? [],
+      projectChats: existing?.projectChats ?? [],
       orphanTerminals: existing?.orphanTerminals ?? [],
       allPorts: existing?.allPorts ?? [],
       warnings: existing?.warnings ?? [],
@@ -566,6 +563,10 @@ export class FactoryMonitor {
     const activeIds = new Set(projects.map((p) => p.id));
     for (const id of this.skillSessions.keys()) {
       if (!activeIds.has(id)) this.skillSessions.delete(id);
+    }
+
+    for (const id of this.snapshotRevision.keys()) {
+      if (!activeIds.has(id)) this.snapshotRevision.delete(id);
     }
 
     for (const [id, timer] of this.timers.entries()) {
@@ -708,6 +709,25 @@ export class FactoryMonitor {
       : fetchContainerAndHostSnapshot(project);
   }
 
+  private canPublishPoll(
+    project: ProjectConfig,
+    snapshot: ProjectSnapshot,
+    revision: number
+  ): boolean {
+    if (
+      !this.getProjects().some(
+        (current) => current.id === project.id && current.updatedAt === project.updatedAt
+      )
+    )
+      return false;
+    // An SSH poll may have completed after a member lost their grant.
+    if (project.sharedRelay && snapshot.relay?.state !== 'connected' && snapshot.connected)
+      return false;
+    // A local launch, close or workspace removal updated the snapshot while
+    // this poll was reading older state; keep the mutation instead of reverting it.
+    return (this.snapshotRevision.get(project.id) ?? 0) === revision;
+  }
+
   private async runPoll(project: ProjectConfig): Promise<ProjectSnapshot> {
     const pendingTimer = this.timers.get(project.id);
     if (pendingTimer) {
@@ -717,6 +737,7 @@ export class FactoryMonitor {
 
     this.onPollState?.(project.id, true);
     const start = Date.now();
+    const revision = this.snapshotRevision.get(project.id) ?? 0;
 
     try {
       const sessions = this.sessionsFor(project);
@@ -774,15 +795,9 @@ export class FactoryMonitor {
         ...workspaceRes,
       };
 
-      if (
-        !this.getProjects().some(
-          (current) => current.id === project.id && current.updatedAt === project.updatedAt
-        )
-      )
-        return snapshot;
-      // An SSH poll may have completed after a member lost their grant.
-      if (project.sharedRelay && snapshot.relay?.state !== 'connected' && snapshot.connected)
-        return snapshot;
+      if (!this.canPublishPoll(project, snapshot, revision)) {
+        return this.snapshots.get(project.id) ?? snapshot;
+      }
       this.snapshots.set(project.id, snapshot);
       this.onUpdate(snapshot);
       return snapshot;
