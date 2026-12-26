@@ -22,7 +22,6 @@
   padding: 0;
   background: var(--bg-sidebar);
   color: var(--text-primary);
-  color-scheme: dark;
   border: 1px solid var(--border);
   border-radius: 15px;
   overflow: hidden;

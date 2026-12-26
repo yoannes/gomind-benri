@@ -141,7 +141,7 @@
 }
 .rules-file[aria-current="true"] {
   background: var(--accent-soft);
-  color: #b4d0ff;
+  color: var(--accent-text);
 }
 .rules-file[aria-current="true"] svg {
   color: var(--accent-hover);
@@ -237,7 +237,7 @@
   letter-spacing: -0.02em;
 }
 .rules-markdown a {
-  color: #98bfff;
+  color: var(--accent-text);
   text-underline-offset: 3px;
 }
 .rules-empty {

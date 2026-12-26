@@ -10,6 +10,7 @@ import type {
 import { findParentTask, taskWorkspaceNames } from '../../shared/workflow';
 import type { Dashboard } from '../use-dashboard';
 import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
+import { AppSettings } from './AppSettings';
 import { SidebarBrand } from './BenriBrand';
 import { ProjectMenu } from './ProjectMenu';
 import { SidebarCreatingWorkspace, SidebarWorkspace } from './SidebarWorkspace';
@@ -290,13 +291,13 @@ export function ProjectSidebar({ dashboard }: { dashboard: SidebarState }) {
         <button
           type="button"
           className="btn btn-sm"
-          style={{ width: '100%' }}
           onClick={() => void handleToggleAutoRefresh()}
           title={autoRefresh ? 'Pause automatic polling' : 'Resume automatic polling'}
         >
           {autoRefresh ? <Pause size={12} /> : <Play size={12} />}
           {autoRefresh ? 'Auto-sync: On' : 'Auto-sync: Paused'}
         </button>
+        <AppSettings />
       </div>
     </aside>
   );

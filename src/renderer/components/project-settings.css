@@ -10,7 +10,7 @@
 
 .settings-nav .sidebar-title {
   margin: 28px 12px 9px;
-  color: #8796b0;
+  color: var(--text-secondary);
 }
 
 .settings-nav button,
@@ -46,7 +46,7 @@
 }
 
 .settings-nav [aria-current="page"] {
-  color: #a6c7ff;
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 
@@ -103,7 +103,7 @@
   justify-content: center;
   padding: 8px;
   background: var(--accent-soft);
-  color: #b4d0ff;
+  color: var(--accent-text);
 }
 
 .settings-page .settings-notice {
@@ -227,7 +227,7 @@
   display: inline-flex;
   gap: 5px;
   padding: 0;
-  color: #91baff;
+  color: var(--accent-text);
   font-size: 12px;
 }
 
@@ -247,7 +247,7 @@
 .settings-page .peer-btn .cell-sub,
 .settings-page .gomind-auth-info .cell-sub,
 .settings-page input::placeholder {
-  color: #8392ab;
+  color: var(--text-secondary);
 }
 
 .settings-toggle {
@@ -267,7 +267,7 @@
   height: 20px;
   margin: 0;
   border-radius: 12px;
-  background: #3d4c65;
+  background: var(--text-muted);
   padding: 3px;
   cursor: pointer;
 }
@@ -466,6 +466,9 @@ fieldset.settings-content {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--text-primary);
 }
 
 .relay-update-alert-body {
@@ -478,6 +481,7 @@ fieldset.settings-content {
 .relay-update-alert-icon {
   flex-shrink: 0;
   margin-top: 1px;
+  color: var(--amber);
 }
 
 .relay-update-alert-action {
@@ -538,8 +542,8 @@ fieldset.settings-content {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #080b10;
-  color: #dbe4f0;
+  background: var(--terminal-bg);
+  color: var(--terminal-fg);
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -547,11 +551,11 @@ fieldset.settings-content {
 }
 
 .relay-term-stderr {
-  color: #ff8b8b;
+  color: var(--red);
 }
 
 .relay-term-status {
-  color: #8bb5ff;
+  color: var(--accent-text);
 }
 
 .relay-term-ok {

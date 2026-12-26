@@ -1,10 +1,15 @@
 import path from 'node:path';
 import { BrowserWindow } from 'electron';
+import type { Theme } from '../src/shared/themes';
 import type { OpenSetupTerminal } from './services/shared-terminal';
 
 // Give each approval its own renderer, in-memory session and IPC listeners.
 // The main dashboard never receives a password or access to this SSH stream.
-export function setupTerminalWindow(parent: BrowserWindow, rendererUrl: string): OpenSetupTerminal {
+export function setupTerminalWindow(
+  parent: BrowserWindow,
+  rendererUrl: string,
+  themeId: Theme['id']
+): OpenSetupTerminal {
   return (initial, answer, cancel) => {
     const popup = new BrowserWindow({
       parent,
@@ -19,7 +24,7 @@ export function setupTerminalWindow(parent: BrowserWindow, rendererUrl: string):
       backgroundColor: '#0b0e14',
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
-        additionalArguments: ['--benri-setup-terminal'],
+        additionalArguments: ['--benri-setup-terminal', `--benri-theme=${themeId}`],
         partition: `benri-setup-${crypto.randomUUID()}`,
         sandbox: true,
         contextIsolation: true,

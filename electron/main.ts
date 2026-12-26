@@ -1,6 +1,15 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeImage,
+  nativeTheme,
+  safeStorage,
+  shell,
+} from 'electron';
 import type {
   AutopilotResumeRequest,
   AutopilotSaveRequest,
@@ -10,6 +19,7 @@ import { hasControlCharacters } from '../src/shared/control-characters';
 import { type StopJobRequest, validJobId } from '../src/shared/jobs';
 import { type SharedSetupResult, validMembers } from '../src/shared/shared-relay';
 import { isSkillName } from '../src/shared/skills';
+import { DEFAULT_THEME, findTheme, type Theme } from '../src/shared/themes';
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
@@ -88,6 +98,7 @@ import { WorkspaceRemoveService } from './services/workspace-remove';
 import { setupTerminalWindow } from './setup-terminal-window';
 
 let mainWindow: BrowserWindow | null = null;
+let windowTheme: Theme = DEFAULT_THEME;
 let store: ProjectStore;
 let monitor: FactoryMonitor;
 let relayManager: RelayManager;
@@ -153,6 +164,7 @@ function openMainWindow(): void {
   if (icon && !icon.isEmpty()) app.dock?.setIcon(icon);
   mainWindow = new BrowserWindow({
     icon,
+    show: false,
     width: 1360,
     height: 880,
     minWidth: 980,
@@ -168,6 +180,8 @@ function openMainWindow(): void {
     },
   });
 
+  // Wait for the renderer's first paint with the saved palette.
+  mainWindow.once('ready-to-show', () => mainWindow?.show());
   void mainWindow.loadURL(rendererUrl());
 
   mainWindow.on('closed', () => {
@@ -324,7 +338,7 @@ async function pendingChat(projectId: string, sessionId: string) {
     : null;
 }
 
-function isAuthorizedFrame(event: Electron.IpcMainInvokeEvent): boolean {
+function isAuthorizedFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   const frame = event.senderFrame;
   return Boolean(
     frame && frame === mainWindow?.webContents.mainFrame && frame.url === rendererUrl()
@@ -513,7 +527,7 @@ const confirmSharedSetup: ConfirmSetup = async ({
     cancelId: 0,
   });
   if (answer.response !== 1 || parent.isDestroyed()) return null;
-  return setupTerminalWindow(parent, rendererUrl());
+  return setupTerminalWindow(parent, rendererUrl(), windowTheme.id);
 };
 
 const confirmCheckout: ConfirmCheckout = async (host, root, grantFiles) => {
@@ -1062,6 +1076,12 @@ function registerCodeRules(history: TaskChatStore, workspaces: TaskWorkspaceServ
 }
 
 function registerIpcHandlers(history: TaskChatStore): void {
+  ipcMain.on('window:theme', (event, id: unknown) => {
+    const theme = findTheme(id);
+    if (!theme || !isAuthorizedFrame(event)) return;
+    windowTheme = theme;
+    nativeTheme.themeSource = theme.scheme;
+  });
   registerMcpHandlers();
   registerGitHubHandlers();
   registerSharedHandlers();

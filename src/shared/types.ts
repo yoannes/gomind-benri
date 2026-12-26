@@ -33,6 +33,7 @@ import type {
   TaskChatUpdateEvent,
   TaskChatView,
 } from './task-chat';
+import type { Theme } from './themes';
 import type { UsageSnapshot } from './usage';
 
 export type ConnectionType = 'ssh' | 'tailscale';
@@ -982,6 +983,7 @@ export type SetupTerminalState = {
 };
 
 export interface SetupTerminalApi {
+  themeId: string | undefined;
   onStatus: (callback: (state: SetupTerminalState) => void) => () => void;
   submit: (attempt: number, password: string) => void;
   cancel: () => void;
@@ -999,6 +1001,7 @@ export type SharedRelayUpdateResult =
   { ok: true; exitCode: number } | { ok: false; error: string; exitCode: number | null };
 
 export interface BenriApi {
+  setWindowTheme: (id: Theme['id']) => void;
   githubStatus: (id: string, workspaceId?: string) => Promise<GitHubResult<GitHubStatus>>;
   githubConnect: (
     id: string,

@@ -1,14 +1,26 @@
 import React from 'react';
 import ReactDom from 'react-dom/client';
+import { DEFAULT_THEME, findTheme } from '../shared/themes';
 import type { BenriWindowApi } from '../shared/types';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SetupTerminal } from './components/SetupTerminal';
+import { ThemeProvider } from './components/ThemeProvider';
+import { applyTheme } from './theme';
+import './themes.css';
 import './styles.css';
 
 function windowContent(api: BenriWindowApi) {
-  if ('setupTerminal' in api) return <SetupTerminal terminal={api.setupTerminal} />;
-  return <App />;
+  if ('setupTerminal' in api) {
+    // Setup uses an isolated, in-memory session with no access to dashboard preferences.
+    applyTheme(findTheme(api.setupTerminal.themeId) ?? DEFAULT_THEME);
+    return <SetupTerminal terminal={api.setupTerminal} />;
+  }
+  return (
+    <ThemeProvider>
+      <App />
+    </ThemeProvider>
+  );
 }
 
 const icon = new URL('../../docs/benri-icon.png', import.meta.url).href;

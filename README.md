@@ -56,6 +56,10 @@ bun start
 
 For development, use `bun run dev` in place of `bun start` for renderer hot reload. Rebuild the relay after Rust changes. The build includes Linux x86_64 and ARM64 relays. On macOS it also includes a relay for the build machine's architecture.
 
+## Choose a theme
+
+Open **Settings** next to **Auto-sync** at the bottom of the sidebar. Under **Appearance**, select a preview to apply the theme immediately to every project, including open chats and terminals. Benri remembers your choice on this device. Select **Benri Dark** to restore the default.
+
 ## Connect a repository
 
 > [!IMPORTANT]

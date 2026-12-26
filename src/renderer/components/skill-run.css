@@ -65,7 +65,7 @@
   padding: 0 6px;
   border-radius: 5px;
   background: var(--accent-soft);
-  color: #8bb5ff;
+  color: var(--accent-text);
   font-size: 12px;
   font-weight: 600;
 }
@@ -154,11 +154,11 @@
 
 .btn.skill-run-btn {
   color: var(--green);
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: var(--green-border);
   background: var(--green-soft);
 }
 
 .btn.skill-run-btn:hover:not(:disabled) {
-  background: rgba(52, 211, 153, 0.22);
+  background: color-mix(in srgb, var(--green) 22%, transparent);
   border-color: var(--green);
 }

@@ -1,0 +1,139 @@
+/* The window and the miniature previews both use these palettes. */
+:root,
+[data-theme] {
+  color-scheme: dark;
+  --bg-canvas: #0b0e14;
+  --bg-sidebar: #0e131c;
+  --bg-surface: #131926;
+  --bg-card: #161d2c;
+  --bg-card-hover: #1b2436;
+  --bg-input: #0d111a;
+  --border: #232d42;
+  --border-subtle: #1c2436;
+  --text-primary: #e8edf7;
+  --text-secondary: #98a6bf;
+  --text-muted: #8997af;
+  --accent: #4f8cff;
+  --accent-hover: #679eff;
+  --terminal-bg: #070a10;
+  --terminal-fg: #dbe6fa;
+
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #ff8181;
+  --purple: #b299ff;
+  --on-accent: #081324;
+  --accent-text: color-mix(in srgb, var(--accent-hover) 75%, var(--text-primary));
+  --border-hover: color-mix(in srgb, var(--text-secondary) 25%, var(--border));
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --green-soft: color-mix(in srgb, var(--green) 12%, transparent);
+  --amber-soft: color-mix(in srgb, var(--amber) 12%, transparent);
+  --red-soft: color-mix(in srgb, var(--red) 12%, transparent);
+  --purple-soft: color-mix(in srgb, var(--purple) 12%, transparent);
+  --gray-soft: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 40%, transparent);
+  --green-border: color-mix(in srgb, var(--green) 40%, transparent);
+  --amber-border: color-mix(in srgb, var(--amber) 40%, transparent);
+  --red-border: color-mix(in srgb, var(--red) 40%, transparent);
+  --focus-border: color-mix(in srgb, var(--accent-hover) 65%, var(--border));
+  --scroll-thumb: color-mix(in srgb, var(--text-secondary) 30%, transparent);
+}
+
+[data-scheme="light"] {
+  color-scheme: light;
+  --green: #056340;
+  --amber: #824800;
+  --red: #a51c32;
+  --purple: #6a36ac;
+  --on-accent: #fff;
+}
+
+[data-theme="evergreen"] {
+  --bg-canvas: #0b1917;
+  --bg-sidebar: #102722;
+  --bg-surface: #142f2a;
+  --bg-card: #18362f;
+  --bg-card-hover: #20463c;
+  --bg-input: #0d211d;
+  --border: #2f5046;
+  --border-subtle: #234139;
+  --text-primary: #e3f6ed;
+  --text-secondary: #a6c5b9;
+  --text-muted: #87ab9e;
+  --accent: #56dbaf;
+  --accent-hover: #83ebc9;
+  --terminal-bg: #061310;
+  --terminal-fg: #d5f3e6;
+}
+
+[data-theme="orchid"] {
+  --bg-canvas: #191323;
+  --bg-sidebar: #2a1937;
+  --bg-surface: #30203f;
+  --bg-card: #352645;
+  --bg-card-hover: #422f55;
+  --bg-input: #21182f;
+  --border: #503b62;
+  --border-subtle: #412f51;
+  --text-primary: #f6edff;
+  --text-secondary: #c8b2dc;
+  --text-muted: #af97c7;
+  --accent: #cd94ff;
+  --accent-hover: #dbb1ff;
+  --terminal-bg: #130e1b;
+  --terminal-fg: #f2e4ff;
+}
+
+[data-theme="benri-light"] {
+  --bg-canvas: #f5f7fb;
+  --bg-sidebar: #e9eef7;
+  --bg-surface: #fcfdff;
+  --bg-card: #fff;
+  --bg-card-hover: #edf2fc;
+  --bg-input: #f8faff;
+  --border: #ccd6e6;
+  --border-subtle: #dce3ef;
+  --text-primary: #182741;
+  --text-secondary: #455874;
+  --text-muted: #596b85;
+  --accent: #205cca;
+  --accent-hover: #144aa8;
+  --terminal-bg: #ffffff;
+  --terminal-fg: #1b2c48;
+}
+
+[data-theme="lagoon"] {
+  --bg-canvas: #f2f9fa;
+  --bg-sidebar: #d5eeef;
+  --bg-surface: #f8fdfd;
+  --bg-card: #fff;
+  --bg-card-hover: #e3f4f5;
+  --bg-input: #f5fbfc;
+  --border: #b3d6da;
+  --border-subtle: #c8e4e7;
+  --text-primary: #12363e;
+  --text-secondary: #365d64;
+  --text-muted: #45676f;
+  --accent: #006981;
+  --accent-hover: #00546b;
+  --terminal-bg: #fbffff;
+  --terminal-fg: #14383f;
+}
+
+[data-theme="sandstone"] {
+  --bg-canvas: #fcf7ef;
+  --bg-sidebar: #f4e4d3;
+  --bg-surface: #fffaf5;
+  --bg-card: #fffdf9;
+  --bg-card-hover: #f9ecde;
+  --bg-input: #fffbf6;
+  --border: #dfcbb7;
+  --border-subtle: #e9dacc;
+  --text-primary: #402818;
+  --text-secondary: #6f503e;
+  --text-muted: #7e604f;
+  --accent: #ad421a;
+  --accent-hover: #913210;
+  --terminal-bg: #fffaf0;
+  --terminal-fg: #3e2b21;
+}

@@ -1,27 +1,5 @@
 :root {
-  --bg-canvas: #0b0e14;
-  --bg-sidebar: #0e131c;
-  --bg-surface: #131926;
-  --bg-card: #161d2c;
-  --bg-card-hover: #1b2436;
-  --bg-input: #0d111a;
-  --border: #232d42;
-  --border-subtle: #1c2436;
-  --text-primary: #e8edf7;
-  --text-secondary: #98a6bf;
-  --text-muted: #67758f;
-  --accent: #4f8cff;
-  --accent-hover: #679eff;
-  --accent-soft: rgba(79, 140, 255, 0.14);
-  --green: #34d399;
-  --green-soft: rgba(52, 211, 153, 0.14);
-  --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.14);
-  --red: #f87171;
-  --red-soft: rgba(248, 113, 113, 0.15);
-  --purple: #a78bfa;
-  --purple-soft: rgba(167, 139, 250, 0.14);
-  --gray-soft: rgba(148, 163, 184, 0.14);
+  accent-color: var(--accent);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
 }
@@ -74,11 +52,11 @@ select {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #28334a;
+  background: var(--scroll-thumb);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #374666;
+  background: color-mix(in srgb, var(--text-secondary) 50%, transparent);
 }
 
 /* Layout */
@@ -129,9 +107,10 @@ select {
 .brand-tag {
   font-size: 9px;
   font-weight: 500;
+  line-height: 14px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
   padding: 1px 5px;
   border-radius: 4px;
@@ -176,15 +155,15 @@ select {
 }
 .dot-green {
   background: var(--green);
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.5);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--green) 50%, transparent);
 }
 .dot-amber {
   background: var(--amber);
-  box-shadow: 0 0 8px rgba(251, 191, 36, 0.5);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--amber) 50%, transparent);
 }
 .dot-red {
   background: var(--red);
-  box-shadow: 0 0 8px rgba(248, 113, 113, 0.55);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--red) 55%, transparent);
 }
 .dot-blue {
   background: var(--accent);
@@ -219,7 +198,7 @@ select {
 }
 .badge-blue {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .badge-purple {
   background: var(--purple-soft);
@@ -257,12 +236,12 @@ select {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .btn-danger {
   color: var(--red);
-  border-color: rgba(248, 113, 113, 0.35);
+  border-color: var(--red-border);
 }
 
 .btn-sm {
@@ -330,15 +309,15 @@ select {
 }
 
 .banner-error {
-  background: rgba(248, 113, 113, 0.1);
-  border-color: rgba(248, 113, 113, 0.35);
-  color: #fecaca;
+  background: var(--red-soft);
+  border-color: var(--red-border);
+  color: var(--red);
 }
 
 .banner-warn {
-  background: rgba(251, 191, 36, 0.1);
-  border-color: rgba(251, 191, 36, 0.35);
-  color: #fde68a;
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
 }
 
 .banner-body {
@@ -471,11 +450,11 @@ select {
 }
 
 .workspace-card.attention {
-  border-color: rgba(251, 191, 36, 0.55);
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
 }
 
 .workspace-card.review {
-  border-color: rgba(52, 211, 153, 0.5);
+  border-color: color-mix(in srgb, var(--green) 50%, transparent);
 }
 
 .workspace-card[aria-current="location"] {
@@ -546,7 +525,7 @@ select {
   font-size: 12px;
   line-height: 21px;
   font-weight: 600;
-  color: #8bb5ff;
+  color: var(--accent-text);
   background: var(--accent-soft);
   border-radius: 5px;
   padding: 0 6px;
@@ -583,7 +562,7 @@ select {
 }
 
 .workspace-status {
-  color: #bca9ff;
+  color: var(--purple);
 }
 
 .workspace-status span::first-letter {
@@ -659,18 +638,18 @@ select {
 .workspace-remove-btn:hover:not(:disabled) {
   color: var(--red);
   background: var(--red-soft);
-  border-color: rgba(248, 113, 113, 0.35);
+  border-color: var(--red-border);
 }
 
 .workspace-remove-btn.stale {
   color: var(--red);
-  background: rgba(248, 113, 113, 0.1);
-  border-color: rgba(248, 113, 113, 0.35);
+  background: var(--red-soft);
+  border-color: var(--red-border);
   padding: 6px 10px;
 }
 
 .workspace-remove-btn.stale:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.22);
+  background: color-mix(in srgb, var(--red) 22%, transparent);
   border-color: var(--red);
 }
 
@@ -720,7 +699,7 @@ select {
 
 .workspace-containers-panel {
   padding: 10px 17px;
-  background: #101622;
+  background: var(--bg-surface);
   border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-wrap: wrap;
@@ -753,7 +732,7 @@ select {
 }
 
 .session-row:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--bg-card-hover);
 }
 
 .session-identity {
@@ -845,8 +824,8 @@ select {
 
 .session-remove:hover:not(:disabled) {
   color: var(--red);
-  border-color: rgba(248, 113, 113, 0.35);
-  background: rgba(248, 113, 113, 0.08);
+  border-color: var(--red-border);
+  background: var(--red-soft);
 }
 
 .workspace-card[data-compact="false"] .session-identity,
@@ -940,7 +919,7 @@ tr:last-child td {
 }
 
 tbody tr:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--bg-card-hover);
 }
 
 .cell-primary {
@@ -1018,7 +997,7 @@ tbody tr:hover {
 
 .field select {
   background: var(--bg-input);
-  border: 1px solid #303b50;
+  border: 1px solid var(--border-hover);
   border-radius: 7px;
   padding: 8px 10px;
   min-width: 0;
@@ -1109,12 +1088,12 @@ tbody tr:hover {
 
 .test-result.ok {
   background: var(--green-soft);
-  border-color: rgba(52, 211, 153, 0.35);
+  border-color: var(--green-border);
 }
 
 .test-result.fail {
   background: var(--red-soft);
-  border-color: rgba(248, 113, 113, 0.35);
+  border-color: var(--red-border);
 }
 
 .gomind-auth-card {
@@ -1130,8 +1109,8 @@ tbody tr:hover {
 }
 
 .gomind-auth-card.connected {
-  border-color: rgba(52, 211, 153, 0.35);
-  background: rgba(52, 211, 153, 0.06);
+  border-color: var(--green-border);
+  background: var(--green-soft);
 }
 
 .gomind-auth-info {
@@ -1269,7 +1248,7 @@ label.account-row {
 .account-row:has(> .account-selected),
 .account-row:has(input:checked) {
   background: var(--accent-soft);
-  border-color: rgba(103, 158, 255, 0.55);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .account-name {
@@ -1291,8 +1270,8 @@ label.account-row {
   padding: 1px 5px;
   gap: 3px;
   border-radius: 4px;
-  background: #c5daff;
-  color: #14284a;
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 10.5px;
   font-weight: 650;
 }
@@ -1336,7 +1315,7 @@ label.account-row {
 
 .segmented button:hover {
   color: var(--text-primary);
-  border-color: #354463;
+  border-color: var(--border-hover);
 }
 
 .segmented button[aria-pressed="true"] {
@@ -1434,7 +1413,7 @@ label.account-row {
 
 .btn:hover:not(:disabled) {
   background: var(--bg-card-hover);
-  border-color: #354463;
+  border-color: var(--border-hover);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -1464,7 +1443,7 @@ label.account-row {
   overflow: auto;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: #070a10;
+  background: var(--terminal-bg);
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.45;
@@ -1512,7 +1491,7 @@ label.account-row {
 .drawer-meta {
   padding: 9px 18px;
   border-bottom: 1px solid var(--border-subtle);
-  background: #0c1018;
+  background: var(--bg-input);
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -1525,11 +1504,11 @@ label.account-row {
   overflow: auto;
   margin: 0;
   padding: 14px 18px;
-  background: #070a10;
+  background: var(--terminal-bg);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
-  color: #dbe6fa;
+  color: var(--terminal-fg);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1588,7 +1567,7 @@ label.account-row {
 }
 
 .filter-pill:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--gray-soft);
   color: var(--text-primary);
 }
 
@@ -1599,17 +1578,17 @@ label.account-row {
 }
 
 .filter-pill.warn:not(.active) {
-  border-color: rgba(245, 158, 11, 0.4);
+  border-color: var(--amber-border);
   color: var(--amber);
 }
 
 .filter-pill.purple:not(.active) {
-  border-color: rgba(168, 85, 247, 0.4);
+  border-color: color-mix(in srgb, var(--purple) 40%, transparent);
   color: var(--purple);
 }
 
 .filter-pill.review:not(.active) {
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: var(--green-border);
   color: var(--green);
 }
 
@@ -1664,11 +1643,11 @@ label.account-row {
 }
 
 .workspace-card.idle-warn {
-  border-color: rgba(245, 158, 11, 0.35);
+  border-color: var(--amber-border);
 }
 
 .workspace-card.stale-warn {
-  border-color: rgba(168, 85, 247, 0.35);
+  border-color: color-mix(in srgb, var(--purple) 35%, transparent);
 }
 
 .task-status-wrap {
@@ -1679,7 +1658,7 @@ label.account-row {
 }
 
 .task-status-select {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--gray-soft);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 1px 6px;
@@ -1703,7 +1682,7 @@ label.account-row {
 
 .workspace-task-panel {
   border-top: 1px solid var(--border-subtle);
-  background: rgba(10, 14, 22, 0.55);
+  background: color-mix(in srgb, var(--bg-canvas) 55%, var(--bg-card));
   padding: 10px 16px;
   display: flex;
   flex-direction: column;
@@ -1776,7 +1755,7 @@ label.account-row {
 .field input[type="email"],
 .field input[type="number"] {
   background: var(--bg-input);
-  border: 1px solid #303b50;
+  border: 1px solid var(--border-hover);
   border-radius: 7px;
   padding: 8px 10px;
   min-width: 0;
@@ -1821,8 +1800,8 @@ label.account-row {
   padding: 6px 12px;
   font-size: 11.5px;
   color: var(--red);
-  background: rgba(248, 113, 113, 0.08);
-  border-top: 1px solid rgba(248, 113, 113, 0.25);
+  background: var(--red-soft);
+  border-top: 1px solid color-mix(in srgb, var(--red) 25%, transparent);
 }
 
 /* Task workflow editor */
@@ -1837,11 +1816,11 @@ label.account-row {
 .workflow-yaml-editor {
   width: 100%;
   height: clamp(280px, 100vh - 360px, 680px);
-  background: #070a10;
+  background: var(--terminal-bg);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 9px 10px;
-  color: #dbe6fa;
+  color: var(--terminal-fg);
   font-size: 12.5px;
   line-height: 1.45;
   resize: vertical;

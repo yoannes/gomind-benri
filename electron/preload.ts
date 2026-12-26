@@ -20,6 +20,7 @@ import type {
 } from '../src/shared/types';
 
 const api: BenriApi = {
+  setWindowTheme: (id) => ipcRenderer.send('window:theme', id),
   githubStatus: (id, workspace) => ipcRenderer.invoke('github:status', id, workspace),
   githubConnect: (id, repository, level, prior) =>
     ipcRenderer.invoke('github:connect', id, repository, level, prior),
@@ -254,6 +255,7 @@ const api: BenriApi = {
 };
 
 const setupTerminal: SetupTerminalApi = {
+  themeId: process.argv.find((arg) => arg.startsWith('--benri-theme='))?.split('=')[1],
   onStatus: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, state: SetupTerminalState) =>
       callback(state);

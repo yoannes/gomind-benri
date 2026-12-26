@@ -8,7 +8,6 @@
   min-height: 0;
   background: var(--bg-canvas);
   color: var(--text-primary);
-  color-scheme: dark;
   overflow: hidden;
 }
 
@@ -123,8 +122,8 @@
 
 .chat-bubble {
   border-radius: 16px 16px 4px 16px;
-  background: #1d304e;
-  color: #eff5ff;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-card));
+  color: var(--text-primary);
   padding: 10px 15px;
   white-space: pre-wrap;
 }
@@ -132,8 +131,8 @@
 .chat-bubble-quote {
   margin: 0 0 8px;
   padding-left: 10px;
-  border-left: 2px solid #6b8cc2;
-  color: #bfd4f5;
+  border-left: 2px solid var(--focus-border);
+  color: color-mix(in srgb, var(--text-primary) 80%, var(--accent));
   font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -189,7 +188,7 @@
   margin-top: 3px;
 }
 .chat-log a {
-  color: #8ab5ff;
+  color: var(--accent-text);
   text-underline-offset: 3px;
 }
 .chat-log a:hover {
@@ -214,7 +213,7 @@
   background: var(--gray-soft);
   padding: 2px 5px;
   border-radius: 5px;
-  color: #c7d8f3;
+  color: var(--text-primary);
 }
 .chat-markdown a code {
   color: inherit;
@@ -267,10 +266,10 @@
   margin-right: 8px;
 }
 .chat-failed {
-  color: #ff8989;
+  color: var(--red);
 }
 .chat-running {
-  color: #8bb5ff;
+  color: var(--accent-text);
 }
 .chat-warn {
   color: var(--amber);
@@ -298,7 +297,7 @@
 
 .chat-progress {
   margin-top: 18px;
-  color: #98baff;
+  color: var(--accent-text);
   font-size: 13px;
   font-weight: 500;
 }
@@ -355,7 +354,7 @@
 .chat-panel .chat-limit button {
   min-height: 26px;
   padding-inline: 7px;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .chat-panel .chat-limit button:disabled {
@@ -380,7 +379,7 @@
 .chat-composer {
   padding: 13px 13px 10px 16px;
   border-radius: 18px;
-  border: 1px solid #30405a;
+  border: 1px solid var(--border-hover);
   background: var(--bg-card);
   box-shadow:
     inset 0 1px 0 #ffffff05,
@@ -389,8 +388,8 @@
 }
 
 .chat-composer:focus-within {
-  border-color: #5178b8;
-  box-shadow: 0 0 0 3px #4f8cff12;
+  border-color: var(--focus-border);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .chat-editor .chat-editor-content {
@@ -420,7 +419,7 @@
 .chat-editor .chat-editor-content blockquote {
   margin: 4px 0 10px;
   padding: 2px 0 2px 12px;
-  border-left: 2px solid #4c5e7a;
+  border-left: 2px solid var(--border-hover);
   color: var(--text-secondary);
 }
 
@@ -468,7 +467,7 @@
   background: var(--gray-soft);
   padding: 1px 5px;
   border-radius: 5px;
-  color: #c7d8f3;
+  color: var(--text-primary);
 }
 
 .chat-editor .chat-editor-content pre {
@@ -500,7 +499,7 @@
   align-items: center;
   gap: 6px;
   padding: 6px 11px;
-  border: 1px solid #3c4f6e;
+  border: 1px solid var(--border-hover);
   border-radius: 9px;
   background: var(--bg-card);
   color: var(--text-primary);
@@ -515,7 +514,7 @@
 
 .chat-selection-quote:hover {
   background: var(--bg-card-hover);
-  border-color: #5178b8;
+  border-color: var(--focus-border);
 }
 
 .chat-selection-quote:focus-visible {
@@ -579,17 +578,22 @@
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: radial-gradient(120% 100% at 50% 0%, #90b7ff, #508cff 54%, #3872e8);
-  color: white;
+  background: radial-gradient(
+    120% 100% at 50% 0%,
+    var(--accent-hover),
+    var(--accent) 54%,
+    color-mix(in srgb, var(--accent) 90%, black)
+  );
+  color: var(--on-accent);
   box-shadow:
     inset 0 1px 0 #ffffff38,
-    0 1px 3px #1b55c252;
+    0 1px 3px var(--accent-border);
 }
 
 .chat-panel .chat-send:disabled {
   cursor: default;
-  background: #2c3951;
-  color: #99a9c4;
+  background: var(--border);
+  color: var(--text-secondary);
   box-shadow: none;
 }
 
@@ -646,7 +650,13 @@
   }
   .chat-progress span {
     background:
-      linear-gradient(100deg, #98baff 35%, #e6f0ff 50%, #98baff 65%) 150% center / 200% 100%;
+      linear-gradient(
+        100deg,
+        var(--accent-text) 35%,
+        var(--text-primary) 50%,
+        var(--accent-text) 65%
+      )
+      150% center / 200% 100%;
     background-clip: text;
     color: transparent;
     animation: chat-shimmer 2.2s linear infinite;

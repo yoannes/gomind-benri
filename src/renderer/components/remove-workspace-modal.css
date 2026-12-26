@@ -68,12 +68,12 @@
 }
 
 .remove-workspace-option:hover {
-  border-color: var(--border-hover, #3a465c);
+  border-color: var(--border-hover);
 }
 
 .remove-workspace-option.highlight {
-  border-color: rgba(251, 191, 36, 0.7);
-  background: rgba(251, 191, 36, 0.08);
+  border-color: color-mix(in srgb, var(--amber) 70%, transparent);
+  background: var(--amber-soft);
 }
 
 .remove-workspace-option input[type="checkbox"] {

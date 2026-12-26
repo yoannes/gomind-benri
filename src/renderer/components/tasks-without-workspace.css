@@ -24,7 +24,7 @@
 }
 
 .tasks-without-workspace .pill-count {
-  color: #8bb5ff;
+  color: var(--accent-text);
   opacity: 1;
 }
 
@@ -194,9 +194,9 @@
   min-width: 0;
   padding: 3px 7px;
   gap: 4px;
-  color: #9abcff;
+  color: var(--accent-text);
   background: var(--accent-soft);
-  border-color: #4f8cff52;
+  border-color: var(--accent-border);
 }
 
 .task-workspace-create span {
@@ -244,7 +244,7 @@
 }
 
 .btn.task-workspace-create:hover:not(:disabled) {
-  background: #4f8cff38;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
   border-color: var(--accent);
   color: var(--text-primary);
 }

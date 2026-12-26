@@ -271,7 +271,7 @@
   min-height: 0;
   font-size: 13px;
   padding: 18px 20px;
-  background: #090d14;
+  background: var(--terminal-bg);
 }
 
 .terminal-page .terminal-shortcuts {

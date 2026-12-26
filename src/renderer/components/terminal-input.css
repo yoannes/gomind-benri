@@ -4,7 +4,7 @@
 
 .terminal-input-bar {
   padding: 8px 16px 12px;
-  background: #090d14;
+  background: var(--terminal-bg);
 }
 
 .terminal-field,
@@ -29,8 +29,8 @@
 }
 
 .terminal-field:focus-within {
-  border-color: #5178b8;
-  box-shadow: 0 0 0 3px #4f8cff12;
+  border-color: var(--focus-border);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .terminal-field:has(input:disabled) {
@@ -39,7 +39,7 @@
 
 .terminal-input-bar[data-direct="true"] .terminal-field {
   color: var(--green);
-  border-color: #337869;
+  border-color: var(--green-border);
 }
 
 .terminal-field input {
@@ -87,7 +87,7 @@
 
 .terminal-field .terminal-submit {
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   min-width: 78px;
   font-weight: 600;
   height: 29px;
@@ -132,8 +132,8 @@
 }
 
 .terminal-input-error {
-  color: #ff9292;
-  background: #090d14;
+  color: var(--red);
+  background: var(--terminal-bg);
   font-size: 12px;
   padding: 8px 18px;
   max-height: 90px;

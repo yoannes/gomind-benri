@@ -4,6 +4,8 @@ import { Terminal } from '@xterm/xterm';
 import { type Ref, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import '@xterm/xterm/css/xterm.css';
 import type { TerminalInput, TerminalInputResult } from '../../shared/types';
+import { terminalTheme } from '../terminal-theme';
+import { useTheme } from '../theme';
 import './xterm-view.css';
 
 export interface XtermViewHandle {
@@ -23,30 +25,6 @@ interface Props {
   onError?: (message: string | null) => void;
 }
 
-const TERMINAL_THEME = {
-  background: '#070a10',
-  foreground: '#dbe6fa',
-  cursor: '#679eff',
-  cursorAccent: '#070a10',
-  selectionBackground: 'rgba(103, 158, 255, 0.32)',
-  black: '#1c2333',
-  red: '#f87171',
-  green: '#34d399',
-  yellow: '#fbbf24',
-  blue: '#60a5fa',
-  magenta: '#c084fc',
-  cyan: '#22d3ee',
-  white: '#dbe6fa',
-  brightBlack: '#64748b',
-  brightRed: '#fca5a5',
-  brightGreen: '#6ee7b7',
-  brightYellow: '#fde68a',
-  brightBlue: '#93c5fd',
-  brightMagenta: '#d8b4fe',
-  brightCyan: '#67e8f9',
-  brightWhite: '#f8fafc',
-};
-
 const TERMINAL_FONT_FAMILY =
   '"MesloLGS NF", "JetBrainsMono Nerd Font", "Hack Nerd Font", "FiraCode Nerd Font", "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace';
 
@@ -59,6 +37,7 @@ export function XtermView({
   onError,
   ref,
 }: Props) {
+  const { theme } = useTheme();
   const hostRef = useRef<HTMLElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -66,8 +45,8 @@ export function XtermView({
   const interceptOscLinks = !!onLink;
 
   // Keep latest props accessible inside xterm callbacks without recreating the terminal instance.
-  const stateRef = useRef({ subId, interactive, sendInput, onLink, onError });
-  stateRef.current = { subId, interactive, sendInput, onLink, onError };
+  const stateRef = useRef({ subId, interactive, sendInput, onLink, onError, theme });
+  stateRef.current = { subId, interactive, sendInput, onLink, onError, theme };
 
   // Serialize outgoing keystrokes per live subscription so rapid typing/pasting never drops keys
   // or races against the single-flight guard in RelayManager.
@@ -174,6 +153,11 @@ export function XtermView({
     },
   }));
 
+  // Keep scrollback, focus and the live PTY intact when the palette changes.
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = terminalTheme(theme);
+  }, [theme]);
+
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
@@ -195,7 +179,7 @@ export function XtermView({
       fontSize: 12.5,
       lineHeight: 1.32,
       allowProposedApi: false,
-      theme: TERMINAL_THEME,
+      theme: terminalTheme(stateRef.current.theme),
       macOptionIsMeta: true,
       linkHandler: interceptOscLinks ? { activate: openLink } : undefined,
     });
