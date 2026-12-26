@@ -20,8 +20,10 @@ pub(super) struct StreamParserState {
     pub(super) emitted_assistant: bool,
     pub(super) emitted_system: bool,
     pub(super) had_denial_or_error: bool,
+    pub(super) missing_conversation: bool,
     pub(super) claude_limit: Option<rate_limit::Rejection>,
     pub(super) used_tools: bool,
+    agy_conversation_seen: bool,
     agy_text_by_step: HashMap<String, String>,
     agy_last_flush: HashMap<String, Instant>,
     agy_flushed_text: HashMap<String, String>,
@@ -38,14 +40,29 @@ impl StreamParserState {
             emitted_assistant: false,
             emitted_system: false,
             had_denial_or_error: false,
+            missing_conversation: false,
             claude_limit: None,
             used_tools: false,
+            agy_conversation_seen: false,
             agy_text_by_step: HashMap::new(),
             agy_last_flush: HashMap::new(),
             agy_flushed_text: HashMap::new(),
             mcp_servers: None,
             mcp_listed: false,
         }
+    }
+
+    fn session_id(&mut self, provider: &str, value: &Value) -> Option<String> {
+        if provider == "antigravity" {
+            // --resume takes the conversation ID. A later process/session ID
+            // must not replace it, even if the IDs arrived in separate events.
+            let id = agy_conversation_id(value);
+            self.agy_conversation_seen |= id.is_some();
+            if self.agy_conversation_seen {
+                return id;
+            }
+        }
+        extract_provider_session_id(value)
     }
 
     pub(super) fn flush_pending_agy(&mut self) -> Vec<TranscriptLogEvent> {
@@ -106,6 +123,47 @@ fn extract_provider_session_id(v: &Value) -> Option<String> {
         })
 }
 
+fn agy_conversation_id(v: &Value) -> Option<String> {
+    [v, &v["init"], &v["step_update"], &v["result"]]
+        .into_iter()
+        .find_map(|item| {
+            non_empty_str(item.get("conversation_id"))
+                .or_else(|| non_empty_str(item.get("conversationId")))
+        })
+}
+
+// The CLI can report the same refusal in stream-json or on stderr. Only the
+// exact rejected resume ID is safe to retry, never a tool's "not found" error.
+pub(super) fn missing_agy_conversation(sid: &str, message: &str) -> bool {
+    if sid.trim().is_empty() || sid.contains(['\n', '\r', '"']) {
+        return false;
+    }
+    let expected = format!("conversation \"{sid}\" not found");
+    strip_ansi(message).lines().any(|line| {
+        let line = line.trim();
+        let detail = line.strip_prefix("Error: ").unwrap_or(line);
+        detail == expected
+    })
+}
+
+// Defer the notice until the worker has exited and we know whether the
+// prompt can be recovered. Stderr warnings and later events must not mask it.
+pub(super) fn defer_missing_conversation(
+    state: &mut StreamParserState,
+    chunk: &mut ParsedStreamChunk,
+    sid: &str,
+) {
+    chunk.events.retain(|event| {
+        let missing = event.role.as_deref() == Some("system")
+            && event
+                .text
+                .as_deref()
+                .is_some_and(|text| missing_agy_conversation(sid, text));
+        state.missing_conversation |= missing;
+        !missing
+    });
+}
+
 fn summarize_codex_item_name(item: &Value) -> String {
     match item.get("type").and_then(|v| v.as_str()).unwrap_or("") {
         "command_execution" => "shell".to_string(),
@@ -146,7 +204,7 @@ pub(super) fn parse_agent_stream_line_stateful(
         return out;
     };
 
-    out.session_id = extract_provider_session_id(&v);
+    out.session_id = state.session_id(provider, &v);
 
     // Antigravity (`agy --output-format stream-json`) uses top-level `"event": "init" | "step_update" | "result" | "error"`.
     if let Some(agy_event) = v.get("event").and_then(|e| e.as_str()) {
@@ -421,7 +479,7 @@ fn parse_agy_result(
         }
     }
     parse_agy_denied_actions(out, res, now);
-    parse_agy_result_status(out, res, now);
+    parse_agy_result_status(out, res, state.missing_conversation, now);
 }
 
 fn parse_agy_denied_actions(out: &mut ParsedStreamChunk, res: &Value, now: f64) {
@@ -455,10 +513,14 @@ fn parse_agy_denied_actions(out: &mut ParsedStreamChunk, res: &Value, now: f64) 
     push_system_message(out, detail, now);
 }
 
-fn parse_agy_result_status(out: &mut ParsedStreamChunk, res: &Value, now: f64) {
+fn parse_agy_result_status(out: &mut ParsedStreamChunk, res: &Value, missing: bool, now: f64) {
     let status = non_empty_str(res.get("status"));
     let err_msg = non_empty_str(res.get("error").and_then(|e| e.get("message")))
         .or_else(|| non_empty_str(res.get("error")));
+    // A trailing ERROR status can repeat an earlier, more specific rejection.
+    if missing && err_msg.is_none() && status.as_deref() == Some("ERROR") {
+        return;
+    }
     let status_bad = status
         .as_deref()
         .map(|s| !s.eq_ignore_ascii_case("SUCCESS") && !s.eq_ignore_ascii_case("OK"))

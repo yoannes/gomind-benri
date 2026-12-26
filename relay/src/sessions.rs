@@ -25,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(test)]
 use transcript::parse_agent_stream_line;
-use transcript::{parse_agent_stream_line_stateful, StreamParserState};
+use transcript::{defer_missing_conversation, parse_agent_stream_line_stateful, StreamParserState};
 
 pub const AGENT_PREFIX: &str = "benri-agent-";
 pub const TERMINAL_PREFIX: &str = "benri-term-";
@@ -813,6 +813,7 @@ fn record_agent_output(
     dir: &Path,
     meta: &mut SessionMeta,
     provider: &str,
+    resume_id: Option<&str>,
     turn_id: u64,
     pipe: impl Read,
 ) -> StreamParserState {
@@ -820,7 +821,12 @@ fn record_agent_output(
     let reader = BufReader::new(pipe);
     for line in reader.lines().map_while(Result::ok) {
         append_raw_line(dir, "stdout", &line);
-        let parsed = parse_agent_stream_line_stateful(provider, &line, &mut stream_state);
+        let mut parsed = parse_agent_stream_line_stateful(provider, &line, &mut stream_state);
+        if provider == "antigravity" && parsed.emitted_system_text {
+            if let Some(sid) = resume_id {
+                defer_missing_conversation(&mut stream_state, &mut parsed, sid);
+            }
+        }
         let mut meta_dirty = false;
         if let Some(sid) = parsed.session_id {
             if meta.provider_session_id.as_deref() != Some(sid.as_str()) {
@@ -868,6 +874,22 @@ fn record_agent_output(
     stream_state
 }
 
+fn record_system_message(dir: &Path, meta: &mut SessionMeta, message: String) {
+    let _ = append_jsonl(
+        &events_path(dir),
+        &TranscriptLogEvent {
+            ts: unix_ts_secs(),
+            kind: "message".to_string(),
+            id: None,
+            role: Some("system".to_string()),
+            text: Some(message.clone()),
+            name: None,
+            state: None,
+        },
+    );
+    meta.last_reply = Some(message);
+}
+
 fn maybe_record_turn_error(
     dir: &Path,
     meta: &mut SessionMeta,
@@ -876,6 +898,14 @@ fn maybe_record_turn_error(
     stderr_tail: &str,
     stream_state: &mut StreamParserState,
 ) {
+    if stream_state.missing_conversation {
+        record_system_message(
+            dir,
+            meta,
+            "Antigravity couldn't resume this chat. Check the work so far before sending another message.".into(),
+        );
+        return;
+    }
     if stream_state.emitted_assistant || stream_state.emitted_system {
         return;
     }
@@ -889,19 +919,7 @@ fn maybe_record_turn_error(
     };
     if let Some(msg) = err_msg {
         stream_state.emitted_system = true;
-        let _ = append_jsonl(
-            &events_path(dir),
-            &TranscriptLogEvent {
-                ts: unix_ts_secs(),
-                kind: "message".to_string(),
-                id: None,
-                role: Some("system".to_string()),
-                text: Some(msg.clone()),
-                name: None,
-                state: None,
-            },
-        );
-        meta.last_reply = Some(msg);
+        record_system_message(dir, meta, msg);
     }
 }
 
@@ -1124,7 +1142,16 @@ fn run_agent_worker(dir: &Path) {
             let wait = scope.spawn(|| queue::wait_for_turn(dir, &turn, &mut child));
             let stream = stdout.map_or_else(
                 || StreamParserState::new(turn_counter),
-                |pipe| record_agent_output(dir, &mut meta, &spec.provider, turn_counter, pipe),
+                |pipe| {
+                    record_agent_output(
+                        dir,
+                        &mut meta,
+                        &spec.provider,
+                        spec.resume_session_id.as_deref(),
+                        turn_counter,
+                        pipe,
+                    )
+                },
             );
             (stream, wait.join().ok().and_then(Result::ok))
         });
@@ -1168,19 +1195,7 @@ fn run_agent_worker(dir: &Path) {
 }
 
 fn record_worker_failure(dir: &Path, meta: &mut SessionMeta, message: &str, code: i32) {
-    let _ = append_jsonl(
-        &events_path(dir),
-        &TranscriptLogEvent {
-            ts: unix_ts_secs(),
-            kind: "message".to_string(),
-            id: None,
-            role: Some("system".to_string()),
-            text: Some(message.to_string()),
-            name: None,
-            state: None,
-        },
-    );
-    meta.last_reply = Some(message.to_string());
+    record_system_message(dir, meta, message.to_string());
     meta.state = "exited".to_string();
     meta.exit_code = Some(code);
     meta.pid = None;
@@ -2119,16 +2134,11 @@ fn build_account_handoff_prompt(dir: &Path, new_message: &str, account_switched:
 
 fn is_missing_resume_session(provider: &str, sid: &str, error_text: &str) -> bool {
     let lower = error_text.to_ascii_lowercase();
-    let sid_lower = sid.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return false;
     }
     match provider {
-        "antigravity" => {
-            lower.contains("conversation")
-                && lower.contains("not found")
-                && (sid_lower.is_empty() || lower.contains(&sid_lower))
-        }
+        "antigravity" => transcript::missing_agy_conversation(sid, error_text),
         "claude" => {
             lower.contains("no conversation found")
                 || (lower.contains("session") && lower.contains("not found"))
@@ -2167,14 +2177,16 @@ fn try_missing_resume_handoff(
     let Some(sid) = spec.resume_session_id.as_deref() else {
         return Ok(false);
     };
-    let error_text = if !stderr.trim().is_empty() {
+    // Antigravity stream errors are classified against the requested ID as
+    // they arrive. Never infer a new rejection from a previous turn's reply.
+    let error_text = if spec.provider == "antigravity" || !stderr.trim().is_empty() {
         stderr
     } else if stream.emitted_system {
         meta.last_reply.as_deref().unwrap_or("")
     } else {
         ""
     };
-    if !is_missing_resume_session(&spec.provider, sid, error_text) {
+    if !stream.missing_conversation && !is_missing_resume_session(&spec.provider, sid, error_text) {
         return Ok(false);
     }
     let entries = read_agent_entries(dir);
@@ -2184,6 +2196,13 @@ fn try_missing_resume_handoff(
     meta.provider_session_id = None;
     meta.turn_id = Some(random_hex(16));
     meta.updated_at = unix_ts_secs();
+    if spec.provider == "antigravity" {
+        record_system_message(
+            dir,
+            meta,
+            "Antigravity couldn't resume this chat. Continuing with recent messages.".into(),
+        );
+    }
     write_json_atomic(&meta_path(dir), meta)?;
     Ok(true)
 }
@@ -3131,7 +3150,7 @@ mod tests {
             updated_at: now,
         };
         let stdout = std::io::Cursor::new(lines.join("\n"));
-        record_agent_output(dir, &mut meta, "claude", 1, stdout);
+        record_agent_output(dir, &mut meta, "claude", None, 1, stdout);
         read_agent_entries(dir)
     }
 
@@ -4003,10 +4022,40 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_handoff_when_provider_reports_missing_resume_session() {
-        let dir = std::env::temp_dir().join(format!("benri-test-missing-sid-{}", random_hex(6)));
-        fs::create_dir_all(&dir).unwrap();
+    fn antigravity_prefers_conversation_ids_across_stream_events() {
+        let mut stream = StreamParserState::new(1);
+        for (line, expected) in [
+            (
+                r#"{"event":"init","session_id":"process","init":{"conversation_id":"chat"}}"#,
+                Some("chat"),
+            ),
+            (r#"{"event":"step_update","thread_id":"other"}"#, None),
+            (
+                r#"{"event":"result","result":{"session_id":"process","conversationId":"chat"}}"#,
+                Some("chat"),
+            ),
+        ] {
+            let parsed = parse_agent_stream_line_stateful("antigravity", line, &mut stream);
+            assert_eq!(parsed.session_id.as_deref(), expected);
+        }
+    }
 
+    #[test]
+    fn antigravity_requires_an_exact_missing_conversation_error() {
+        let matches = |msg| is_missing_resume_session("antigravity", "chat", msg);
+        assert!(matches(
+            "warning\nError: \x1b[31mconversation \"chat\" not found\x1b[0m"
+        ));
+        assert!(!matches(r#"tool not found for conversation "chat""#));
+        assert!(!matches(r#"conversation "chat-other" not found"#));
+        assert!(!matches(
+            r#"conversation "chat" not found in search results"#
+        ));
+        assert!(!matches("conversation\nchat\nnot found"));
+    }
+
+    #[test]
+    fn recognizes_provider_resume_errors() {
         assert!(is_missing_resume_session(
             "antigravity",
             "00000000-0000-4000-8000-000000000099",
@@ -4027,7 +4076,11 @@ mod tests {
             "00000000-0000-4000-8000-000000000099",
             "network timeout",
         ));
+    }
 
+    fn missing_resume_fixture() -> (PathBuf, SessionMeta, AgentTurnSpec) {
+        let dir = std::env::temp_dir().join(format!("benri-test-missing-sid-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
         for (role, text) in [
             ("user", "Check task DEMO-1"),
             ("assistant", "All checks passed."),
@@ -4049,7 +4102,7 @@ mod tests {
         }
 
         let now = unix_ts_secs();
-        let mut meta = SessionMeta {
+        let meta = SessionMeta {
             id: "benri-agent-missing1".to_string(),
             kind: "agent".to_string(),
             provider: Some("antigravity".to_string()),
@@ -4073,7 +4126,7 @@ mod tests {
             created_at: now,
             updated_at: now,
         };
-        let mut spec = AgentTurnSpec {
+        let spec = AgentTurnSpec {
             prompt: "are we done here?".to_string(),
             provider: "antigravity".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4085,7 +4138,12 @@ mod tests {
             system_prompt: None,
             gomind_mcp_url: None,
         };
+        (dir, meta, spec)
+    }
 
+    #[test]
+    fn falls_back_to_handoff_when_provider_reports_missing_resume_session() {
+        let (dir, mut meta, mut spec) = missing_resume_fixture();
         // Never retries if assistant output or tools already ran.
         let mut used_tools_stream = StreamParserState::new(1);
         used_tools_stream.used_tools = true;
@@ -4127,6 +4185,46 @@ mod tests {
         )
         .unwrap());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovers_from_streamed_antigravity_rejection_despite_other_diagnostics() {
+        let (dir, mut meta, mut spec) = missing_resume_fixture();
+        // A warning on stderr and a generic final status must not mask the
+        // stream rejection or leak the rejected ID into the user-facing log.
+        let output = concat!(
+            r#"{"event":"error","error":{"message":"conversation \"00000000-0000-4000-8000-000000000099\" not found"}}"#,
+            "\n",
+            r#"{"event":"result","result":{"status":"ERROR"}}"#,
+        );
+        let mut stream = record_agent_output(
+            &dir,
+            &mut meta,
+            &spec.provider,
+            spec.resume_session_id.as_deref(),
+            1,
+            output.as_bytes(),
+        );
+        assert_eq!(read_agent_entries(&dir).len(), 3);
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        assert!(finish_turn(
+            &dir,
+            &mut meta,
+            &mut spec,
+            0,
+            "unrelated warning",
+            &mut stream,
+            false,
+        )
+        .unwrap());
+        let messages = read_agent_entries(&dir);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[3]["role"], "system");
+        assert!(messages[3]["text"].as_str().unwrap().contains("Continuing"));
+        assert_eq!(read_meta(&dir).unwrap().provider_session_id, None);
+        assert_eq!(spec.resume_session_id, None);
+        assert_eq!(spec.prompt.matches("are we done here?").count(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }
