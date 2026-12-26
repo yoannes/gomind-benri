@@ -241,3 +241,52 @@ it('shows a grayed-out Creating workspace item below Root and deduplicates once 
   expect(labels(atlasCreating, 'disabled')).toEqual(['', '']);
   expect(labels('ul[aria-label="Workspaces in Studio"] button[data-creating="true"]')).toEqual([]);
 });
+
+it('highlights relay updates in the sidebar card and project actions menu', () => {
+  const atlas = {
+    ...snapshot('atlas'),
+    relay: {
+      state: 'connected' as const,
+      version: '2.8.2',
+      bundledVersion: '2.9.0',
+      sha256Short: 'f8df3b3d',
+      bundledSha256Short: 'a4c873cf',
+      updateAvailable: true,
+      os: 'Linux',
+      arch: 'x86_64',
+      installAction: null,
+      error: null,
+      connectedAt: '2026-12-15T10:30:00Z',
+    },
+  };
+  const studio = {
+    ...snapshot('studio'),
+    relay: {
+      state: 'connected' as const,
+      version: '2.9.0',
+      bundledVersion: '2.9.0',
+      sha256Short: 'a4c873cf',
+      bundledSha256Short: 'a4c873cf',
+      updateAvailable: false,
+      os: 'Linux',
+      arch: 'x86_64',
+      installAction: null,
+      error: null,
+      connectedAt: '2026-12-15T10:30:00Z',
+    },
+  };
+  const labels = sidebar({ atlas, studio });
+  expect(labels('.project-relay-update')).toEqual(['Relay update']);
+  expect(labels('.project-relay-update', 'title')).toEqual([
+    'Relay update available (v2.8.2 → v2.9.0)',
+  ]);
+  expect(labels('.project-menu-toggle', 'data-update')).toEqual(['true', '']);
+  expect(labels('.project-menu[aria-label="Atlas"] .project-relay-outdated')).toEqual([
+    'Relay v2.8.2 · update',
+  ]);
+  expect(labels('.project-menu[aria-label="Atlas"] > button.project-relay-action')).toEqual([
+    'Update relay',
+    'v2.9.0',
+  ]);
+  expect(labels('.project-menu[aria-label="Studio"] > button.project-relay-action')).toEqual([]);
+});

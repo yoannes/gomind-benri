@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   Brain,
   CheckCircle2,
   ChevronRight,
@@ -24,6 +25,7 @@ import {
   type RelayStatus,
 } from '../../shared/types';
 import { formatTime } from '../format-time';
+import { needsRelayUpdate, relayUpdateLabel, relayUpdateTarget } from '../relay-update';
 import type { SettingsSection } from './ProjectSettings';
 import { ProviderIcon } from './ProviderIcon';
 import { ProjectHealthDot } from './StatusBadge';
@@ -127,19 +129,36 @@ function Accounts({
   );
 }
 
+function RelayIcon({
+  state,
+  updateNeeded,
+}: {
+  state: RelayStatus['state'];
+  updateNeeded: boolean;
+}) {
+  if (updateNeeded) return <ArrowUpCircle color="var(--amber)" />;
+  if (state === 'connected') return <CheckCircle2 color="var(--green)" />;
+  if (state === 'error' || state === 'disconnected') {
+    return <CircleAlert color={state === 'error' ? 'var(--red)' : 'var(--amber)'} />;
+  }
+  return <LoaderCircle className="spin" />;
+}
+
 function Relay({ relay }: { relay: RelayStatus }) {
   const { state, version, sha256Short, installAction, error } = relay;
+  const updateNeeded = needsRelayUpdate(relay);
   const details = ['benri-relay', version && `v${version}`, sha256Short, state, installAction];
+  const tooltip = updateNeeded
+    ? relayUpdateLabel(relay)
+    : error || details.filter(Boolean).join(' · ');
+  const versionText = state === 'connected' && version ? `v${version}` : state;
   return (
-    <span title={error || details.filter(Boolean).join(' · ')}>
-      {state === 'connected' ? (
-        <CheckCircle2 color="var(--green)" />
-      ) : state === 'error' || state === 'disconnected' ? (
-        <CircleAlert color={state === 'error' ? 'var(--red)' : 'var(--amber)'} />
-      ) : (
-        <LoaderCircle className="spin" />
-      )}
-      <span>Relay {state === 'connected' && version ? `v${version}` : state}</span>
+    <span className={updateNeeded ? 'project-relay-outdated' : undefined} title={tooltip}>
+      <RelayIcon state={state} updateNeeded={updateNeeded} />
+      <span>
+        Relay {versionText}
+        {updateNeeded ? ' · update' : ''}
+      </span>
     </span>
   );
 }
@@ -218,21 +237,40 @@ function ProjectStatus({
 }
 
 export function ProjectMenu(props: Props) {
-  const { project, gomind, onHistory, onSettings, onDelete } = props;
+  const { project, snapshot, gomind, onHistory, onSettings, onDelete } = props;
   const id = useId();
+  const relay = snapshot?.relay;
+  const relayUpdate = relay && needsRelayUpdate(relay) ? relay : null;
+  const updateTarget = relayUpdate ? relayUpdateTarget(relayUpdate) : null;
   return (
     <>
       <button
         type="button"
         className="project-menu-toggle"
+        data-update={relayUpdate ? 'true' : undefined}
         popoverTarget={id}
         aria-label={`Project actions for ${project.name}`}
-        title="Project actions"
+        title={
+          relayUpdate ? `Project actions · ${relayUpdateLabel(relayUpdate)}` : 'Project actions'
+        }
       >
         <Ellipsis size={17} />
       </button>
       <section className="project-menu" popover="auto" id={id} aria-label={project.name}>
         <ProjectStatus {...props} />
+        {relayUpdate && (
+          <button
+            type="button"
+            className="project-relay-action"
+            popoverTarget={id}
+            popoverTargetAction="hide"
+            onClick={() => onSettings('relay')}
+          >
+            <ArrowUpCircle size={15} />
+            <span>Update relay</span>
+            {updateTarget && <span className="project-relay-target mono">{updateTarget}</span>}
+          </button>
+        )}
         <button type="button" popoverTarget={id} popoverTargetAction="hide" onClick={onHistory}>
           <History size={15} />
           Session history

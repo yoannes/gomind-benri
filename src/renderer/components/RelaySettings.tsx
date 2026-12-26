@@ -16,16 +16,8 @@ import type {
   SharedRelayUpdateResult,
 } from '../../shared/types';
 import { formatTime } from '../format-time';
+import { needsRelayUpdate, relayStateBadge, relayUpdateDetail } from '../relay-update';
 import type { SettingsProps } from './use-project-settings';
-
-function stateBadge(state: RelayStatus['state']) {
-  if (state === 'connected') return { label: 'Connected', tone: 'green' };
-  if (state === 'error') return { label: 'Error', tone: 'red' };
-  if (state === 'disconnected') return { label: 'Disconnected', tone: 'gray' };
-  if (state === 'installing') return { label: 'Installing…', tone: 'blue' };
-  if (state === 'updating') return { label: 'Updating…', tone: 'blue' };
-  return { label: 'Connecting…', tone: 'blue' };
-}
 
 function relayModeDetails(project: ProjectConfig) {
   if (!project.sharedRelay) {
@@ -76,33 +68,6 @@ function capabilityRows(project: ProjectConfig, relay: RelayStatus) {
   return rows;
 }
 
-function needsRelayUpdate(relay: RelayStatus) {
-  if (relay.state !== 'connected') return false;
-  if (typeof relay.updateAvailable === 'boolean') return relay.updateAvailable;
-  const versionMismatch =
-    Boolean(relay.bundledVersion) &&
-    Boolean(relay.version) &&
-    relay.version !== relay.bundledVersion;
-  const hashMismatch =
-    Boolean(relay.bundledSha256Short) && relay.sha256Short !== relay.bundledSha256Short;
-  const missingSandbox = relay.os === 'Linux' && relay.agentSandbox !== 'bubblewrap';
-  return versionMismatch || hashMismatch || missingSandbox || !relay.mcpLogin || !relay.jobs;
-}
-
-function updateDetail(relay: RelayStatus) {
-  if (relay.bundledVersion && relay.version && relay.version !== relay.bundledVersion) {
-    return ` (running v${relay.version}, bundled v${relay.bundledVersion})`;
-  }
-  if (
-    relay.bundledSha256Short &&
-    relay.sha256Short &&
-    relay.sha256Short !== relay.bundledSha256Short
-  ) {
-    return ` (running ${relay.sha256Short}, bundled ${relay.bundledSha256Short})`;
-  }
-  return '';
-}
-
 function RelayUpdateAlert({
   project,
   relay,
@@ -116,7 +81,7 @@ function RelayUpdateAlert({
   const [feedback, setFeedback] = useState<string | null>(null);
   const isShared = Boolean(project.sharedRelay);
   const canUpdate = !isShared || Boolean(project.sharedRelay?.host);
-  const detail = updateDetail(relay);
+  const detail = relayUpdateDetail(relay);
 
   async function handlePersonalUpdate() {
     if (updating) return;
@@ -140,7 +105,7 @@ function RelayUpdateAlert({
 
   return (
     <>
-      <div className="test-result fail relay-update-alert" role="status">
+      <div className="test-result relay-update-alert" role="status">
         <div className="relay-update-alert-body">
           <AlertTriangle size={15} className="relay-update-alert-icon" />
           <div>
@@ -175,7 +140,7 @@ function RelayUpdateAlert({
 
 function RelayStatusCard({ project, relay }: { project: ProjectConfig; relay: RelayStatus }) {
   const [updateOpen, setUpdateOpen] = useState(false);
-  const badge = stateBadge(relay.state);
+  const badge = relayStateBadge(relay.state);
   const { mode, path, hostLabel } = relayModeDetails(project);
   const platform = [relay.os, relay.arch].filter(Boolean).join(' · ') || '—';
   const versionText = relay.version

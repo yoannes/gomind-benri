@@ -102,6 +102,11 @@
   gap: 4px;
 }
 
+.project-relay-update {
+  color: var(--amber);
+  font-weight: 500;
+}
+
 .sidebar-workspaces {
   list-style: none;
   margin: 4px 0 0 13px;

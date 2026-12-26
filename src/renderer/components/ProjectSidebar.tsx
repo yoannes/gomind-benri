@@ -1,4 +1,12 @@
-import { Box, FolderGit2, Pause, Play, Plus, Terminal as TerminalIcon } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Box,
+  FolderGit2,
+  Pause,
+  Play,
+  Plus,
+  Terminal as TerminalIcon,
+} from 'lucide-react';
 import { useMemo } from 'react';
 import type {
   GomindTaskInfo,
@@ -8,6 +16,7 @@ import type {
   ProjectTasksSnapshot,
 } from '../../shared/types';
 import { findParentTask, taskWorkspaceNames } from '../../shared/workflow';
+import { needsRelayUpdate, relayUpdateLabel } from '../relay-update';
 import type { Dashboard } from '../use-dashboard';
 import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
 import { AppSettings } from './AppSettings';
@@ -20,6 +29,7 @@ import './project-sidebar.css';
 
 function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; direct: boolean }) {
   const { wsCount, containerOk, containerTotal, termCount } = projectMetrics(snap);
+  const relayUpdate = snap?.relay && needsRelayUpdate(snap.relay) ? snap.relay : null;
 
   return (
     <span className="project-metrics">
@@ -37,6 +47,15 @@ function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; d
         <span className="project-metric-pill" title="Healthy / Total Containers">
           <Box size={11} />
           {snap ? `${containerOk}/${containerTotal}` : '—'}
+        </span>
+      )}
+      {relayUpdate && (
+        <span
+          className="project-metric-pill project-relay-update"
+          title={relayUpdateLabel(relayUpdate)}
+        >
+          <ArrowUpCircle size={11} />
+          Relay update
         </span>
       )}
     </span>

@@ -19,6 +19,18 @@
   background: var(--gray-soft);
 }
 
+.project-menu-toggle[data-update="true"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+
 .project-menu,
 .project-accounts {
   position: fixed;
@@ -88,6 +100,26 @@
 .project-services svg {
   width: 13px;
   height: 13px;
+}
+
+.project-relay-outdated {
+  color: var(--amber);
+}
+
+.project-menu .project-relay-action {
+  color: var(--amber);
+  background: var(--amber-soft);
+  margin-bottom: 3px;
+}
+
+.project-menu .project-relay-action:hover {
+  background: color-mix(in srgb, var(--amber) 20%, transparent);
+}
+
+.project-relay-target {
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.9;
 }
 
 .project-menu > button {
