@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   type ConnectionType,
   DEFAULT_POLL_INTERVAL_SEC,
-  type OrcaMode,
   type ProjectConfig,
   type SshConfigHost,
   type TailscalePeer,
@@ -27,23 +26,13 @@ export function useProjectFields(initial: ProjectConfig | null) {
   const [sshPort, setSshPort] = useState(initial?.sshPort ? String(initial.sshPort) : '');
   const [sshIdentityFile, setSshIdentityFile] = useState(initial?.sshIdentityFile ?? '');
   const [useTailscaleSsh, setUseTailscaleSsh] = useState(Boolean(initial?.useTailscaleSsh));
-  const [direct, setDirect] = useState(!initial || Boolean(initial.repositoryPath));
-  const [repositoryPath, setRepositoryPath] = useState(
-    initial?.repositoryPath ?? initial?.orcaRepoPath ?? ''
-  );
-  const [orcaMode, setOrcaMode] = useState<OrcaMode>(initial?.orcaMode ?? 'remote-ssh');
-  const [orcaBinaryPath, setOrcaBinaryPath] = useState(initial?.orcaBinaryPath ?? '');
-  const [orcaEnvironment, setOrcaEnvironment] = useState(initial?.orcaEnvironment ?? '');
-  const [orcaRepoId, setOrcaRepoId] = useState(initial?.orcaRepoId ?? '');
-  const [orcaRepoName, setOrcaRepoName] = useState(initial?.orcaRepoName ?? '');
-  const [orcaRepoPath, setOrcaRepoPath] = useState(initial?.orcaRepoPath ?? '');
+  const [repositoryPath, setRepositoryPath] = useState(initial?.repositoryPath ?? '');
   const [pollIntervalText, setPollIntervalText] = useState(
     String(initial?.pollIntervalSec ?? DEFAULT_POLL_INTERVAL_SEC)
   );
 
   return {
     connectionType,
-    orcaRepoPath,
     serverAddress,
     name,
     setName,
@@ -60,21 +49,8 @@ export function useProjectFields(initial: ProjectConfig | null) {
     sshIdentityFile,
     setSshIdentityFile,
     setUseTailscaleSsh,
-    direct,
-    setDirect,
     repositoryPath,
     setRepositoryPath,
-    orcaMode,
-    setOrcaMode,
-    orcaBinaryPath,
-    setOrcaBinaryPath,
-    orcaEnvironment,
-    setOrcaEnvironment,
-    orcaRepoId,
-    setOrcaRepoId,
-    setOrcaRepoName,
-    setOrcaRepoPath,
-    orcaRepoName,
   };
 }
 

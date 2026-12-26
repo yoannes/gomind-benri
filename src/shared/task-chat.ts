@@ -2,9 +2,9 @@ import { projectTarget } from './project-target';
 import type {
   GomindAuthStatus,
   GomindTaskInfo,
-  OrcaWorkspaceInfo,
   ProjectConfig,
   ProviderKind,
+  WorkspaceInfo,
 } from './types';
 
 export const taskMessageLimit = 4000;
@@ -76,7 +76,7 @@ export interface TaskChatUpdateEvent {
 // reauthentication and settings edits as long as the owner and target match.
 export function taskChatScope(
   project: ProjectConfig,
-  workspace: OrcaWorkspaceInfo,
+  workspace: WorkspaceInfo,
   task: GomindTaskInfo,
   collection: string,
   auth: GomindAuthStatus,

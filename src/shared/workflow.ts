@@ -2,10 +2,10 @@ import type {
   ContainerInfo,
   GomindTaskInfo,
   GomindUserInfo,
-  OrcaWorkspaceInfo,
   TaskLifecycleBucket,
   WorkflowConfig,
   WorkspaceAttentionKind,
+  WorkspaceInfo,
 } from './types';
 
 export { parseWorkflowYaml } from './workflow-config';
@@ -91,11 +91,9 @@ workspaceLink:
 
 workspaceCreate:
   enabled: true
-  provider: auto
   worktreeRoot: ../worktrees
   allowedStatuses: [todo, in_progress]
   baseBranch: null
-  runSetup: true
   statusAfterCreate: null
   skill:
     enabled: true
@@ -203,7 +201,7 @@ export function taskWorkspaceNames(taskId: string, config: WorkflowConfig) {
   };
 }
 
-type WorkspaceLinkFields = Pick<OrcaWorkspaceInfo, 'name' | 'branch' | 'path' | 'issueRef'>;
+type WorkspaceLinkFields = Pick<WorkspaceInfo, 'name' | 'branch' | 'path' | 'issueRef'>;
 
 export function matchTaskToWorkspace(
   task: Pick<GomindTaskInfo, 'id'>,
@@ -266,11 +264,6 @@ export function canCreateTaskWorkspace(task: GomindTaskInfo, config: WorkflowCon
   return config.workspaceCreate.allowedStatuses.some((status) => status.toLowerCase() === current);
 }
 
-export function workspaceProvider(config: WorkflowConfig, hasOrcaConfig: boolean): 'git' | 'orca' {
-  const { provider } = config.workspaceCreate;
-  return provider === 'auto' ? (hasOrcaConfig ? 'orca' : 'git') : provider;
-}
-
 export function getOpenTasksWithoutWorkspace(
   tasks: GomindTaskInfo[],
   workspaces: WorkspaceLinkFields[],
@@ -325,7 +318,7 @@ export interface WorkspaceAttentionInfo {
 }
 
 function autopilotFailureAttention(
-  autopilot: OrcaWorkspaceInfo['autopilot']
+  autopilot: WorkspaceInfo['autopilot']
 ): WorkspaceAttentionInfo | null {
   if (!autopilot || autopilot.archived) return null;
   if (autopilot.status === 'failed') {
@@ -400,8 +393,8 @@ function taskStatusAttention(
 }
 
 export function classifyWorkspaceAttention(
-  workspace: Pick<OrcaWorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
-    Partial<Pick<OrcaWorkspaceInfo, 'kind' | 'autopilot'>>,
+  workspace: Pick<WorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
+    Partial<Pick<WorkspaceInfo, 'autopilot'>>,
   task: GomindTaskInfo | null,
   linkedContainers: Pick<ContainerInfo, 'health' | 'state'>[],
   config: WorkflowConfig | null,
@@ -438,8 +431,7 @@ export function classifyWorkspaceAttention(
 }
 
 function idleAttention(
-  workspace: Pick<OrcaWorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'> &
-    Partial<Pick<OrcaWorkspaceInfo, 'kind'>>,
+  workspace: Pick<WorkspaceInfo, 'terminals' | 'agents' | 'lastActivityAt'>,
   task: GomindTaskInfo | null,
   config: WorkflowConfig | null,
   nowMs: number
@@ -453,14 +445,6 @@ function idleAttention(
   const hasAnySession =
     workspace.agents.length > 0 || workspace.terminals.some((t) => t.status === 'running');
   const isActiveTask = task?.lifecycle === 'active';
-
-  if (workspace.kind !== 'git-worktree' && isActiveTask && !hasAnySession) {
-    return {
-      kind: 'idle_forgotten',
-      idleMinutes,
-      reason: 'Active task with no running agent',
-    };
-  }
 
   if (
     hasAnySession &&

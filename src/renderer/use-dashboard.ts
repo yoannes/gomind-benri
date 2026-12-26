@@ -144,17 +144,13 @@ export function useDashboard() {
     };
   }, []);
 
-  const { snapshot, tasksSnap, selectedGomindStatus, direct, showContainers } = projectView(
+  const { snapshot, tasksSnap, selectedGomindStatus, showContainers } = projectView(
     selectedProject,
     snapshots,
     tasksSnapshots,
     gomindStatuses
   );
-  const canLaunchSessions = Boolean(
-    snapshot?.connected &&
-      (snapshot.relay?.state === 'connected' ||
-        (!selectedProject?.sharedRelay && !direct && snapshot.orcaRuntime.running))
-  );
+  const canLaunchSessions = Boolean(snapshot?.connected && snapshot.relay?.state === 'connected');
   const launchTarget =
     pendingLaunch &&
     snapshot?.connected &&
@@ -176,7 +172,7 @@ export function useDashboard() {
   const query = search.trim().toLowerCase();
   const sessionTabs = useSessionTabs(selectedProject, snapshot, query);
   const sessionClose = useSessionClose(selectedProject, sessionTabs);
-  const showTerminals = !direct || sessionTabs.total > 0;
+  const showTerminals = sessionTabs.total > 0;
   useEffect(() => {
     if (
       (!showTerminals && activeTab === 'terminals') ||
@@ -305,7 +301,6 @@ export function useDashboard() {
     nowMs,
     selectedGomindUser,
     showRoot,
-    direct,
     statusFilter,
     query,
     assigneeFilter,
@@ -418,7 +413,6 @@ export function useDashboard() {
     pollingIds,
     setHistoryOpen,
     handleDeleteProject,
-    direct,
     showContainers,
     kpis,
     selectedGomindUser,
@@ -458,16 +452,15 @@ function projectView(
   gomindStatuses: Record<string, GomindAuthStatus>
 ) {
   const snapshot = selectedProject ? (snapshots[selectedProject.id] ?? null) : null;
-  const direct = Boolean(selectedProject?.repositoryPath);
-  const showContainers =
-    !direct ||
-    !snapshot?.connected ||
-    Boolean(snapshot.containerRuntime.runtime || snapshot.containerRuntime.available);
+  const showContainers = Boolean(
+    snapshot?.connected &&
+      (snapshot.containerRuntime.runtime || snapshot.containerRuntime.available)
+  );
   const tasksSnap = selectedProject ? (tasksSnapshots[selectedProject.id] ?? null) : null;
   const selectedGomindStatus = selectedProject
     ? (gomindStatuses[selectedProject.id] ?? null)
     : null;
-  return { snapshot, tasksSnap, selectedGomindStatus, direct, showContainers };
+  return { snapshot, tasksSnap, selectedGomindStatus, showContainers };
 }
 
 export type Dashboard = ReturnType<typeof useDashboard>;

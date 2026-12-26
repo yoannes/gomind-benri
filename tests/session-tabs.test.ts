@@ -2,7 +2,7 @@ import { expect, it } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseGitWorktrees } from '../electron/services/git-worktrees';
-import { indexTerminals, parseAgents } from '../electron/services/orca-sessions';
+import { relayAgent, relayTerminal } from '../electron/services/relay-events';
 import { AgentSession } from '../src/renderer/components/AgentSession';
 import {
   activateSession,
@@ -20,43 +20,41 @@ import {
   workspaceSessions,
 } from '../src/renderer/workspace-sessions';
 import type { AutopilotRunInfo } from '../src/shared/autopilot';
-import type { OrcaAgentInfo, OrcaTerminalInfo } from '../src/shared/types';
+import type { AgentInfo, TerminalInfo } from '../src/shared/types';
 
 function fixture() {
   const workspaces = parseGitWorktrees(
     'worktree /demo/main\0branch refs/heads/main\0\0worktree /demo/feature\0branch refs/heads/topic\0\0',
     '/demo/main'
   );
-  const index = indexTerminals({
-    terminals: [
-      { handle: 'dev', title: 'Shell', status: 'running', tabId: 'one', leafId: 'two' },
-      { handle: 'setup', title: 'Setup', status: 'exited' },
-      { handle: 'logs', title: 'Logs', status: 'running' },
-    ],
-  });
-  workspaces[0].terminals = index.terminals.slice(0, 2);
-  workspaces[0].agents = parseAgents(
-    [
-      { sessionId: 'attached', terminalHandle: 'dev', agentType: 'claude' },
-      { sessionId: 'pane', paneKey: 'one:two', agentType: 'codex' },
-      { sessionId: 'dev', kind: 'chat', title: 'Review', state: 'working' },
-      { kind: 'unknown', title: 'Missing ID' },
-    ],
-    index
-  );
-  workspaces[1].agents = parseAgents(
-    [
-      {
-        sessionId: 'done',
-        kind: 'chat',
-        title: 'Status check',
-        agentType: 'antigravity',
-        state: 'done',
-      },
-    ],
-    index
-  );
-  const orphanTerminals = [index.terminals[0], index.terminals[2]];
+  const shell = {
+    ...relayTerminal({ handle: 'dev', title: 'Shell', status: 'running' }),
+    tabId: 'one',
+    leafId: 'two',
+  };
+  workspaces[0].terminals = [
+    shell,
+    relayTerminal({ handle: 'setup', title: 'Setup', status: 'exited' }),
+  ];
+  workspaces[0].agents = [
+    { ...relayAgent({ sessionId: 'attached', agentType: 'claude' }), terminalHandle: 'dev' },
+    { ...relayAgent({ sessionId: 'pane', agentType: 'codex' }), paneKey: 'one:two' },
+    relayAgent({ sessionId: 'dev', title: 'Review', state: 'working' }),
+    { ...relayAgent({ title: 'Missing ID' }), kind: 'unknown' },
+  ];
+  workspaces[1].agents = [
+    relayAgent({
+      sessionId: 'done',
+      providerSessionId: 'resumable',
+      title: 'Status check',
+      agentType: 'antigravity',
+      state: 'done',
+    }),
+  ];
+  const orphanTerminals = [
+    shell,
+    relayTerminal({ handle: 'logs', title: 'Logs', status: 'running' }),
+  ];
   return { connected: true, workspaces, orphanTerminals };
 }
 
@@ -174,7 +172,7 @@ it('drops workspace selection, dismissed tabs and history on removal, disconnect
 });
 
 it('closes terminals and own Benri chats with their tab and only hides the rest', () => {
-  const chat = (patch: Partial<OrcaAgentInfo> = {}): OrcaAgentInfo => ({
+  const chat = (patch: Partial<AgentInfo> = {}): AgentInfo => ({
     sessionId: 'benri-agent-1',
     source: 'benri',
     owned: true,
@@ -190,7 +188,7 @@ it('closes terminals and own Benri chats with their tab and only hides the rest'
     lastReply: null,
     ...patch,
   });
-  const terminal = (patch: Partial<OrcaTerminalInfo> = {}): OrcaTerminalInfo => ({
+  const terminal = (patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
     handle: 'benri-term-1',
     source: 'benri',
     worktreeId: null,
@@ -232,11 +230,6 @@ it('closes terminals and own Benri chats with their tab and only hides the rest'
     ['Benri chat', sessionRow(chat(), 'feature', 'w'), 'agent'],
     ['working Benri chat', sessionRow(chat({ state: 'working' }), 'feature', 'w'), 'agent'],
     ['Benri terminal', sessionRow(terminal(), 'feature', 'w'), 'terminal'],
-    [
-      'Orca terminal',
-      sessionRow(terminal({ source: 'orca', handle: 'dev' }), 'f', 'w'),
-      'terminal',
-    ],
     ['archived terminal', sessionRow(terminal({ archived: true }), 'feature', 'w'), 'hide'],
     ["teammate's chat", sessionRow(chat({ owned: false }), 'feature', 'w'), 'hide'],
     ['chat without an owner', sessionRow(chat({ owned: undefined }), 'feature', 'w'), 'hide'],
@@ -253,7 +246,6 @@ it('closes terminals and own Benri chats with their tab and only hides the rest'
       ),
       'hide',
     ],
-    ['Orca chat', sessionRow(chat({ source: 'orca', sessionId: 'dev' }), 'feature', 'w'), 'hide'],
     ['Autopilot run', autopilotRow(run, 'feature', 'w'), 'hide'],
   ];
   for (const [name, row, expected] of cases) {

@@ -37,8 +37,7 @@ or a Tailscale machine.
    **Share or join a Linux project**. Benri looks for repositories over SSH.
    If you type or change the connection details, click **Find projects**.
 2. Choose a **Repository**. For the host, Benri lists previously shared
-   projects, Git repositories registered in the SSH user's remote Orca CLI,
-   and Git checkouts found in a short search under the home directory,
+   projects and Git checkouts found in a short search under the home directory,
    `/srv`, `/opt` and top-level volumes' `git` folders. If a repository is
    missing, use **Enter path**. These choices set the checkout path under
    **Workspaces**.
@@ -76,11 +75,7 @@ settings unchanged. Shared terminals use the host’s home directory and
 shell startup files. Benri applies each member’s Git name, email and
 optional editor and time zone to new sessions.
 
-For a project using Orca, make the remote CLI and project registration
-available to the host. A repository path works with automatic Orca workspace
-creation when the repository has `orca.yaml`. To use the Orca project list,
-select **Remote over SSH**, supply the shared path and load the matching
-registration. Confirm the existing development stack and preview routing
+Confirm the existing development stack and preview routing
 work from a Benri terminal. Setup does not grant Docker access or configure
 a tunnel. Check the ownership of files created by containers separately.
 

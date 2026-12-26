@@ -63,7 +63,7 @@ describe('benri.yaml workflow parser & task matcher', () => {
     expect(formatLocalizedText('Shipped fix')).toBe('Shipped fix');
   });
 
-  it('matches tasks to Orca workspaces by branch, name prefix, issueRef, or folder', () => {
+  it('matches tasks to workspaces by branch, name prefix, issueRef, or folder', () => {
     const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml('demo-tasks'));
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -526,7 +526,7 @@ gomind:
     const documented = Array.from(prompt.matchAll(/^- ([\w.]+) .+$/gm), (match) => match[1]);
     expect(documented.sort()).toEqual(fieldPaths(template).sort());
     expect(documented.sort()).toEqual(fieldPaths(YAML.parse(buildDefaultWorkflowYaml())).sort());
-    expect(prompt).toContain('workspaceCreate.provider should stay auto');
+    expect(prompt).toContain('workspaceCreate.worktreeRoot');
     expect(prompt).toContain('workspaceCreate.statusAfterCreate must stay null');
     expect(prompt).toContain('workspaceCreate.skill.autoRun must stay false');
     expect(prompt).toContain('Never infer a skill from the collection name alone');

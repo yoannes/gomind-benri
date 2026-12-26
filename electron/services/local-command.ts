@@ -13,7 +13,6 @@ export interface ExecResult {
 }
 
 const AUGMENTED_PATH_PARTS = [
-  '/Applications/Orca.app/Contents/Resources/bin',
   '/opt/homebrew/bin',
   '/opt/homebrew/sbin',
   '/usr/local/bin',

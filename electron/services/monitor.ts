@@ -1,26 +1,18 @@
 import type { AutopilotRunInfo } from '../../src/shared/autopilot';
 import type {
+  AgentInfo,
   ConnectionTestResult,
   ContainerInfo,
-  OrcaAgentInfo,
-  OrcaRuntimeStatus,
-  OrcaTerminalInfo,
   ProjectConfig,
   ProjectInput,
   ProjectOverallHealth,
   ProjectSnapshot,
   RelayStatus,
+  TerminalInfo,
 } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
 import { fetchContainerAndHostSnapshot } from './docker';
-import { externalGitWorktrees, inspectGitRepository } from './git-worktrees';
-import {
-  buildRemoteOrcaResolveSnippet,
-  correlateContainersToWorkspaces,
-  fetchOrcaSnapshot,
-  listOrcaRepos,
-  resolveProjectContainerIds,
-} from './orca';
+import { inspectGitRepository } from './git-worktrees';
 import type { HostContainersPayload } from './relay-manager';
 import {
   type AutopilotRunsList,
@@ -30,13 +22,16 @@ import {
   mergeSessions,
   normPath,
 } from './session-merge';
-import { execLocal, execRemote } from './ssh';
+import { execRemote } from './ssh';
+import {
+  correlateContainersToWorkspaces,
+  resolveProjectContainerIds,
+} from './workspace-containers';
 
 export function computeOverallHealth(params: {
   connected: boolean;
   containers: ContainerInfo[];
   containerRuntimeAvailable: boolean;
-  orcaRuntime: OrcaRuntimeStatus;
   gitWorktrees?: ProjectSnapshot['gitWorktrees'];
 }): ProjectOverallHealth {
   if (!params.connected) return 'offline';
@@ -49,9 +44,7 @@ export function computeOverallHealth(params: {
   const hasRestarting = params.containers.some(
     (c) => c.health === 'restarting' || c.health === 'starting'
   );
-  const workspaceAvailable = params.gitWorktrees
-    ? !params.gitWorktrees.error
-    : params.orcaRuntime.running;
+  const workspaceAvailable = params.gitWorktrees?.error === null;
   if (hasRestarting || !workspaceAvailable || !params.containerRuntimeAvailable) {
     return 'degraded';
   }
@@ -95,98 +88,27 @@ function latestWorkspaceTimestampMs(ws: ProjectSnapshot['workspaces'][number]): 
   return latest;
 }
 
-function inactiveOrca(): OrcaRuntimeStatus {
-  return {
-    available: false,
-    running: false,
-    worktreeListAvailable: false,
-    binaryUsed: null,
-    version: null,
-    error: null,
-  };
-}
-
 type WorkspaceSnapshot = Pick<
   ProjectSnapshot,
-  'workspaces' | 'gitWorktrees' | 'orcaRuntime' | 'allPorts' | 'orphanTerminals' | 'warnings'
+  'workspaces' | 'gitWorktrees' | 'allPorts' | 'orphanTerminals' | 'warnings'
 >;
 
-async function registeredGitWorktrees(project: ProjectConfig) {
-  const repos =
-    project.orcaRepoId && project.orcaRepoPath
-      ? [
-          {
-            id: project.orcaRepoId,
-            path: project.orcaRepoPath,
-            displayName: project.name,
-            kind: 'git',
-          },
-        ]
-      : (await listOrcaRepos(project)).repos.filter(
-          (repo) => !project.orcaRepoId || repo.id === project.orcaRepoId
-        );
-  return externalGitWorktrees(project, repos);
-}
-
-function limitSharedSessions(project: ProjectConfig, workspaceRes: WorkspaceSnapshot) {
-  if (project.sharedRelay) {
-    workspaceRes.orphanTerminals = [];
-    for (const ws of workspaceRes.workspaces) {
-      ws.agents = [];
-      ws.terminals = [];
-    }
+async function fetchWorkspaceSnapshot(project: ProjectConfig): Promise<WorkspaceSnapshot> {
+  const empty = { orphanTerminals: [], allPorts: [], warnings: [] };
+  try {
+    if (!project.repositoryPath) throw new Error('Set a repository path in Settings → Workspaces.');
+    const git = await inspectGitRepository(project, project.repositoryPath);
+    return { ...empty, workspaces: git.workspaces, gitWorktrees: { error: null } };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    return { ...empty, workspaces: [], gitWorktrees: { error } };
   }
-}
-
-async function fetchWorkspaceSnapshot(
-  project: ProjectConfig,
-  agentRepoId?: string
-): Promise<WorkspaceSnapshot> {
-  if (project.repositoryPath) {
-    const empty = { orcaRuntime: inactiveOrca(), orphanTerminals: [], allPorts: [], warnings: [] };
-    try {
-      const git = await inspectGitRepository(project, project.repositoryPath);
-      // A direct repository can still launch a skill through Orca. Preserve
-      // the Git IDs used to link tasks and merge sessions by exact path.
-      if (agentRepoId) {
-        const orca = await fetchOrcaSnapshot({ ...project, orcaRepoId: agentRepoId }, []).catch(
-          () => null
-        );
-        for (const workspace of git.workspaces) {
-          const linked = orca?.workspaces.find((item) => item.path === workspace.path);
-          if (linked) {
-            workspace.agents = linked.agents;
-            workspace.terminals = linked.terminals;
-          }
-        }
-      }
-      return {
-        ...empty,
-        workspaces: git.workspaces,
-        gitWorktrees: { error: null, hasOrcaConfig: git.hasOrcaConfig },
-      };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      return { ...empty, workspaces: [], gitWorktrees: { error, hasOrcaConfig: false } };
-    }
-  }
-
-  const [orca, external] = await Promise.all([
-    fetchOrcaSnapshot(project, []),
-    registeredGitWorktrees(project).catch(() => []),
-  ]);
-  // Keep the richer session and agent data for any path already reported by Orca.
-  const seen = new Set(orca.workspaces.map((ws) => `${ws.repoId}::${ws.path}`));
-  orca.workspaces.push(...external.filter((ws) => !seen.has(ws.id)));
-  return orca;
 }
 
 function parseHostProbe(stdout: string) {
   let hostname: string | null = null;
   let os: string | null = null;
   let containerRuntime: 'docker' | 'podman' | null = null;
-  let orcaBinary: string | null = null;
-  let orcaRunning = false;
 
   for (const line of stdout.split('\n')) {
     const trimmed = line.trim();
@@ -203,55 +125,18 @@ function parseHostProbe(stdout: string) {
       case 'RT':
         containerRuntime = value === 'docker' || value === 'podman' ? value : null;
         break;
-      case 'ORCA_BIN':
-        orcaBinary = value || null;
-        break;
-      case 'ORCA_RUNNING':
-        orcaRunning = value === '1';
-        break;
     }
   }
-  return { hostname, os, containerRuntime, orcaBinary, orcaRunning };
+  return { hostname, os, containerRuntime };
 }
 
-async function checkLocalOrca(
-  input: ProjectInput,
-  host: ReturnType<typeof parseHostProbe>,
-  details: string[]
-) {
-  const bin = input.orcaBinaryPath?.trim() || (process.platform === 'linux' ? 'orca-ide' : 'orca');
-  const envFlags = input.orcaEnvironment?.trim()
-    ? ['--environment', input.orcaEnvironment.trim()]
-    : [];
-  const localOrca = await execLocal(bin, ['status', ...envFlags, '--json'], 8000);
-  host.orcaBinary = `${bin}${input.orcaEnvironment ? ` --environment ${input.orcaEnvironment}` : ''}`;
-  host.orcaRunning = localOrca.ok;
-  details.push(
-    localOrca.ok
-      ? `Local Orca CLI reachable (${host.orcaBinary})`
-      : `Local Orca CLI check failed: ${localOrca.error ?? 'unknown error'}`
-  );
-}
-async function checkWorkspaceAccess(
-  input: ProjectInput,
-  host: ReturnType<typeof parseHostProbe>,
-  details: string[]
-) {
-  if (input.repositoryPath === '') {
-    details.push('Enter a repository path in Workspaces to test Git access.');
-  } else if (input.repositoryPath) {
+async function checkWorkspaceAccess(input: ProjectInput, details: string[]) {
+  if (!input.repositoryPath) {
+    details.push('Enter a repository path to test Git access.');
+  } else {
     const git = await inspectGitRepository(input, input.repositoryPath);
     const count = git.workspaces.length;
     details.push(`Git found ${count} worktree${count === 1 ? '' : 's'} at ${git.root}.`);
-    if (git.hasOrcaConfig) details.push('Found orca.yaml. Automatic workspace creation uses Orca.');
-  } else if (input.orcaMode === 'local-environment') {
-    await checkLocalOrca(input, host, details);
-  } else {
-    details.push(
-      host.orcaBinary
-        ? `Remote Orca CLI found: ${host.orcaBinary} (${host.orcaRunning ? 'runtime running' : 'runtime not running'})`
-        : 'Remote Orca CLI not found (install `orca-ide` on Linux or set explicit path)'
-    );
   }
 }
 
@@ -259,25 +144,10 @@ export async function testProjectConnection(input: ProjectInput): Promise<Connec
   const start = Date.now();
   const details: string[] = [];
 
-  const orcaProbe =
-    input.repositoryPath != null || input.orcaMode === 'local-environment'
-      ? ''
-      : `
-${buildRemoteOrcaResolveSnippet(input.orcaBinaryPath)}
-printf 'ORCA_BIN=%s\\n' "$ORCA_BIN"
-if [ -n "$ORCA_BIN" ]; then
-  if "$ORCA_BIN" status --json >/dev/null 2>&1; then
-    printf 'ORCA_RUNNING=1\\n'
-  else
-    printf 'ORCA_RUNNING=0\\n'
-  fi
-fi
-`;
   const testScript = `
 printf 'HOST=%s\\n' "$(hostname 2>/dev/null || echo unknown)"
 printf 'OS=%s\\n' "$(uname -s 2>/dev/null || echo unknown)"
 if command -v docker >/dev/null 2>&1; then printf 'RT=docker\\n'; elif command -v podman >/dev/null 2>&1; then printf 'RT=podman\\n'; else printf 'RT=none\\n'; fi
-${orcaProbe}
 `.trim();
 
   const res = await execRemote(input, testScript, 15000);
@@ -290,8 +160,6 @@ ${orcaProbe}
       hostname: null,
       os: null,
       containerRuntime: null,
-      orcaBinary: null,
-      orcaRunning: false,
       error: res.error ?? 'Failed to reach remote server',
       details: res.stderr ? [res.stderr.trim()] : [],
     };
@@ -310,7 +178,7 @@ ${orcaProbe}
   );
 
   try {
-    await checkWorkspaceAccess(input, host, details);
+    await checkWorkspaceAccess(input, details);
     return { ok: true, latencyMs, ...host, error: null, details };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -327,8 +195,7 @@ export class FactoryMonitor {
     string,
     {
       updatedAt: string;
-      orcaRepoId?: string;
-      cli: Map<string, OrcaAgentInfo>;
+      cli: Map<string, AgentInfo>;
     }
   >();
   private readonly relayStatuses = new Map<string, RelayStatus>();
@@ -379,17 +246,13 @@ export class FactoryMonitor {
     return sessions;
   }
 
-  observeOrcaRepo(project: ProjectConfig, repoId: string): void {
-    if (project.repositoryPath) this.sessionsFor(project).orcaRepoId = repoId;
-  }
-
-  applyCliAgent(project: ProjectConfig, agent: OrcaAgentInfo): void {
+  applyCliAgent(project: ProjectConfig, agent: AgentInfo): void {
     if (
       !agent.worktreeId ||
       !this.getProjects().some((p) => p.id === project.id && p.updatedAt === project.updatedAt)
     )
       return;
-    const stampedAgent: OrcaAgentInfo = {
+    const stampedAgent: AgentInfo = {
       ...agent,
       updatedAt: agent.updatedAt ?? Date.now() / 1000,
     };
@@ -410,13 +273,13 @@ export class FactoryMonitor {
     this.onUpdate(next);
   }
 
-  applyWorkspaceTerminal(project: ProjectConfig, terminal: OrcaTerminalInfo): void {
+  applyWorkspaceTerminal(project: ProjectConfig, terminal: TerminalInfo): void {
     if (
       !terminal.worktreeId ||
       !this.getProjects().some((p) => p.id === project.id && p.updatedAt === project.updatedAt)
     )
       return;
-    const stamped: OrcaTerminalInfo = {
+    const stamped: TerminalInfo = {
       ...terminal,
       createdAt: terminal.createdAt ?? Date.now() / 1000,
       updatedAt: terminal.updatedAt ?? Date.now() / 1000,
@@ -438,13 +301,13 @@ export class FactoryMonitor {
     this.onUpdate(next);
   }
 
-  applyWorkspaceAgent(project: ProjectConfig, agent: OrcaAgentInfo): void {
+  applyWorkspaceAgent(project: ProjectConfig, agent: AgentInfo): void {
     if (
       !agent.worktreeId ||
       !this.getProjects().some((p) => p.id === project.id && p.updatedAt === project.updatedAt)
     )
       return;
-    const stamped: OrcaAgentInfo = {
+    const stamped: AgentInfo = {
       ...agent,
       createdAt: agent.createdAt ?? Date.now() / 1000,
       updatedAt: agent.updatedAt ?? Date.now() / 1000,
@@ -504,7 +367,7 @@ export class FactoryMonitor {
     this.onUpdate(next);
   }
 
-  applyProjectChat(project: ProjectConfig, agent: OrcaAgentInfo): void {
+  applyProjectChat(project: ProjectConfig, agent: AgentInfo): void {
     if (
       !agent.sessionId ||
       !this.getProjects().some((p) => p.id === project.id && p.updatedAt === project.updatedAt)
@@ -573,7 +436,7 @@ export class FactoryMonitor {
         continue;
       }
 
-      // Prefer real server-side agent activity timestamps (from Benri sessions or Orca)
+      // Prefer real server-side agent activity timestamps
       // so idle duration stays accurate across Benri restarts instead of resetting to 0m.
       const realActivityMs = latestWorkspaceTimestampMs(ws);
       if (realActivityMs !== null) {
@@ -645,7 +508,6 @@ export class FactoryMonitor {
         ? payload.containers.filter((c) => projectContainerIds.includes(c.id))
         : payload.containers;
 
-    const orcaRuntime = existing?.orcaRuntime ?? inactiveOrca();
     const gitWorktrees = existing?.gitWorktrees;
 
     const overallHealth = computeOverallHealth({
@@ -654,7 +516,6 @@ export class FactoryMonitor {
       containerRuntimeAvailable:
         payload.containerRuntime.available ||
         Boolean(gitWorktrees && !payload.containerRuntime.runtime),
-      orcaRuntime,
       gitWorktrees,
     });
 
@@ -671,7 +532,6 @@ export class FactoryMonitor {
       containers: payload.containers,
       projectContainerIds,
       gitWorktrees,
-      orcaRuntime,
       workspaces,
       autopilotRuns: existing?.autopilotRuns ?? [],
       orphanTerminals: existing?.orphanTerminals ?? [],
@@ -864,12 +724,11 @@ export class FactoryMonitor {
       // publish session state older than the live refresh already showed.
       const [dockerRes, [workspaceRes, [benriSessions, autopilotRes]]] = await Promise.all([
         this.hostSnapshot(project),
-        fetchWorkspaceSnapshot(project, sessions.orcaRepoId).then(
+        fetchWorkspaceSnapshot(project).then(
           async (res) => [res, await this.listRelaySessions(project.id)] as const
         ),
       ]);
 
-      limitSharedSessions(project, workspaceRes);
       for (const ws of workspaceRes.workspaces) {
         const agent = sessions.cli.get(ws.id);
         if (agent && agent.worktreePath === ws.path) ws.agents.push(agent);
@@ -889,17 +748,13 @@ export class FactoryMonitor {
           ? dockerRes.containers.filter((c) => projectContainerIds.includes(c.id))
           : dockerRes.containers;
 
-      const connected =
-        dockerRes.connected ||
-        workspaceRes.orcaRuntime.running ||
-        workspaceRes.gitWorktrees?.error === null;
+      const connected = dockerRes.connected || workspaceRes.gitWorktrees?.error === null;
       const overallHealth = computeOverallHealth({
         connected,
         containers: scopedContainers,
         containerRuntimeAvailable:
           dockerRes.containerRuntime.available ||
           Boolean(workspaceRes.gitWorktrees && !dockerRes.containerRuntime.runtime),
-        orcaRuntime: workspaceRes.orcaRuntime,
         gitWorktrees: workspaceRes.gitWorktrees,
       });
 

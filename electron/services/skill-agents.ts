@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { skillPrompt } from '../../src/shared/skills';
 import {
-  type OrcaAgentInfo,
+  type AgentInfo,
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProviderKind,
@@ -115,7 +115,7 @@ export async function launchCliAgent(
   workspace: SkillWorkspace,
   skill: SkillSelection,
   environment: string,
-  onUpdate: (agent: OrcaAgentInfo) => void
+  onUpdate: (agent: AgentInfo) => void
 ): Promise<SkillRunResult> {
   if (!isCliAgent(skill.agent)) throw new Error('Select a supported server CLI agent.');
   const prompt = skillPrompt(skill);
@@ -129,7 +129,7 @@ prompt=${shellQuote(prompt)}
 printf 'BENRI_SKILL_START\\n'
 ${skill.agent === 'antigravity' ? commands.antigravity : `exec ${commands[skill.agent]}`}`;
   const { bin, args } = await buildPersistentSshInvocation(project, script);
-  const session: OrcaAgentInfo = {
+  const session: AgentInfo = {
     kind: 'cli',
     agentType: skill.agent,
     title: skill.name,

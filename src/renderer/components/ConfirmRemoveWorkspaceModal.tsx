@@ -1,10 +1,6 @@
-import { AlertCircle, AlertTriangle, Box, FolderGit2, Trash2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, FolderGit2, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import type {
-  ContainerInfo,
-  OrcaWorkspaceInfo,
-  WorkspaceRemoveErrorCode,
-} from '../../shared/types';
+import type { ContainerInfo, WorkspaceInfo, WorkspaceRemoveErrorCode } from '../../shared/types';
 import { type RemovalChoice, readRemovalChoice } from '../workspace-preferences';
 import type { PendingRemoveWorkspace, RemovalReview } from './use-workspace-removal';
 import './remove-workspace-modal.css';
@@ -14,7 +10,7 @@ interface Props {
   choiceKey: string;
   review?: RemovalReview;
   onCancel: () => void;
-  onConfirm: (choice: RemovalChoice, allowFailedArchiveHook: boolean) => void;
+  onConfirm: (choice: RemovalChoice) => void;
 }
 
 function isContainerActive(c: ContainerInfo): boolean {
@@ -36,16 +32,12 @@ function summarizeWorkspace(target: PendingRemoveWorkspace) {
     (a) => a.state === 'working' || a.state === 'waiting' || a.state === 'blocked'
   ).length;
   const hasReadOnlyAgent = workspace.agents.some((a) => a.readOnly);
-  const isFolder = workspace.kind === 'folder';
-  const isOrca = workspace.kind !== 'git-worktree';
   return {
     totalContainers: linkedContainers.length,
     runningContainers,
     runningTerminals,
     activeAgents,
     hasReadOnlyAgent,
-    isFolder,
-    isOrca,
   };
 }
 
@@ -66,12 +58,11 @@ function containerSummaryLabel(total: number, running: number): string {
   return `${count} ${state} container${count === 1 ? '' : 's'}`;
 }
 
-function submitLabel(isFolder: boolean, force: boolean): string {
-  if (isFolder) return 'Remove folder workspace';
+function submitLabel(force: boolean): string {
   return force ? 'Force remove workspace' : 'Remove workspace';
 }
 
-function workspaceLabel(workspace: OrcaWorkspaceInfo): string {
+function workspaceLabel(workspace: WorkspaceInfo): string {
   if (workspace.repoName && workspace.branch) {
     return `${workspace.repoName} / ${workspace.branch}`;
   }
@@ -126,48 +117,28 @@ function OptionCheckbox({
   );
 }
 
-function ImpactNotices({
-  summary,
-  supportsArchiveHooks,
-  runHooks,
-}: {
-  summary: ReturnType<typeof summarizeWorkspace>;
-  supportsArchiveHooks: boolean;
-  runHooks: boolean;
-}) {
+function ImpactNotices({ summary }: { summary: ReturnType<typeof summarizeWorkspace> }) {
   const sessionText = activeSessionSummary(summary.runningTerminals, summary.activeAgents);
   const containerLabel = containerSummaryLabel(summary.totalContainers, summary.runningContainers);
-  const hooksWillRun = supportsArchiveHooks && runHooks;
 
   return (
     <>
-      {summary.totalContainers > 0 &&
-        (hooksWillRun ? (
-          <div className="remove-workspace-info">
-            <Box size={14} />
-            <span>
-              <strong>{containerLabel}</strong> — Orca will run the repository&apos;s{' '}
-              <span className="mono">orca.yaml</span> archive hook before removing this workspace.
-            </span>
-          </div>
-        ) : (
-          <div className="skill-warn remove-workspace-warn">
-            <AlertTriangle size={14} />
-            <span>
-              <strong>{containerLabel}</strong> attached to this workspace. Without archive hooks,
-              containers will not be stopped automatically.
-            </span>
-          </div>
-        ))}
+      {summary.totalContainers > 0 && (
+        <div className="skill-warn remove-workspace-warn">
+          <AlertTriangle size={14} />
+          <span>
+            <strong>{containerLabel}</strong> attached to this workspace. Removing the worktree
+            leaves containers running.
+          </span>
+        </div>
+      )}
 
       {sessionText && (
         <div className="skill-warn remove-workspace-warn">
           <AlertTriangle size={14} />
           <span>
-            This workspace has <strong>{sessionText}</strong>.{' '}
-            {summary.isFolder
-              ? 'Sessions in Orca will be stopped.'
-              : 'Running terminals and agents will be stopped (Benri logs stay in History).'}
+            This workspace has <strong>{sessionText}</strong>. Benri stops your running sessions and
+            keeps their logs in History.
           </span>
         </div>
       )}
@@ -186,67 +157,25 @@ function ImpactNotices({
 }
 
 interface OptionsPanelProps {
-  workspace: OrcaWorkspaceInfo;
-  supportsArchiveHooks: boolean;
-  isOrca: boolean;
-  runHooks: boolean;
+  workspace: WorkspaceInfo;
   deleteBranch: boolean;
   force: boolean;
-  allowFailedArchiveHook: boolean;
   failureCode: WorkspaceRemoveErrorCode | null;
-  onToggleRunHooks: (next: boolean) => void;
   onToggleDeleteBranch: (next: boolean) => void;
   onToggleForce: (next: boolean) => void;
-  onToggleAllowFailedHook: (next: boolean) => void;
 }
 
 function RemoveOptionsPanel({
   workspace,
-  supportsArchiveHooks,
-  isOrca,
-  runHooks,
   deleteBranch,
   force,
-  allowFailedArchiveHook,
   failureCode,
-  onToggleRunHooks,
   onToggleDeleteBranch,
   onToggleForce,
-  onToggleAllowFailedHook,
 }: OptionsPanelProps) {
-  const isFolder = workspace.kind === 'folder';
-  const showBranchOption = !isFolder && Boolean(workspace.branch);
-  const showFailedHookOption =
-    supportsArchiveHooks &&
-    runHooks &&
-    (failureCode === 'archive_hook_failed' || allowFailedArchiveHook);
-
   return (
     <div className="remove-workspace-options">
-      {supportsArchiveHooks && (
-        <OptionCheckbox
-          checked={runHooks}
-          title={
-            <>
-              Run archive hooks (<span className="mono">orca.yaml</span>)
-            </>
-          }
-          hint="Runs the repository's archive script first (such as stopping Docker Compose stacks)."
-          onChange={onToggleRunHooks}
-        />
-      )}
-
-      {showFailedHookOption && (
-        <OptionCheckbox
-          checked={allowFailedArchiveHook}
-          highlight={failureCode === 'archive_hook_failed' && !allowFailedArchiveHook}
-          title="Remove anyway if archive hook fails"
-          hint="Continues removing the workspace even if the archive hook exits with an error."
-          onChange={onToggleAllowFailedHook}
-        />
-      )}
-
-      {showBranchOption && (
+      {workspace.branch && (
         <OptionCheckbox
           checked={deleteBranch}
           title={
@@ -259,19 +188,13 @@ function RemoveOptionsPanel({
         />
       )}
 
-      {!isFolder && (
-        <OptionCheckbox
-          checked={force}
-          highlight={force || failureCode === 'uncommitted_changes'}
-          title="Force remove"
-          hint={
-            isOrca
-              ? 'Discard uncommitted or untracked files and skip terminal-stop proof.'
-              : 'Discard uncommitted or untracked files in this worktree.'
-          }
-          onChange={onToggleForce}
-        />
-      )}
+      <OptionCheckbox
+        checked={force}
+        highlight={force || failureCode === 'uncommitted_changes'}
+        title="Force remove"
+        hint="Discard uncommitted or untracked files in this worktree."
+        onChange={onToggleForce}
+      />
     </div>
   );
 }
@@ -283,17 +206,14 @@ export function ConfirmRemoveWorkspaceModal({
   onCancel,
   onConfirm,
 }: Props) {
-  const { workspace, task, supportsArchiveHooks } = target;
+  const { workspace, task } = target;
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelBtn = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const descId = useId();
 
   const [choice, setChoice] = useState(() => review?.choice ?? readRemovalChoice(choiceKey));
-  const { runHooks, deleteBranch, force } = choice;
-  const [allowFailedArchiveHook, setAllowFailedArchiveHook] = useState(
-    review?.allowFailedArchiveHook ?? false
-  );
+  const { deleteBranch, force } = choice;
 
   const summary = summarizeWorkspace(target);
   const label = workspaceLabel(workspace);
@@ -311,14 +231,9 @@ export function ConfirmRemoveWorkspaceModal({
     };
   }, []);
 
-  const handleToggleRunHooks = (next: boolean) => {
-    setChoice({ ...choice, runHooks: next });
-    if (!next) setAllowFailedArchiveHook(false);
-  };
-
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    onConfirm(choice, allowFailedArchiveHook);
+    onConfirm(choice);
   };
 
   return (
@@ -335,9 +250,7 @@ export function ConfirmRemoveWorkspaceModal({
       <form onSubmit={handleSubmit}>
         <header className="skill-picker-head">
           <div>
-            <h2 id={titleId}>
-              {summary.isFolder ? 'Remove folder workspace?' : 'Remove workspace?'}
-            </h2>
+            <h2 id={titleId}>Remove workspace?</h2>
             <p>
               {task && <span className="skill-key mono">{task.id}</span>}
               {task?.title || workspace.name}
@@ -358,30 +271,18 @@ export function ConfirmRemoveWorkspaceModal({
         {workspace.path && <div className="remove-workspace-path mono">{workspace.path}</div>}
 
         <p id={descId} className="remove-workspace-summary">
-          {summary.isFolder
-            ? 'This removes the folder workspace entry from Orca and stops its sessions. Files on disk are kept.'
-            : 'This removes the Git worktree checkout from the project host. The main repository checkout is not affected.'}
+          This removes the Git worktree from the project host. The main checkout stays in place.
         </p>
 
-        <ImpactNotices
-          summary={summary}
-          supportsArchiveHooks={supportsArchiveHooks}
-          runHooks={runHooks}
-        />
+        <ImpactNotices summary={summary} />
 
         <RemoveOptionsPanel
           workspace={workspace}
-          supportsArchiveHooks={supportsArchiveHooks}
-          isOrca={summary.isOrca}
-          runHooks={runHooks}
           deleteBranch={deleteBranch}
           force={force}
-          allowFailedArchiveHook={allowFailedArchiveHook}
           failureCode={review?.failure.code ?? null}
-          onToggleRunHooks={handleToggleRunHooks}
           onToggleDeleteBranch={(next) => setChoice({ ...choice, deleteBranch: next })}
           onToggleForce={(next) => setChoice({ ...choice, force: next })}
-          onToggleAllowFailedHook={setAllowFailedArchiveHook}
         />
 
         {review && (
@@ -397,7 +298,7 @@ export function ConfirmRemoveWorkspaceModal({
           </button>
           <button type="submit" className="btn btn-danger">
             <Trash2 size={13} />
-            {submitLabel(summary.isFolder, force)}
+            {submitLabel(force)}
           </button>
         </footer>
       </form>

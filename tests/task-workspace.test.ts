@@ -6,10 +6,8 @@ import path from 'node:path';
 import type { GomindAuthService } from '../electron/services/gomind-auth';
 import { GomindTasksService } from '../electron/services/gomind-tasks';
 import { FactoryMonitor } from '../electron/services/monitor';
-import { createOrcaWorkspaceAgent, createOrcaWorktree } from '../electron/services/orca';
 import * as ssh from '../electron/services/ssh';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
-import { skillPrompt } from '../src/shared/skills';
 import type { ProjectConfig, ProjectSnapshot } from '../src/shared/types';
 import {
   buildDefaultWorkflowYaml,
@@ -26,28 +24,25 @@ const project: ProjectConfig = {
   name: 'Demo',
   connectionType: 'ssh',
   serverAddress: 'example',
-  orcaMode: 'local-environment',
-  orcaEnvironment: 'Paired host',
-  orcaRepoId: 'r',
-  orcaBinaryPath: '/mock/Orca CLI',
+  repositoryPath: '/demo',
   pollIntervalSec: 10,
   createdAt: '',
   updatedAt: 'v1',
   workflowYaml: minimal,
 };
-const request = { projectId: 'p', taskId: 'EX-110', repoId: 'r' };
+const request = { projectId: 'p', taskId: 'EX-110' };
 const worktree = {
-  id: 'r::/work/ex-110',
-  repoId: 'r',
+  id: 'git:/work/ex-110',
+  repoId: null,
   name: 'EX-110',
   path: '/work/ex-110',
   branch: 'ex-110',
 };
-const success = (result: unknown): ssh.ExecResult => ({
+const success = (stdout: string): ssh.ExecResult => ({
   ok: true,
   exitCode: 0,
   stderr: '',
-  stdout: JSON.stringify({ ok: true, result }),
+  stdout,
   durationMs: 1,
   error: null,
 });
@@ -75,35 +70,24 @@ async function fixture(options: Partial<ProjectConfig> = {}, status = 'todo') {
     () => {}
   );
   tasks.setAutoRefresh(false);
+  const repoPath = selected.repositoryPath ?? '/demo';
+  const state = {
+    list: success(`${repoPath}\0worktree ${repoPath}\0HEAD abc123\0branch refs/heads/main\0\0`),
+    create: success(worktree.path),
+    refreshed: [worktree],
+  };
+  const remote = spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
+    if (script.includes('git worktree list --porcelain -z')) return state.list;
+    if (script.includes('git worktree add')) return state.create;
+    if (script.includes('benri.yaml')) {
+      return options.repositoryPath ? ssh.execLocal('/bin/sh', ['-c', script]) : success('');
+    }
+    throw new Error('Unexpected SSH command');
+  });
   const snap = await tasks.syncProject(selected);
   if (!snap.config || snap.error) throw new Error(snap.error || 'No workflow');
   const names = taskWorkspaceNames(request.taskId, snap.config);
-  const state = {
-    list: success({ worktrees: [] }),
-    create: success({ worktree: { ...worktree, ...names } }),
-    refreshed: [{ ...worktree, ...names }],
-  };
-  const repoPath = selected.orcaRepoPath || '/demo';
-  const remote = spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
-    if (!script.includes('git worktree list --porcelain -z'))
-      throw new Error('Unexpected SSH command');
-    return {
-      ...success({}),
-      stdout: `${repoPath}\0orca\0worktree ${repoPath}\0HEAD abc123\0branch refs/heads/main\0\0`,
-    };
-  });
-  const local = spyOn(ssh, 'execLocal').mockImplementation(async (_bin, args) => {
-    if (args[0] === 'repo')
-      return success({
-        repos: [
-          { id: 'r', kind: 'git', path: repoPath },
-          { id: 'folder', kind: 'folder' },
-        ],
-      });
-    if (args[1] === 'list') return state.list;
-    if (args[1] === 'create') return state.create;
-    throw new Error('Unexpected CLI call');
-  });
+  state.refreshed = [{ ...worktree, ...names }];
   const pollProject = mock(async () => ({ workspaces: state.refreshed }) as ProjectSnapshot);
   const service = new TaskWorkspaceService(
     () => selected,
@@ -111,16 +95,15 @@ async function fixture(options: Partial<ProjectConfig> = {}, status = 'todo') {
     {
       pollProject,
       applyCliAgent: mock(() => {}),
-      observeOrcaRepo: mock(() => {}),
     },
     {
-      allowsOrcaAgent: () => true,
       listAccounts: async () => {
         throw new Error('No account selected');
       },
     }
   );
-  const creates = () => local.mock.calls.filter(([, args]) => args[1] === 'create');
+  const creates = () =>
+    remote.mock.calls.filter(([, script]) => script.includes('git worktree add'));
   const writes = () => callTool.mock.calls.filter(([, tool]) => tool !== 'recall');
   return {
     service,
@@ -132,8 +115,6 @@ async function fixture(options: Partial<ProjectConfig> = {}, status = 'todo') {
     writes,
     tasks,
     snap,
-    local,
-    remote,
   };
 }
 
@@ -143,10 +124,8 @@ describe('workspace creation workflow', () => {
   it('keeps older workflows compatible and exposes the defaults in new workflows', () => {
     const defaults = {
       enabled: true,
-      provider: 'auto' as const,
       worktreeRoot: '../worktrees',
       allowedStatuses: ['todo', 'in_progress'],
-      runSetup: true,
       baseBranch: null,
       statusAfterCreate: null,
       skill: {
@@ -210,198 +189,22 @@ describe('workspace creation workflow', () => {
   });
 });
 
-describe('Orca skill sessions', () => {
-  const skill = { name: 'start-task', agent: 'claude', arguments: "ex-110 '$(pwd)'" };
-  const receipt = success({
-    outcome: { kind: 'structured', handle: 'orca_session_id:123' },
-    prompt: { outcome: 'journaled' },
-  });
-  const yaml = `${minimal}workspaceCreate:\n  skill: {default: start-task, autoRun: true}`;
-
-  async function withAgent() {
-    const f = await fixture({ workflowYaml: yaml });
-    const local = f.local.getMockImplementation();
-    assert(local);
-    const remote = f.remote.getMockImplementation();
-    assert(remote);
-    let launchResult = receipt;
-    f.local.mockImplementation(async (bin, args, timeout) => {
-      if (args[0] !== 'agent') return local(bin, args, timeout);
-      if (args[1] === 'installed') return success({ agents: [{ id: 'claude' }, { id: 'omp' }] });
-      if (args[1] === 'launch') return launchResult;
-      throw new Error('unexpected agent command');
-    });
-    f.remote.mockImplementation(async (input, script, timeout) => {
-      if (script.includes('<<<SKILL'))
-        return { ...success({}), stdout: '<<<SKILL start-task>>>\ndescription: Demo\n<<<END>>>\n' };
-      if (script.includes('common_dir()')) return success({});
-      return remote(input, script, timeout);
-    });
-    const launches = () => f.local.mock.calls.filter(([, args]) => args[1] === 'launch');
-    return {
-      ...f,
-      launches,
-      setLaunch: (value: ssh.ExecResult) => {
-        launchResult = value;
-      },
-    };
-  }
-
-  it('lists skills on the correct host and launches the previewed prompt once on the confirmed new worktree', async () => {
-    const f = await withAgent();
-    expect(await f.service.listSkills('p', 'r')).toMatchObject({
-      ok: true,
-      provider: 'orca',
-      root: '/demo',
-      agents: ['claude', 'omp'],
-      skills: [{ name: 'start-task' }],
-    });
-    const results = await Promise.all([
-      f.service.create({ ...request, skill }),
-      f.service.create({ ...request, skill }),
-    ]);
-    expect(results[0]).toEqual({
-      ok: true,
-      workspaceId: worktree.id,
-      skill: {
-        ok: true,
-        session: expect.objectContaining({ sessionId: '123', worktreeId: worktree.id }),
-      },
-    });
-    expect(f.creates()).toHaveLength(1);
-    expect(f.launches()).toHaveLength(1);
-    expect(f.launches()[0][1]).toEqual([
-      'agent',
-      'launch',
-      '--agent',
-      'claude',
-      '--worktree',
-      `id:${worktree.id}`,
-      '--prompt',
-      skillPrompt(skill),
-      '--environment',
-      'Paired host',
-      '--json',
-    ]);
-    expect(f.writes()).toHaveLength(0);
-  });
-
-  it('supports explicit create only with autoRun configured and starts on the existing card separately', async () => {
-    const f = await withAgent();
-    expect(await f.service.create(request)).toEqual({ ok: true });
-    expect(f.launches()).toHaveLength(0);
-    f.state.list = success({ worktrees: [worktree] });
-    const run = () => f.service.runSkill({ ...request, workspaceId: worktree.id, skill });
-    const [first, second] = await Promise.all([run(), run()]);
-    expect(first.ok).toBe(true);
-    expect(second.ok).toBe(false);
-    expect(f.launches()).toHaveLength(1);
-    expect(f.creates()).toHaveLength(1);
-    expect(f.writes()).toHaveLength(0);
-  });
-
-  it('never launches on an unverified checkout, stale task or disabled workflow', async () => {
-    const f = await withAgent();
-    f.state.refreshed = [];
-    expect(await f.service.create({ ...request, skill })).toMatchObject({
-      ok: true,
-      warning: expect.any(String),
-    });
-    f.state.refreshed = [worktree];
-    f.pollProject.mockImplementationOnce(async () => {
-      f.fact.object = 'done';
-      return { workspaces: [worktree] } as ProjectSnapshot;
-    });
-    expect(await f.service.create({ ...request, skill })).toMatchObject({
-      ok: true,
-      skill: { ok: false },
-    });
-    expect(f.launches()).toHaveLength(0);
-    f.selected.workflowYaml = `${minimal}workspaceCreate:\n  skill: {enabled: false}`;
-    await f.tasks.syncProject(f.selected);
-    expect((await f.service.runSkill({ ...request, workspaceId: worktree.id, skill })).ok).toBe(
-      false
-    );
-    expect(f.launches()).toHaveLength(0);
-  });
-
-  it('does not report success or repeat the launch when prompt delivery is unconfirmed', async () => {
-    const f = await withAgent();
-    f.setLaunch(success({ outcome: { kind: 'structured', sessionId: '123' } }));
-    expect(await f.service.create({ ...request, skill })).toMatchObject({
-      ok: true,
-      workspaceId: worktree.id,
-      skill: { ok: false, unconfirmed: true },
-    });
-    expect(f.launches()).toHaveLength(1);
-  });
-
-  it('quotes the prompt as one argument over SSH and recognizes terminal delivery', async () => {
-    const remote = spyOn(ssh, 'execRemote').mockResolvedValue(
-      success({
-        outcome: { kind: 'terminal', handle: 'a' },
-        prompt: { outcome: 'handed-to-terminal' },
-      })
-    );
-    const host = { ...project, orcaMode: 'remote-ssh' as const, orcaBinaryPath: 'mock_orca' };
-    const created = await createOrcaWorkspaceAgent(
-      host,
-      { ...worktree, kind: 'worktree' },
-      skill.agent,
-      skillPrompt(skill)
-    );
-    expect(created).toEqual({
-      ok: true,
-      surface: 'terminal',
-      terminal: expect.objectContaining({ handle: 'a', worktreeId: worktree.id }),
-    });
-    const script = `mock_orca() { printf "%s\\0" "$@"; }\n${remote.mock.calls[0][1]}`;
-    const result = await ssh.execLocal('/bin/sh', ['-c', script]);
-    expect(result.stdout.split('\0')).toEqual([
-      'agent',
-      'launch',
-      '--agent',
-      'claude',
-      '--worktree',
-      `id:${worktree.id}`,
-      '--prompt',
-      skillPrompt(skill),
-      '--json',
-      '',
-    ]);
-  });
-});
-
 describe('create a workspace from a task', () => {
   it('creates one independent checkout for simultaneous clicks without a Gomind write', async () => {
     const f = await fixture();
     const results = await Promise.all([f.service.create(request), f.service.create(request)]);
     expect(results).toEqual([{ ok: true }, { ok: true }]);
     expect(f.creates()).toHaveLength(1);
-    const [bin, args] = f.creates()[0];
-    expect(bin).toBe('/mock/Orca CLI');
-    expect(args).toEqual([
-      'worktree',
-      'create',
-      '--repo',
-      'id:r',
-      '--name',
-      'EX-110',
-      '--branch',
-      'ex-110',
-      '--no-parent',
-      '--setup',
-      'run',
-      '--environment',
-      'Paired host',
-      '--json',
-    ]);
+    const script = f.creates()[0][1];
+    expect(script).toContain('git worktree add --no-track');
+    expect(script).toContain("branch='ex-110'");
+    expect(script).toContain('/worktrees/EX-110');
     expect(f.pollProject).toHaveBeenCalledWith(f.selected, true);
     expect(f.writes()).toHaveLength(0);
     expect(f.tasks.getSnapshot(f.selected).tasks[0].status).toBe('todo');
   });
 
-  it('uses the repository YAML, including a custom branch, base, setup and explicit transition', async () => {
+  it('uses the repository YAML, including a custom branch, base and explicit transition', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-task-'));
     try {
       const yaml =
@@ -413,30 +216,15 @@ describe('create a workspace from a task', () => {
           'workspaceCreate:',
           '  allowedStatuses: [backlog]',
           '  baseBranch: origin/develop',
-          '  runSetup: false',
           '  statusAfterCreate: in_progress',
         ].join('\n');
       await fs.writeFile(path.join(root, 'benri.yaml'), yaml);
-      const f = await fixture({ workflowYaml: undefined, orcaRepoPath: root }, 'backlog');
+      const f = await fixture({ workflowYaml: undefined, repositoryPath: root }, 'backlog');
       expect(await f.service.create(request)).toEqual({ ok: true });
-      expect(f.creates()[0][1]).toEqual([
-        'worktree',
-        'create',
-        '--repo',
-        'id:r',
-        '--name',
-        'Ticket EX-110',
-        '--branch',
-        'feat/ex-110',
-        '--no-parent',
-        '--setup',
-        'skip',
-        '--base-branch',
-        'origin/develop',
-        '--environment',
-        'Paired host',
-        '--json',
-      ]);
+      const script = f.creates()[0][1];
+      expect(script).toContain('Ticket EX-110');
+      expect(script).toContain('feat/ex-110');
+      expect(script).toContain('origin/develop^{commit}');
       expect(f.writes()[0][2]).toMatchObject({
         new_object: 'in_progress',
         if_object: 'backlog',
@@ -456,7 +244,6 @@ describe('create a workspace from a task', () => {
   it('applies a saved workflow that disables workspace creation', async () => {
     const f = await fixture({
       workflowYaml: `${minimal}workspaceCreate:\n  enabled: false`,
-      orcaRepoPath: '/unused',
     });
     assert(f.snap.config);
     expect(canCreateTaskWorkspace(f.snap.tasks[0], f.snap.config)).toBe(false);
@@ -502,20 +289,19 @@ describe('create a workspace from a task', () => {
     expect(f.creates()).toHaveLength(0);
   });
 
-  it('checks a repository chosen from an unscoped project and excludes folders', async () => {
-    const f = await fixture({ orcaRepoId: undefined });
-    expect((await f.service.create({ ...request, repoId: 'folder' })).ok).toBe(false);
+  it('refuses a missing checkout and stale repository selectors', async () => {
+    const f = await fixture({ repositoryPath: undefined });
     expect((await f.service.create({ ...request, repoId: 'missing' })).ok).toBe(false);
-    expect((await f.service.create(request)).ok).toBe(true);
-    expect(f.creates()).toHaveLength(1);
+    expect((await f.service.create(request)).ok).toBe(false);
+    expect(f.creates()).toHaveLength(0);
   });
 
   it('refuses incomplete worktree lists and refreshes when a workspace already exists', async () => {
     const f = await fixture();
     for (const list of [
-      success({}),
-      success({ truncated: true, worktrees: [] }),
-      success({ worktrees: [worktree] }),
+      success(''),
+      success('/demo\0worktree /demo\0'),
+      success('/demo\0worktree /work/ex-110\0branch refs/heads/ex-110\0\0'),
     ]) {
       f.state.list = list;
       expect((await f.service.create(request)).ok).toBe(false);
@@ -531,13 +317,13 @@ describe('create a workspace from a task', () => {
     });
     f.state.refreshed = [];
     f.state.create = {
-      ...success({}),
+      ...success(''),
       ok: false,
-      stdout: '{"ok":false,"error":{"message":"Invalid base"}}',
+      error: 'Invalid base',
     };
     expect(await f.service.create(request)).toEqual({ ok: false, error: 'Invalid base' });
     expect(f.creates()).toHaveLength(1);
-    f.state.create = { ...success({}), ok: false, stdout: '', error: 'Timed out' };
+    f.state.create = { ...success(''), ok: false, stdout: '', error: 'Timed out' };
     f.state.refreshed = [worktree];
     expect(await f.service.create(request)).toMatchObject({
       ok: true,
@@ -567,7 +353,7 @@ describe('create a workspace from a task', () => {
     const f = await fixture({
       workflowYaml: `${minimal}workspaceCreate:\n  statusAfterCreate: in_progress`,
     });
-    f.state.create = success({ worktreeId: 'r::/work/other' });
+    f.state.create = success('/work/other');
     expect(await f.service.create(request)).toMatchObject({
       ok: true,
       warning: expect.stringContaining('verify'),
@@ -576,51 +362,25 @@ describe('create a workspace from a task', () => {
   });
 
   it('waits for an older poll then refreshes, even with automatic polling paused', async () => {
-    const selected = { ...project, orcaRepoPath: '/demo' };
+    const selected = project;
     const monitor = new FactoryMonitor(
       () => [selected],
       () => {}
     );
     monitor.setAutoRefresh(false);
-    spyOn(ssh, 'execRemote').mockResolvedValue(success({}));
     let lists = 0;
-    spyOn(ssh, 'execLocal').mockImplementation(async (_bin, args) => {
-      if (args[0] !== 'worktree' || args[1] !== 'list') return success({});
-      return success({ worktrees: ++lists === 1 ? [] : [worktree] });
+    spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
+      if (!script.includes('git worktree list')) return success('___BENRI_RUNTIME___\nnone\n');
+      return success(
+        ++lists === 1
+          ? '/demo\0worktree /tmp\0prunable\0\0'
+          : '/demo\0worktree /work/ex-110\0branch refs/heads/ex-110\0\0'
+      );
     });
     const before = monitor.pollProject(selected);
     const after = monitor.pollProject(selected, true);
     expect((await before).workspaces).toHaveLength(0);
     expect((await after).workspaces.map((ws) => ws.id)).toEqual([worktree.id]);
     expect(lists).toBe(2);
-  });
-
-  it('quotes SSH arguments and sends no agent, activation, or direct Git command', async () => {
-    const remote = spyOn(ssh, 'execRemote').mockResolvedValue(success({ worktree }));
-    const config = parse(minimal);
-    config.workspaceLink.namePattern = "Team's {id} $(pwd)";
-    await createOrcaWorktree(
-      { ...project, orcaMode: 'remote-ssh', orcaBinaryPath: 'mock_orca' },
-      'r',
-      'EX-110',
-      config
-    );
-    const script = `mock_orca() { printf "%s\\0" "$@"; }\n${remote.mock.calls[0][1]}`;
-    const result = await ssh.execLocal('/bin/sh', ['-c', script]);
-    expect(result.stdout.split('\0')).toEqual([
-      'worktree',
-      'create',
-      '--repo',
-      'id:r',
-      '--name',
-      "Team's EX-110 $(pwd)",
-      '--branch',
-      'ex-110',
-      '--no-parent',
-      '--setup',
-      'run',
-      '--json',
-      '',
-    ]);
   });
 });

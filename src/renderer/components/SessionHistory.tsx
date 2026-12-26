@@ -14,11 +14,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  type OrcaAgentInfo,
-  type OrcaTerminalInfo,
-  type OrcaWorkspaceInfo,
+  type AgentInfo,
   PROVIDER_KINDS,
   type ProviderKind,
+  type TerminalInfo,
+  type WorkspaceInfo,
 } from '../../shared/types';
 import { ProviderIcon } from './ProviderIcon';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
@@ -27,9 +27,9 @@ import './session-history.css';
 interface Props {
   projectId: string;
   projectName: string;
-  workspaces: OrcaWorkspaceInfo[];
+  workspaces: WorkspaceInfo[];
   onOpenSession: (
-    session: OrcaAgentInfo | OrcaTerminalInfo,
+    session: AgentInfo | TerminalInfo,
     name: string,
     workspaceId: string | null
   ) => void;
@@ -38,8 +38,8 @@ interface Props {
 }
 
 type HistoryItem =
-  | { kind: 'agent'; id: string; updatedAt: number; agent: OrcaAgentInfo }
-  | { kind: 'terminal'; id: string; updatedAt: number; terminal: OrcaTerminalInfo };
+  | { kind: 'agent'; id: string; updatedAt: number; agent: AgentInfo }
+  | { kind: 'terminal'; id: string; updatedAt: number; terminal: TerminalInfo };
 
 function normPath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
@@ -81,8 +81,8 @@ export function SessionHistory({
 }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [agents, setAgents] = useState<OrcaAgentInfo[]>([]);
-  const [terminals, setTerminals] = useState<OrcaTerminalInfo[]>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
   const [filter, setFilter] = useState<'all' | 'agent' | 'terminal'>('all');
   const [query, setQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -145,7 +145,7 @@ export function SessionHistory({
   }, [onClose]);
 
   const workspaceByPath = useMemo(() => {
-    const map = new Map<string, OrcaWorkspaceInfo>();
+    const map = new Map<string, WorkspaceInfo>();
     for (const ws of workspaces) {
       if (ws.path) map.set(normPath(ws.path), ws);
     }

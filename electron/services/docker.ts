@@ -5,7 +5,6 @@ import type {
   HostMetrics,
   ProjectConfig,
 } from '../../src/shared/types';
-import { resolveProjectRoot } from './skills';
 import { execRemote, shellQuote } from './ssh';
 
 const MARKERS = {
@@ -17,17 +16,10 @@ const MARKERS = {
   ERR: '___BENRI_ERR___',
 } as const;
 
-export async function resolveProjectDiskPath(project: ProjectConfig): Promise<string | null> {
-  // Only server-wide views should default to the root filesystem.
-  if (
-    !project.repositoryPath &&
-    !project.orcaRepoPath?.trim() &&
-    !project.orcaRepoId &&
-    !project.orcaRepoName
-  )
-    return '/';
-  const root = await resolveProjectRoot(project).catch(() => null);
-  return root?.startsWith('/') && !root.includes('\0') ? root : null;
+export function resolveProjectDiskPath(project: ProjectConfig): string | null {
+  const root = project.repositoryPath?.trim();
+  if (!root) return '/';
+  return root.startsWith('/') && !root.includes('\0') ? root : null;
 }
 
 export function buildRemoteContainerAndHostScript(diskPath: string | null): string {
@@ -469,7 +461,7 @@ export async function fetchContainerAndHostSnapshot(project: ProjectConfig): Pro
   containerRuntime: ContainerRuntimeStatus;
   containers: ContainerInfo[];
 }> {
-  const diskPath = await resolveProjectDiskPath(project);
+  const diskPath = resolveProjectDiskPath(project);
   const res = await execRemote(project, buildRemoteContainerAndHostScript(diskPath), 18000);
   if (!res.ok) {
     return {

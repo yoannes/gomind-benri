@@ -39,7 +39,7 @@ import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import type { RelayManager } from './relay-manager';
 import { installedCliAgents, isCliAgent } from './skill-agents';
-import { listProjectSkills, resolveProjectRoot } from './skills';
+import { listProjectSkills } from './skills';
 import { hashWorkflowYaml, readRepoWorkflow, writeRepoWorkflow } from './workflow-file';
 
 const MAX_CONTEXT_LENGTH = 8192;
@@ -388,14 +388,14 @@ export class AutopilotService {
       return { ok: false, root: null, skills: [], harnesses: [], error: 'Project not found.' };
     }
     try {
-      const root = await resolveProjectRoot(project);
+      const root = project.repositoryPath?.trim();
       if (!root) {
         return {
           ok: false,
           root: null,
           skills: [],
           harnesses: [],
-          error: 'Set a repository path or Orca project in Settings → Workspaces first.',
+          error: 'Set a repository path in Settings → Workspaces first.',
         };
       }
       const [skills, agents] = await Promise.all([
@@ -794,7 +794,7 @@ export class AutopilotService {
       };
     }
 
-    const repoRoot = await resolveProjectRoot(project);
+    const repoRoot = project.repositoryPath?.trim();
     if (!repoRoot) {
       return { ok: false, error: 'This project has no root repository path configured.' };
     }

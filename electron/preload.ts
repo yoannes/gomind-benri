@@ -57,8 +57,6 @@ const api: BenriApi = {
   testConnection: (input: ProjectInput) => ipcRenderer.invoke('monitor:test-connection', input),
   listTailscalePeers: () => ipcRenderer.invoke('tailscale:peers'),
   listSshConfigHosts: () => ipcRenderer.invoke('ssh:config-hosts'),
-  listOrcaEnvironments: () => ipcRenderer.invoke('orca:environments'),
-  listOrcaRepos: (input: ProjectInput) => ipcRenderer.invoke('orca:repos', input),
   createTaskWorkspace: (request) => ipcRenderer.invoke('workspaces:create-for-task', request),
   getWorkspaceGit: (projectId, workspaceId, page) =>
     ipcRenderer.invoke('workspaces:git', projectId, workspaceId, page),
@@ -85,9 +83,7 @@ const api: BenriApi = {
   subscribeInspector: (req: InspectorSubscribeRequest) =>
     ipcRenderer.invoke('inspector:subscribe', req),
   unsubscribeInspector: (subId: string) => ipcRenderer.invoke('inspector:unsubscribe', subId),
-  getPendingChat: (projectId, sessionId) =>
-    ipcRenderer.invoke('orca:pending-chat', projectId, sessionId),
-  sendAgentMessage: (request) => ipcRenderer.invoke('orca:agent-send', request),
+  sendAgentMessage: (request) => ipcRenderer.invoke('benri:agent-send', request),
   startMcpLogin: (request) => ipcRenderer.invoke('benri:mcp-login', request),
   cancelMcpLogin: (projectId, attemptId) =>
     ipcRenderer.invoke('benri:mcp-cancel', projectId, attemptId),
@@ -106,7 +102,7 @@ const api: BenriApi = {
   stopBenriAgent: (projectId: string, sessionId: string) =>
     ipcRenderer.invoke('benri:agent-stop', projectId, sessionId),
   listBenriSessions: (projectId: string) => ipcRenderer.invoke('benri:sessions-list', projectId),
-  sendTerminalInput: (request) => ipcRenderer.invoke('orca:terminal-input', request),
+  sendTerminalInput: (request) => ipcRenderer.invoke('benri:terminal-input', request),
   createBenriTerminal: (request) => ipcRenderer.invoke('benri:terminal-create', request),
   listWorkspaceAgents: (projectId: string, workspaceId: string) =>
     ipcRenderer.invoke('workspaces:list-agents', projectId, workspaceId),
@@ -121,8 +117,6 @@ const api: BenriApi = {
     ipcRenderer.invoke('agents:close', projectId, sessionId, confirmed),
   deleteBenriSession: (projectId: string, sessionId: string) =>
     ipcRenderer.invoke('benri:session-delete', projectId, sessionId),
-  openTerminalInOrca: (projectId: string, handle: string) =>
-    ipcRenderer.invoke('orca:terminal-open', projectId, handle),
   getGomindStatus: (projectId: string) => ipcRenderer.invoke('gomind:status', projectId),
   getAllGomindStatuses: () => ipcRenderer.invoke('gomind:all-statuses'),
   connectGomind: (params: {
@@ -238,7 +232,7 @@ const api: BenriApi = {
   getPullRequestStatuses: (urls: string[]) => ipcRenderer.invoke('github:pr-statuses', urls),
   getBranchPullRequests: (repo: string, branch: string, force?: boolean) =>
     ipcRenderer.invoke('github:branch-prs', repo, branch, force),
-  listProjectSkills: (projectId, repoId) => ipcRenderer.invoke('skills:list', projectId, repoId),
+  listProjectSkills: (projectId) => ipcRenderer.invoke('skills:list', projectId),
   runWorkspaceSkill: (request) => ipcRenderer.invoke('skills:run', request),
   getAutopilotConfig: (projectId) => ipcRenderer.invoke('autopilot:get-config', projectId),
   saveAutopilotConfig: (request) => ipcRenderer.invoke('autopilot:save-config', request),

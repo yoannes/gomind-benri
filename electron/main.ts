@@ -23,6 +23,7 @@ import { DEFAULT_THEME, findTheme, type Theme } from '../src/shared/themes';
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
+  AgentInfo,
   AgentMessageRequest,
   AgentRetryRequest,
   AgentSteerRequest,
@@ -33,7 +34,6 @@ import type {
   McpLoginRequest,
   McpLoginResult,
   McpRelayUpdateResult,
-  OrcaAgentInfo,
   ProjectChatStartRequest,
   ProjectConfig,
   ProjectInput,
@@ -57,24 +57,13 @@ import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
 import { AutopilotService } from './services/autopilot';
 import { CodeRulesService } from './services/code-rules';
-import { listOrcaEnvironments, listSshConfigHosts } from './services/discovery';
+import { listSshConfigHosts } from './services/discovery';
 import { GitHubService, type GitHubTarget } from './services/github';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
 import { type ConfirmHost, hostSetup, updateSharedRelay } from './services/host-setup';
 import { relaunchMacDevBundle } from './services/mac-dev-bundle';
 import { FactoryMonitor, testProjectConnection } from './services/monitor';
-import {
-  closeOrcaTerminal,
-  createOrcaTerminal,
-  createOrcaWorkspaceAgent,
-  installedOrcaAgents,
-  listOrcaRepos,
-  openTerminalInOrca,
-  orcaAgentUnavailable,
-  sendAgentMessage,
-} from './services/orca';
-import { readPendingChat } from './services/orca-pending-chat';
 import { usesPersonalRelay } from './services/personal-relay';
 import { ProjectChatService } from './services/project-chat-tools';
 import { PullRequestCache } from './services/pull-requests';
@@ -218,37 +207,10 @@ function resolveWorkspace(projectId: string, workspaceId: string) {
   const snapshot = project && monitor.getAllSnapshots()[project.id];
   const workspace = snapshot?.workspaces.find((ws) => ws.id === workspaceId);
   if (!project || !workspace?.path) return null;
-  const orcaAvailable =
-    !project.sharedRelay && !project.repositoryPath && Boolean(snapshot?.orcaRuntime.running);
-  return { project, workspace, orcaAvailable };
+  return { project, workspace };
 }
 
 type ResolvedWorkspace = NonNullable<ReturnType<typeof resolveWorkspace>>;
-async function startOrcaWorkspaceAgent(
-  { project, workspace, orcaAvailable }: ResolvedWorkspace,
-  agent: string,
-  prompt: string,
-  accountId?: string
-): Promise<WorkspaceAgentCreateResult> {
-  if (accountId) {
-    return { ok: false, error: 'Private Benri accounts can only be used with the Benri runtime.' };
-  }
-  if (!orcaAvailable) {
-    return { ok: false, error: 'Orca is not available for this project.' };
-  }
-  if (!relayManager.allowsOrcaAgent(project.id)) return { ok: false, error: orcaAgentUnavailable };
-  const created = await createOrcaWorkspaceAgent(project, workspace, agent, prompt || undefined);
-  if (created.ok) {
-    if (created.surface === 'chat') {
-      monitor.applyWorkspaceAgent(project, { ...created.agent, worktreeId: workspace.id });
-    } else {
-      monitor.applyWorkspaceTerminal(project, { ...created.terminal, worktreeId: workspace.id });
-    }
-    void monitor.pollProject(project, true).catch(() => {});
-  }
-  return created;
-}
-
 async function startBenriWorkspaceAgent(
   { project, workspace }: ResolvedWorkspace,
   agent: string,
@@ -282,9 +244,12 @@ async function startBenriWorkspaceAgent(
     accountId: request.accountId,
   });
   if (!started.ok) return started;
-  const createdAgent: OrcaAgentInfo = {
+  const createdAgent: AgentInfo = {
     sessionId: started.sessionId,
     source: 'benri',
+    readOnly: false,
+    owned: true,
+    archived: false,
     kind: 'chat',
     agentType: agent,
     state: 'working',
@@ -320,22 +285,6 @@ function projectChat(projectId: string, sessionId: string) {
     );
     if (chat && !chat.readOnly && !chat.archived) return chat;
   }
-}
-
-async function pendingChat(projectId: string, sessionId: string) {
-  if (typeof projectId !== 'string' || typeof sessionId !== 'string' || isBenriAgentId(sessionId))
-    return null;
-  const project = store.get(projectId);
-  const chat = project && projectChat(projectId, sessionId);
-  if (!project || !chat?.paneKey || !chat.worktreeId || chat.source === 'benri') return null;
-  const owner = gomindAuth.getOwnerUser(projectId)?.id;
-  const details = await readPendingChat(project, sessionId, chat.paneKey, chat.worktreeId);
-  if (store.get(projectId) !== project || owner !== gomindAuth.getOwnerUser(projectId)?.id)
-    return null;
-  const current = projectChat(projectId, sessionId);
-  return current?.paneKey === chat.paneKey && current.worktreeId === chat.worktreeId
-    ? details
-    : null;
 }
 
 function isAuthorizedFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
@@ -1125,10 +1074,6 @@ function registerIpcHandlers(history: TaskChatStore): void {
 
   ipcMain.handle('ssh:config-hosts', () => listSshConfigHosts());
 
-  ipcMain.handle('orca:environments', () => listOrcaEnvironments());
-
-  ipcMain.handle('orca:repos', (_event, input: ProjectInput) => listOrcaRepos(input));
-
   const taskWorkspaces = new TaskWorkspaceService(
     (id) => store.get(id),
     gomindTasks,
@@ -1224,33 +1169,22 @@ function registerIpcHandlers(history: TaskChatStore): void {
     return { ok: true };
   });
 
-  ipcMain.handle('orca:pending-chat', (event, projectId: string, sessionId: string) => {
-    const frame = event.senderFrame;
-    if (!frame || frame !== mainWindow?.webContents.mainFrame || frame.url !== rendererUrl())
-      return null;
-    return pendingChat(projectId, sessionId);
-  });
-
-  ipcMain.handle('orca:agent-send', async (_event, request: AgentMessageRequest) => {
+  ipcMain.handle('benri:agent-send', async (event, request: AgentMessageRequest) => {
+    if (!isAuthorizedFrame(event) || !isBenriAgentId(request?.sessionId))
+      return { ok: false, error: 'Invalid agent session.' };
     const project = store.get(request.projectId);
     if (!project) {
       return { ok: false, error: 'This chat is no longer available in the selected project.' };
     }
-    if (isBenriAgentId(request.sessionId)) {
-      const gomindMcp = await projectChats.gomindMcpForSession(project.id, request.sessionId);
-      const result = await relayManager.sendBenriAgentMessage(
-        project.id,
-        request.sessionId,
-        request.text,
-        gomindMcp
-      );
-      if (result.ok) void monitor.pollProject(project, true).catch(() => {});
-      return result;
-    }
-    if (!projectChat(project.id, request.sessionId)) {
-      return { ok: false, error: 'This chat is no longer available in the selected project.' };
-    }
-    return sendAgentMessage(project, request);
+    const gomindMcp = await projectChats.gomindMcpForSession(project.id, request.sessionId);
+    const result = await relayManager.sendBenriAgentMessage(
+      project.id,
+      request.sessionId,
+      request.text,
+      gomindMcp
+    );
+    if (result.ok) void monitor.pollProject(project, true).catch(() => {});
+    return result;
   });
 
   ipcMain.handle('benri:sessions-list', async (_event, projectId: string) => {
@@ -1366,9 +1300,8 @@ function registerIpcHandlers(history: TaskChatStore): void {
   ipcMain.handle('terminals:close', async (_event, projectId: string, handle: string) => {
     const project = store.get(projectId);
     if (!project) return { ok: false, error: 'Project not found.' };
-    const result = isBenriTerminalHandle(handle)
-      ? await relayManager.archiveBenriSession(projectId, handle)
-      : await closeOrcaTerminal(project, handle);
+    if (!isBenriTerminalHandle(handle)) return { ok: false, error: 'Invalid terminal handle.' };
+    const result = await relayManager.archiveBenriSession(projectId, handle);
     if (result.ok) {
       monitor.removeWorkspaceTerminal(project, handle);
       void monitor.pollProject(project, true).catch(() => {});
@@ -1426,23 +1359,13 @@ function registerIpcHandlers(history: TaskChatStore): void {
         return {
           ok: false,
           benriAgents: [],
-          orcaAgents: [],
-          orcaAvailable: false,
           error: 'Workspace not found.',
         };
       }
-      const { project, workspace, orcaAvailable } = target;
-      const [cliRes, orcaRes] = await Promise.all([
-        installedCliAgents(project).catch(() => []),
-        orcaAvailable
-          ? installedOrcaAgents(project, workspace.path).catch(() => [])
-          : Promise.resolve([]),
-      ]);
+      const cliRes = await installedCliAgents(target.project).catch(() => []);
       return {
         ok: true,
         benriAgents: cliRes.filter(isCliAgent),
-        orcaAgents: orcaRes.filter(isSkillName),
-        orcaAvailable,
         error: null,
       };
     }
@@ -1455,23 +1378,10 @@ function registerIpcHandlers(history: TaskChatStore): void {
       if (!target) {
         return { ok: false, error: 'Workspace not found in the selected project.' };
       }
-      const { project, workspace, orcaAvailable } = target;
+      const { project, workspace } = target;
       const title = request.title?.trim() || undefined;
       const command = request.command?.trim() || undefined;
-      if (request.runtime === 'orca') {
-        if (!orcaAvailable) {
-          return { ok: false, error: 'Orca is not available for this project.' };
-        }
-        const created = await createOrcaTerminal(project, workspace, { title, command });
-        if (created.ok) {
-          monitor.applyWorkspaceTerminal(project, {
-            ...created.terminal,
-            worktreeId: workspace.id,
-          });
-          void monitor.pollProject(project, true).catch(() => {});
-        }
-        return created;
-      }
+      if (request.runtime !== 'benri') return { ok: false, error: 'Unsupported terminal runtime.' };
       const created = await relayManager.createBenriTerminal({
         projectId: project.id,
         worktreePath: workspace.path,
@@ -1498,35 +1408,19 @@ function registerIpcHandlers(history: TaskChatStore): void {
         return { ok: false, error: 'Select a valid agent.' };
       }
       const prompt = request.prompt?.trim() ?? '';
-      return request.runtime === 'orca'
-        ? startOrcaWorkspaceAgent(target, agent, prompt, request.accountId)
-        : startBenriWorkspaceAgent(target, agent, prompt, request);
+      if (request.runtime !== 'benri') return { ok: false, error: 'Unsupported agent runtime.' };
+      return startBenriWorkspaceAgent(target, agent, prompt, request);
     }
   );
 
-  ipcMain.handle('orca:terminal-input', (_event, request: TerminalInputRequest) => {
+  ipcMain.handle('benri:terminal-input', (event, request: TerminalInputRequest) => {
+    if (!isAuthorizedFrame(event) || !isBenriTerminalHandle(request?.handle))
+      return { ok: false, error: 'Invalid terminal handle.' };
     const project = store.get(request.projectId);
     if (!project) {
       return { ok: false, error: 'This terminal is no longer running in the selected project.' };
     }
-    if (isBenriTerminalHandle(request.handle)) {
-      return relayManager.sendTerminalInput(project, request);
-    }
-    const snapshot = monitor.getAllSnapshots()[project.id];
-    const terminal = snapshot?.workspaces
-      .flatMap((ws) => ws.terminals)
-      .concat(snapshot.orphanTerminals)
-      .find((item) => item.handle === request.handle);
-    if (terminal?.status !== 'running') {
-      return { ok: false, error: 'This terminal is no longer running in the selected project.' };
-    }
     return relayManager.sendTerminalInput(project, request);
-  });
-
-  ipcMain.handle('orca:terminal-open', (_event, projectId: string, handle: string) => {
-    const project = store.get(projectId);
-    if (!project) throw new Error(`Project not found: ${projectId}`);
-    return openTerminalInOrca(project, handle);
   });
 
   ipcMain.handle('gomind:status', async (_event, projectId: string) => {
@@ -1715,8 +1609,8 @@ function registerIpcHandlers(history: TaskChatStore): void {
     return pullRequests.getForBranch(repo, branch, force === true);
   });
 
-  ipcMain.handle('skills:list', (_event, projectId: string, repoId?: string) =>
-    taskWorkspaces.listSkills(projectId, repoId)
+  ipcMain.handle('skills:list', (_event, projectId: string) =>
+    taskWorkspaces.listSkills(projectId)
   );
   ipcMain.handle('skills:run', (_event, request: WorkspaceSkillRequest) =>
     taskWorkspaces.runSkill(request)

@@ -7,7 +7,6 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   createGitWorktree,
-  externalGitWorktrees,
   inspectGitRepository,
   parseGitWorktrees,
 } from '../electron/services/git-worktrees';
@@ -193,7 +192,7 @@ printf 'done from %s' "$PWD"
 }
 
 describe('Git skill sessions', () => {
-  it('gives the workflow drafter only skill folders containing SKILL.md on either host', async () => {
+  it('gives the workflow drafter only skill folders containing SKILL.md on the project host', async () => {
     const { project, root } = await fixture();
     const skills = path.join(root, '.agents', 'skills');
     await fs.mkdir(path.join(skills, 'start-task'), { recursive: true });
@@ -202,10 +201,7 @@ describe('Git skill sessions', () => {
       path.join(skills, 'start-task', 'SKILL.md'),
       'Skill contents stay in the repo.'
     );
-    const local = { ...project, repositoryPath: undefined, orcaRepoPath: root };
-    for (const checkout of [project, local]) {
-      expect(await readRepoDraftNotes(checkout)).toBe('<<<SKILLS>>>\nstart-task\n<<<END>>>');
-    }
+    expect(await readRepoDraftNotes(project)).toBe('<<<SKILLS>>>\nstart-task\n<<<END>>>');
   });
 
   it('uses only the signed-in project account belonging to the current relay owner', async () => {
@@ -287,7 +283,6 @@ describe('Git skill sessions', () => {
     const f = await skillFixture();
     expect(await f.service.listSkills('p')).toMatchObject({
       ok: true,
-      provider: 'git',
       agents: ['claude'],
       skills: [{ name: 'start-task', summary: 'Start work' }],
     });
@@ -969,7 +964,6 @@ workspaceCreate:
     const f = await fixture();
     const test = await testProjectConnection(f.project);
     expect(test.ok).toBe(true);
-    expect(test.orcaBinary).toBeNull();
     expect(test.details.join(' ')).toContain(f.root);
     const tasks = await f.tasks.syncProject(f.project);
     expect(tasks.error).toBeNull();
@@ -1063,60 +1057,20 @@ workspaceCreate:
     await fs.writeFile(path.join(f.root, 'benri.yaml'), `${yaml}workspaceCreate:\n  provider: git`);
     await f.tasks.syncProject(f.project);
     expect(await f.service.create(request)).toEqual({ ok: true });
-    expect(f.monitor.getAllSnapshots().p.gitWorktrees?.hasOrcaConfig).toBe(true);
+    expect(f.monitor.getAllSnapshots().p.gitWorktrees?.error).toBeNull();
     expect(f.transport.mock.calls.some(([, script]) => script.includes('ORCA_BIN'))).toBe(false);
   });
 
-  it('routes a direct path with orca.yaml to its exact registered repo and verifies the Orca receipt through Git', async () => {
-    const f = await fixture(`${yaml}workspaceCreate:\n  statusAfterCreate: in_progress`);
-    await fs.writeFile(path.join(f.root, 'orca.yaml'), '');
-    const transport = f.transport.getMockImplementation();
-    assert(transport);
-    const target = path.join(f.parent, 'orca', 'EX-110');
-    const calls: string[] = [];
-    f.transport.mockImplementation(async (host, script, timeout) => {
-      if (!script.includes('ORCA_BIN')) return transport(host, script, timeout);
-      calls.push(script);
-      const result = (value: unknown) => reply(JSON.stringify({ ok: true, result: value }));
-      if (script.includes('repo list'))
-        return result({
-          repos: [
-            { id: 'wrong', path: `${f.root}-copy`, kind: 'git' },
-            { id: 'right', path: f.root, kind: 'git' },
-          ],
-        });
-      if (script.includes("'list'")) return result({ worktrees: [] });
-      if (!script.includes("'create'")) throw new Error('Unexpected Orca command');
-      git(f.root, 'worktree', 'add', '-q', '-b', 'ex-110', target);
-      return result({ worktreeId: `right::${target}` });
-    });
-    await f.tasks.syncProject(f.project);
-    expect(await f.service.create(request)).toEqual({ ok: true });
-    expect(calls).toHaveLength(3);
-    expect(calls[2]).toContain("'create' '--repo' 'id:right'");
-    expect(calls[2]).toContain("'--setup' 'run'");
-    expect(f.monitor.getAllSnapshots().p.workspaces.some((ws) => ws.path === target)).toBe(true);
-    expect(f.writes().filter(([, , input]) => input.predicate === 'status')).toHaveLength(1);
-    expect(f.tasks.getSnapshot(f.project).tasks[0].status).toBe('in_progress');
-  });
-
   for (const provider of ['auto', 'orca']) {
-    it(`does not fall back to native Git if ${provider} requires Orca and the CLI is missing`, async () => {
-      const f = await fixture(`${yaml}workspaceCreate:\n  provider: ${provider}`);
-      if (provider === 'auto') await fs.writeFile(path.join(f.root, 'orca.yaml'), '');
+    it(`uses Git for legacy ${provider} workflows and ignores external setup files`, async () => {
+      const f = await fixture(`${yaml}workspaceCreate:\n  provider: ${provider}\n  runSetup: true`);
+      await fs.writeFile(path.join(f.root, 'orca.yaml'), 'scripts: {}');
       await f.tasks.syncProject(f.project);
-      expect(await f.service.create(request)).toMatchObject({
-        ok: false,
-        error: expect.stringContaining('requires Orca'),
-      });
-      expect(f.transport.mock.calls.some(([, script]) => script.includes('git worktree add'))).toBe(
-        false
-      );
-      expect(git(f.root, 'branch', '--list', 'ex-110')).toBe('');
-      expect(f.writes()).toHaveLength(0);
+      expect(await f.service.create(request)).toEqual({ ok: true });
+      expect((await inspectGitRepository(f.project, f.root)).workspaces).toHaveLength(2);
+      expect(f.transport.mock.calls.some(([, script]) => script.includes('orca'))).toBe(false);
     });
   }
-
   it('refuses an existing branch, existing directory, path traversal, and invalid references', async () => {
     const f = await fixture();
     const parsed = parseWorkflowYaml(yaml);
@@ -1169,72 +1123,5 @@ workspaceCreate:
       ['/tmp/b', null],
     ]);
     expect(() => parseGitWorktrees(rows.slice(0, -1), '/tmp/a')).toThrow('incomplete');
-  });
-
-  it('finds external worktrees across Orca projects without dropping session data or duplicating checkouts', async () => {
-    const f = await fixture();
-    const other = await checkout(f.parent, 'Another project');
-    const external = path.join(f.parent, 'EX-110');
-    git(f.root, 'worktree', 'add', '-q', '-b', 'ex-110', external);
-    const repos = [f.root, other].map((root, i) => ({
-      id: String(i),
-      kind: 'git',
-      path: root,
-      displayName: root,
-    }));
-    const list = await externalGitWorktrees(f.project, repos);
-    expect(list.map((ws) => ws.repoId)).toEqual(['0', '0', '1']);
-
-    const selected: ProjectConfig = {
-      ...f.project,
-      repositoryPath: undefined,
-      orcaMode: 'local-environment',
-      orcaEnvironment: 'test',
-    };
-    const shell = ssh.execLocal;
-    spyOn(ssh, 'execLocal').mockImplementation(async (bin, args) => {
-      if (bin === '/bin/sh') return shell(bin, args);
-      const primary = { id: `0::${f.root}`, repoId: '0', path: f.root, name: 'Orca primary' };
-      const result =
-        args[0] === 'repo'
-          ? { repos }
-          : args[0] === 'worktree' && args[1] === 'list'
-            ? { worktrees: [primary] }
-            : {};
-      return reply(JSON.stringify({ ok: true, result }));
-    });
-    const snap = await monitorFor(selected).pollProject(selected);
-    expect(snap.workspaces).toHaveLength(3);
-    expect(snap.workspaces.find((ws) => ws.path === f.root)?.name).toBe('Orca primary');
-    expect(snap.workspaces.find((ws) => ws.path === external)?.branch).toBe('ex-110');
-  });
-
-  it('uses Git for an Orca-selected repository without orca.yaml even if Orca hides the new checkout', async () => {
-    const f = await fixture(yaml);
-    const repo = { id: 'selected', path: f.root, kind: 'git' };
-    Object.assign(f.project, {
-      repositoryPath: undefined,
-      orcaMode: 'local-environment',
-      orcaEnvironment: 'paired',
-      orcaRepoId: repo.id,
-      orcaRepoPath: repo.path,
-    });
-    const shell = ssh.execLocal;
-    const local = spyOn(ssh, 'execLocal').mockImplementation(async (bin, args) => {
-      if (bin === '/bin/sh') return shell(bin, args);
-      const result = args[0] === 'repo' ? { repos: [repo] } : { worktrees: [] };
-      return reply(JSON.stringify({ ok: true, result }));
-    });
-    await f.tasks.syncProject(f.project);
-    expect(await f.service.create({ ...request, repoId: repo.id })).toEqual({ ok: true });
-    expect(
-      local.mock.calls.some(([, args]) => args[0] === 'worktree' && args[1] === 'create')
-    ).toBe(false);
-    expect(
-      f.monitor.getAllSnapshots().p.workspaces.find((ws) => ws.branch === 'ex-110')
-    ).toMatchObject({
-      repoId: repo.id,
-      kind: 'git-worktree',
-    });
   });
 });

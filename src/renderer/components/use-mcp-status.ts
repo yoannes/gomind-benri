@@ -76,7 +76,7 @@ export function useMcpStatus({
     current.current = request;
     setCheck({ kind: 'pending', request, delivered: false });
     const result = await window.benri
-      .sendAgentMessage({ projectId, sessionId, text: MCP_COMMAND, now: false })
+      .sendAgentMessage({ projectId, sessionId, text: MCP_COMMAND })
       .catch(
         (): AgentMessageResult => ({
           ok: false,

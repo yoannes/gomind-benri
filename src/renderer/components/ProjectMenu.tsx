@@ -163,28 +163,14 @@ function Relay({ relay }: { relay: RelayStatus }) {
   );
 }
 
-function Services({ snapshot, direct }: { snapshot: ProjectSnapshot; direct: boolean }) {
-  const { orcaRuntime: orca, relay, gitWorktrees } = snapshot;
-  const available = direct ? gitWorktrees?.error === null : orca.running;
+function Services({ snapshot }: { snapshot: ProjectSnapshot }) {
+  const { relay, gitWorktrees } = snapshot;
+  const available = gitWorktrees?.error === null;
   return (
     <div className="project-services">
-      <span
-        title={
-          direct
-            ? gitWorktrees?.error || undefined
-            : [orca.binaryUsed, orca.error].filter(Boolean).join(' · ')
-        }
-      >
+      <span title={gitWorktrees?.error || undefined}>
         {available ? <CheckCircle2 color="var(--green)" /> : <CircleAlert color="var(--amber)" />}
-        {direct
-          ? available
-            ? 'Git connected'
-            : gitWorktrees
-              ? 'Git unavailable'
-              : 'Checking Git…'
-          : available
-            ? 'Orca running'
-            : 'Orca offline'}
+        {available ? 'Git connected' : gitWorktrees ? 'Git unavailable' : 'Checking Git…'}
       </span>
       {relay && <Relay relay={relay} />}
     </div>
@@ -198,12 +184,12 @@ function ProjectStatus({
   polling,
 }: Pick<Props, 'project' | 'snapshot' | 'autoRefresh' | 'polling'>) {
   const health = snapshot?.overallHealth ?? 'loading';
-  const repoName = project.repositoryPath?.split('/').filter(Boolean).pop() || project.orcaRepoName;
+  const repoName = project.repositoryPath?.split('/').filter(Boolean).pop();
   const updatedAt = formatTime(snapshot?.fetchedAt);
   return (
     <div className="project-menu-status">
       <div>
-        <span title={project.repositoryPath || project.orcaRepoPath}>
+        <span title={project.repositoryPath}>
           <FolderGit2 size={14} />
           <strong>{repoName || project.name}</strong>
         </span>
@@ -212,7 +198,7 @@ function ProjectStatus({
           {health}
         </span>
       </div>
-      {snapshot && <Services snapshot={snapshot} direct={Boolean(project.repositoryPath)} />}
+      {snapshot && <Services snapshot={snapshot} />}
       <div title={snapshot ? `Updated ${updatedAt} (${snapshot.durationMs} ms)` : undefined}>
         <span>
           {autoRefresh || polling ? (

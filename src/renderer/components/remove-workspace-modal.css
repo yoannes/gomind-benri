@@ -23,19 +23,6 @@
   line-height: 1.5;
 }
 
-.remove-workspace-info {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: #a9c7ff;
-  font-size: 12.5px;
-  line-height: 1.45;
-}
-
-.remove-workspace-info svg,
 .remove-workspace-warn svg {
   flex-shrink: 0;
   margin-top: 2px;

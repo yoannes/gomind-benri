@@ -162,7 +162,8 @@ function TaskDetails({
   task,
   current,
   prByUrl,
-}: Pick<Props, 'current' | 'prByUrl'> & { task: GomindTaskInfo }) {
+  showAssignee,
+}: Pick<Props, 'current' | 'prByUrl'> & { task: GomindTaskInfo; showAssignee: boolean }) {
   const url = task.prUrl && githubPullUrl(task.prUrl);
   return (
     <>
@@ -190,12 +191,15 @@ function TaskDetails({
         )}
       </div>
       {task.title !== task.id && <h4 className="overview-task-title">{task.title}</h4>}
-      {(task.assignee || task.updatedAt) && (
+      {(showAssignee || task.updatedAt) && (
         <div className="overview-inline">
-          {task.assignee && (
+          {showAssignee && (
             <span className="overview-inline">
-              <User size={13} /> {task.assignee}
-              {current.isMine && ' (you)'}
+              <User size={13} /> Assignee
+              <strong>
+                {task.assignee || 'Unassigned'}
+                {current.isMine && ' (you)'}
+              </strong>
             </span>
           )}
           {task.updatedAt && <span>Updated {task.updatedAt}</span>}
@@ -285,7 +289,12 @@ export function WorkspaceTask({ current, projectId, tasks, connected, prByUrl }:
       {task && tasks ? (
         <>
           <ParentTask task={task} tasks={tasks} />
-          <TaskDetails task={task} current={current} prByUrl={prByUrl} />
+          <TaskDetails
+            task={task}
+            current={current}
+            prByUrl={prByUrl}
+            showAssignee={!!tasks.config?.gomind.fields.assignee}
+          />
           <Subtasks task={task} tasks={tasks} />
           <Dependencies task={task} tasks={tasks} />
           {tasks.config?.gomind.fields.comments && (

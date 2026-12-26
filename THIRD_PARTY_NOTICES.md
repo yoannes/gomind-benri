@@ -1,6 +1,6 @@
 # Chat components
 
-Benri adapts Bruno Delorence’s [Chat Panel](https://brunodelorence.com/components/chat-panel), [Chat Composer](https://brunodelorence.com/components/chat-composer) and [Thinking Trace](https://brunodelorence.com/components/thinking-trace) for live Orca sessions.
+Benri adapts Bruno Delorence’s [Chat Panel](https://brunodelorence.com/components/chat-panel), [Chat Composer](https://brunodelorence.com/components/chat-composer) and [Thinking Trace](https://brunodelorence.com/components/thinking-trace) for live Benri sessions.
 
 ## MIT License
 

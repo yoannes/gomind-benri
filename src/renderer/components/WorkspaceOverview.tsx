@@ -75,7 +75,7 @@ function OverviewActions({
             onClick={onRemove}
             aria-label={`Remove workspace ${current.workspace.name}`}
             title={
-              isStaleStack ? 'Remove stale workspace and run archive hooks' : 'Remove workspace'
+              isStaleStack ? 'Remove workspace and keep containers running' : 'Remove workspace'
             }
           >
             <Trash2 size={14} /> Remove
@@ -204,7 +204,7 @@ function OverviewContent(props: Props) {
             </WorkspaceSessions>
           </div>
           <div className="overview-column">
-            {workspace.kind === 'folder' || !workspace.path || removing ? (
+            {!workspace.path || removing ? (
               <section className="overview-panel">
                 <h3>
                   <FolderGit2 size={15} /> Working tree

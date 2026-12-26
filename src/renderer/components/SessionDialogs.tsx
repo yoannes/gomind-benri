@@ -12,7 +12,7 @@ function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLau
   const config = tasksSnap?.config;
   if (!target || selectedProject?.id !== target.projectId || !config?.workspaceCreate.skill.enabled)
     return null;
-  const { task, repoId, workspace } = target;
+  const { task, workspace } = target;
   if (workspace && dashboard.workspaceRemoval.isRemoving(workspace.id)) return null;
   const choiceKey = skillChoiceKey(
     selectedProject,
@@ -27,7 +27,7 @@ function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLau
     relayConnected: dashboard.snapshot?.relay?.state === 'connected',
     pending: workspaceCreation.requests.some((item) => !item.result && item.taskId === task.id),
     start(skill) {
-      const launch = workspaceCreation.create(task.id, repoId, skill, workspace?.id);
+      const launch = workspaceCreation.create(task.id, skill, workspace?.id);
       return rememberSkillChoice(choiceKey, skill, launch);
     },
   };
@@ -35,7 +35,7 @@ function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLau
 
 function launcherSkill(dashboard: Dashboard) {
   const target = dashboard.launchTarget;
-  if (!target?.workspace.id || target.workspace.kind === 'folder') return null;
+  if (!target?.workspace.id) return null;
   const current = dashboard.allEnrichedWorkspaces.find(
     ({ workspace }) => workspace.id === target.workspace.id
   );
@@ -118,9 +118,7 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           target={pendingRemoveWorkspace}
           review={pendingRemoveWorkspace.review}
           onCancel={() => workspaceRemoval.setPending(null)}
-          onConfirm={(choice, allowFailedHook) =>
-            void workspaceRemoval.confirm(choice, allowFailedHook)
-          }
+          onConfirm={(choice) => void workspaceRemoval.confirm(choice)}
         />
       )}
       {launchTarget && selectedProject && (
@@ -159,12 +157,7 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
       )}
       {skill && (
         <SkillRun
-          key={JSON.stringify([
-            skill.choiceKey,
-            skill.target.task.id,
-            skill.target.workspace?.id,
-            skill.target.repoId,
-          ])}
+          key={JSON.stringify([skill.choiceKey, skill.target.task.id, skill.target.workspace?.id])}
           launch={skill}
           onClose={() => dashboard.setSkillRun(null)}
         />

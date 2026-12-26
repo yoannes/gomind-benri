@@ -612,39 +612,6 @@
   padding-right: 4px;
 }
 
-.chat-delivery {
-  position: relative;
-  border-radius: 6px;
-  margin-left: -6px;
-}
-
-.chat-delivery:hover {
-  background: var(--gray-soft);
-  color: var(--text-primary);
-}
-
-.chat-delivery select {
-  cursor: pointer;
-  appearance: none;
-  field-sizing: content;
-  padding: 5px 25px 5px 6px;
-  border: none;
-  background: transparent;
-  border-radius: inherit;
-}
-
-.chat-delivery svg {
-  position: absolute;
-  pointer-events: none;
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
-}
-
-.chat-trace[open] summary svg:last-child {
-  transform: rotate(180deg);
-}
-
 .chat-panel .chat-send {
   width: 30px;
   height: 30px;

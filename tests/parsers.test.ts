@@ -4,11 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { which } from 'bun';
-import {
-  parseOrcaEnvironmentsJson,
-  parseSshConfigAliases,
-  parseSshConfigOutput,
-} from '../electron/services/discovery';
+import { parseSshConfigAliases, parseSshConfigOutput } from '../electron/services/discovery';
 import {
   buildRemoteContainerAndHostScript,
   parseContainerAndHostProbe,
@@ -22,13 +18,6 @@ import {
   parseMcpResponseBody,
 } from '../electron/services/gomind-auth';
 import { computeOverallHealth } from '../electron/services/monitor';
-import {
-  correlateContainersToWorkspaces,
-  parseAgentTranscriptJson,
-  parseOrcaReposJson,
-  parseOrcaSnapshot,
-  resolveProjectContainerIds,
-} from '../electron/services/orca';
 import { parsePersonalRelay } from '../electron/services/personal-relay';
 import { relayStreamEvent } from '../electron/services/relay-events';
 import { relayJobs, relayProgress } from '../electron/services/relay-jobs';
@@ -52,6 +41,10 @@ import {
   formatTailscaleOutputError,
   parseTailscaleStatusJson,
 } from '../electron/services/tailscale';
+import {
+  correlateContainersToWorkspaces,
+  resolveProjectContainerIds,
+} from '../electron/services/workspace-containers';
 import { githubStatus, validPublish } from '../src/shared/github';
 import { validSharedProfile } from '../src/shared/shared-relay';
 
@@ -529,7 +522,7 @@ describe('parseTailscaleStatusJson', () => {
   });
 });
 
-describe('SSH config and Orca environment discovery', () => {
+describe('SSH config discovery', () => {
   it('parses ~/.ssh/config aliases and skips wildcards', () => {
     const cfg = `
       Include config.d/*
@@ -563,22 +556,6 @@ describe('SSH config and Orca environment discovery', () => {
       identityFile: '~/.ssh/id_ed25519',
     });
   });
-
-  it('parses orca environment list JSON', () => {
-    const raw = JSON.stringify({
-      ok: true,
-      result: {
-        environments: [
-          { id: 'env-1', name: 'home-server', address: 'https://home.tail.ts.net:4444' },
-        ],
-      },
-    });
-    const res = parseOrcaEnvironmentsJson(raw);
-    expect(res.error).toBeNull();
-    expect(res.environments).toEqual([
-      { id: 'env-1', name: 'home-server', address: 'https://home.tail.ts.net:4444' },
-    ]);
-  });
 });
 
 describe('parseContainerAndHostProbe', () => {
@@ -611,17 +588,18 @@ ${buildRemoteContainerAndHostScript(folder)}
       name: 'Test',
       serverAddress: 'host',
       connectionType: 'ssh',
-      orcaMode: 'remote-ssh',
       pollIntervalSec: 10,
       createdAt: '',
       updatedAt: '',
     } as const;
     expect(await resolveProjectDiskPath(project)).toBe('/');
-    expect(await resolveProjectDiskPath({ ...project, orcaRepoPath: '/data/app' })).toBe(
+    expect(await resolveProjectDiskPath({ ...project, repositoryPath: '/data/app' })).toBe(
       '/data/app'
     );
-    expect(await resolveProjectDiskPath({ ...project, orcaRepoPath: '/new/app' })).toBe('/new/app');
-    expect(await resolveProjectDiskPath({ ...project, orcaRepoPath: 'invalid' })).toBeNull();
+    expect(await resolveProjectDiskPath({ ...project, repositoryPath: '/new/app' })).toBe(
+      '/new/app'
+    );
+    expect(await resolveProjectDiskPath({ ...project, repositoryPath: 'invalid' })).toBeNull();
     const { host } = parseContainerAndHostProbe(
       '___BENRI_HOST___\nHOSTNAME=box\nDISK=',
       '/missing'
@@ -739,24 +717,8 @@ ${script}
   });
 });
 
-describe('parseOrcaSnapshot & computeOverallHealth', () => {
-  it('distinguishes an empty worktree list from a failed list while Orca is running', () => {
-    const probe = {
-      binaryUsed: 'orca',
-      statusRaw: '{"ok":true,"result":{"running":true}}',
-      psRaw: '[]',
-      terminalsRaw: '[]',
-      agentsRaw: '[]',
-      portsRaw: '[]',
-    };
-    const empty = parseOrcaSnapshot({ ...probe, worktreesRaw: '{"worktrees":[]}' }, []);
-    const failed = parseOrcaSnapshot({ ...probe, worktreesRaw: '{"ok":false}' }, []);
-    expect(empty.orcaRuntime.worktreeListAvailable).toBe(true);
-    expect(failed.orcaRuntime.running).toBe(true);
-    expect(failed.orcaRuntime.worktreeListAvailable).toBe(false);
-  });
-
-  it('joins worktrees, terminals, agents, ports, and correlates containers', () => {
+describe('Project health and relay parsers', () => {
+  it('checks Git availability when computing project health', () => {
     const containers = parseContainerAndHostProbe(
       [
         '___BENRI_HOST___',
@@ -781,261 +743,16 @@ describe('parseOrcaSnapshot & computeOverallHealth', () => {
       ].join('\n')
     ).containers;
 
-    const parsed = parseOrcaSnapshot(
-      {
-        binaryUsed: '/usr/local/bin/orca-ide',
-        statusRaw: JSON.stringify({
-          ok: true,
-          result: { app: { running: true, version: '1.2.0' } },
-        }),
-        worktreesRaw: JSON.stringify({
-          ok: true,
-          result: {
-            worktrees: [
-              {
-                id: 'repo-1::/srv/worktrees/feat-auth',
-                displayName: 'feat-auth',
-                branch: 'feat/auth',
-                path: '/srv/worktrees/feat-auth',
-                repoName: 'backend',
-                workspaceStatus: 'in-progress',
-                prNumber: 42,
-              },
-            ],
-          },
-        }),
-        psRaw: JSON.stringify({
-          ok: true,
-          result: {
-            worktrees: [
-              {
-                id: 'repo-1::/srv/worktrees/feat-auth',
-                path: '/srv/worktrees/feat-auth',
-                comment: 'implementing OAuth callback',
-                agents: [
-                  {
-                    agent: 'claude',
-                    paneKey: 'tab1:leaf1',
-                    agentWait: { state: 'waiting' },
-                    lastReply: 'Should I also rotate refresh tokens?',
-                  },
-                ],
-              },
-            ],
-          },
-        }),
-        terminalsRaw: JSON.stringify({
-          ok: true,
-          result: {
-            visualLayouts: [{ tabs: [{ tabId: 'tab1', title: 'Claude Agent' }] }],
-            terminals: [
-              {
-                handle: 'term_abc',
-                worktreeId: 'repo-1::/srv/worktrees/feat-auth',
-                worktreePath: '/srv/worktrees/feat-auth',
-                status: 'running',
-                agentIdentity: 'claude',
-                tabId: 'tab1',
-                leafId: 'leaf1',
-              },
-            ],
-          },
-        }),
-        agentsRaw: JSON.stringify({ ok: true, result: { agents: [] } }),
-        portsRaw: JSON.stringify({
-          ok: true,
-          result: {
-            ports: [
-              {
-                port: 3000,
-                protocol: 'tcp',
-                processName: 'node',
-                pid: 1234,
-                connectHost: '127.0.0.1',
-                kind: 'workspace',
-                worktreePath: '/srv/worktrees/feat-auth',
-              },
-            ],
-          },
-        }),
-      },
-      containers
-    );
-
-    expect(parsed.orcaRuntime.running).toBe(true);
-    expect(parsed.workspaces).toHaveLength(1);
-    const ws = parsed.workspaces[0];
-    expect(ws.name).toBe('feat-auth');
-    expect(ws.comment).toBe('implementing OAuth callback');
-    expect(ws.prNumber).toBe(42);
-    expect(ws.ports).toHaveLength(1);
-    expect(ws.linkedContainerIds).toEqual(['c11111111111']);
-    expect(ws.terminals).toHaveLength(1);
-    expect(ws.terminals[0].title).toBe('Claude Agent');
-    expect(ws.terminals[0].agentState).toBe('waiting');
-    expect(ws.terminals[0].lastReply).toBe('Should I also rotate refresh tokens?');
-
     const overall = computeOverallHealth({
       connected: true,
       containers,
       containerRuntimeAvailable: true,
-      orcaRuntime: parsed.orcaRuntime,
+      gitWorktrees: { error: null },
     });
     expect(overall).toBe('healthy');
   });
 
-  it('parses orca repo list and filters strictly by exact repoId while hiding prunable ghosts', () => {
-    const reposRes = parseOrcaReposJson(
-      JSON.stringify({
-        ok: true,
-        result: {
-          repos: [
-            {
-              id: 'repo-atlas',
-              displayName: 'Atlas',
-              path: '/srv/git/atlas/atlas',
-              kind: 'git',
-            },
-            {
-              id: 'repo-ux',
-              displayName: 'ux-sites',
-              path: '/srv/git/studio/ux-sites',
-              kind: 'git',
-            },
-          ],
-        },
-      })
-    );
-    expect(reposRes.error).toBeNull();
-    expect(reposRes.repos.map((r) => r.displayName)).toEqual(['Atlas', 'ux-sites']);
-
-    const snap = parseOrcaSnapshot(
-      {
-        binaryUsed: 'orca --environment lab',
-        statusRaw: JSON.stringify({
-          ok: true,
-          result: {
-            app: { running: false, pid: null },
-            runtime: {
-              state: 'ready',
-              reachable: true,
-              connectionState: 'connected',
-              appVersion: '1.4.306',
-            },
-          },
-        }),
-        worktreesRaw: JSON.stringify({
-          ok: true,
-          result: {
-            worktrees: [
-              {
-                id: 'repo-atlas::/srv/git/atlas/ex-89',
-                repoId: 'repo-atlas',
-                displayName: 'ex-89',
-                branch: 'refs/heads/ex-89',
-                path: '/srv/git/atlas/ex-89',
-              },
-              {
-                id: 'repo-atlas::/tmp/stale-ghost',
-                repoId: 'repo-atlas',
-                displayName: 'Atlas',
-                path: '/tmp/stale-ghost',
-                prunable: true,
-              },
-            ],
-          },
-        }),
-        psRaw: JSON.stringify({
-          ok: true,
-          result: {
-            worktrees: [
-              {
-                worktreeId: 'repo-atlas::/srv/git/atlas/ex-89',
-                repoId: 'repo-atlas',
-                repo: 'Atlas',
-                path: '/srv/git/atlas/ex-89',
-                branch: 'refs/heads/ex-89',
-                agents: [
-                  {
-                    paneKey: 'structured-agent-session-1:abc',
-                    orcaSessionId: 'sess-1',
-                    agentType: 'codex',
-                    state: 'working',
-                    prompt: '$review',
-                    lastAssistantMessage: 'Checking routing follow-up',
-                  },
-                ],
-              },
-              {
-                worktreeId: 'repo-ux::/home/alex/orca/workspaces/ux-sites/site-ux-12',
-                repoId: 'repo-ux',
-                repo: 'ux-sites',
-                path: '/home/alex/orca/workspaces/ux-sites/site-ux-12',
-                branch: 'refs/heads/ux-12',
-                agents: [],
-              },
-            ],
-          },
-        }),
-        terminalsRaw: JSON.stringify({
-          ok: true,
-          result: {
-            terminals: [
-              {
-                handle: 'term_1',
-                worktreeId: 'repo-atlas::/srv/git/atlas/ex-89',
-                worktreePath: '/srv/git/atlas/ex-89',
-                tabId: 'tab-omp',
-                leafId: 'leaf-omp',
-                title: 'edit-2-abc',
-                connected: true,
-                agentIdentity: 'omp',
-                preview: 'line1\nstack is up: https://preview-ex-89.example.test',
-              },
-            ],
-          },
-        }),
-        agentsRaw: JSON.stringify({
-          ok: true,
-          result: {
-            agents: [
-              {
-                orcaSessionId: null,
-                kind: 'terminal',
-                agent: 'omp',
-                state: 'working',
-                worktreeId: 'repo-atlas::/srv/git/atlas/ex-89',
-                paneKey: 'tab-omp:leaf-omp',
-                title: 'edit-2-abc',
-              },
-            ],
-          },
-        }),
-        portsRaw: JSON.stringify({ ok: true, result: { ports: [] } }),
-      },
-      [],
-      { repoId: 'repo-atlas' }
-    );
-
-    expect(snap.orcaRuntime.running).toBe(true);
-    expect(snap.orcaRuntime.version).toBe('1.4.306');
-    expect(snap.workspaces).toHaveLength(1);
-    expect(snap.workspaces[0].name).toBe('ex-89');
-    expect(snap.workspaces[0].branch).toBe('ex-89');
-    expect(snap.workspaces[0].repoName).toBe('Atlas');
-    expect(snap.workspaces[0].agents[0].agentType).toBe('codex');
-    expect(snap.workspaces[0].agents[0].lastReply).toBe('Checking routing follow-up');
-    expect(snap.workspaces[0].terminals[0].status).toBe('running');
-    expect(snap.workspaces[0].terminals[0].agentState).toBe('working');
-    expect(snap.workspaces[0].terminals[0].preview).toBe(
-      'stack is up: https://preview-ex-89.example.test'
-    );
-    // Terminal-backed omp agent from `agent list` should resolve its terminalHandle via paneKey
-    const ompAgent = snap.workspaces[0].agents.find((a) => a.agentType === 'omp');
-    expect(ompAgent?.terminalHandle).toBe('term_1');
-  });
-
-  it('scopes containers strictly to the selected Orca project via compose working_dir and repo path', () => {
+  it('scopes containers to a Git project via compose working_dir and repo path', () => {
     const containers = parseContainerAndHostProbe(
       [
         '___BENRI_HOST___',
@@ -1103,9 +820,7 @@ describe('parseOrcaSnapshot & computeOverallHealth', () => {
 
     const ids = resolveProjectContainerIds(
       {
-        orcaRepoId: 'repo-atlas',
-        orcaRepoName: 'Atlas',
-        orcaRepoPath: '/srv/git/atlas/atlas',
+        repositoryPath: '/srv/git/atlas/atlas',
       },
       workspaces,
       containers
@@ -1113,38 +828,6 @@ describe('parseOrcaSnapshot & computeOverallHealth', () => {
     expect(ids).not.toBeNull();
     expect(new Set(ids)).toEqual(new Set(['c-ex89-api', 'c-ex85-old']));
     expect(ids).not.toContain('c-demo');
-  });
-
-  it('parses orca agent read JSON transcript with messages and tool calls', () => {
-    const raw = JSON.stringify({
-      ok: true,
-      result: {
-        orcaSessionId: 'sess-123',
-        kind: 'chat',
-        agent: 'codex',
-        source: 'chat',
-        state: 'working',
-        limited: true,
-        entries: [
-          { kind: 'tool', name: 'shell', state: 'failed' },
-          { kind: 'message', role: 'assistant', text: 'Recovery run passed.' },
-          { kind: 'tool', name: 'wait_agent', state: 'running' },
-        ],
-      },
-    });
-    const parsed = parseAgentTranscriptJson('sess-123', raw);
-    expect(parsed.ok).toBe(true);
-    expect(parsed.agent).toBe('codex');
-    expect(parsed.state).toBe('working');
-    expect(parsed.limited).toBe(true);
-    expect(parsed.entries).toHaveLength(3);
-    expect(parsed.entries[1]).toEqual({
-      kind: 'message',
-      role: 'assistant',
-      text: 'Recovery run passed.',
-      name: null,
-      state: null,
-    });
   });
 
   it('maps remote platforms and loads compiled Rust benri-relay binary with valid SHA-256', () => {

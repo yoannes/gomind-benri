@@ -1,8 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { ProjectConfig, RepoWorkflowFile } from '../../src/shared/types';
-import { resolveProjectRoot } from './skills';
 import { execRemote, execRemoteWithStdin, shellQuote } from './ssh';
 
 const MAX_WORKFLOW_BYTES = 200_000;
@@ -20,38 +17,12 @@ export function hashWorkflowYaml(yaml: string | null | undefined): string | null
     .digest('hex');
 }
 
-function emptyFile(root: string | null, filePath: string | null): RepoWorkflowFile {
-  return { ok: true, root, path: filePath, yaml: null, error: null };
-}
-
 function failed(root: string | null, filePath: string | null, error: string): RepoWorkflowFile {
   return { ok: false, root, path: filePath, yaml: null, error };
 }
 
 function yamlFromText(text: string): string | null {
   return text.trim() ? text : null;
-}
-
-async function readLocalWorkflow(root: string): Promise<RepoWorkflowFile> {
-  const filePath = path.join(root, 'benri.yaml');
-  try {
-    const stat = await fs.stat(filePath);
-    if (!stat.isFile()) return emptyFile(root, filePath);
-    if (stat.size > MAX_WORKFLOW_BYTES) {
-      return failed(root, filePath, 'benri.yaml is larger than 200 KB.');
-    }
-    return {
-      ok: true,
-      root,
-      path: filePath,
-      yaml: yamlFromText(await fs.readFile(filePath, 'utf8')),
-      error: null,
-    };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return emptyFile(root, filePath);
-    return failed(root, filePath, err instanceof Error ? err.message : String(err));
-  }
 }
 
 function remoteReadScript(root: string, regularOnly: boolean): string {
@@ -75,18 +46,9 @@ cat "$file"
  * Direct repository paths always refer to the server, even when the same path exists locally.
  */
 export async function readRepoWorkflow(project: ProjectConfig): Promise<RepoWorkflowFile> {
-  const root = await resolveProjectRoot(project);
+  const root = project.repositoryPath?.trim();
   if (!root) {
     return failed(null, null, 'This project has no root worktree path.');
-  }
-
-  if (!project.repositoryPath) {
-    try {
-      const rootStat = await fs.stat(root);
-      if (rootStat.isDirectory()) return readLocalWorkflow(root);
-    } catch {
-      // The checkout is on the project host.
-    }
   }
 
   return readHostWorkflow(project, root);
@@ -105,46 +67,6 @@ export async function readHostWorkflow(
     return failed(root, filePath, res.error ?? 'Could not read benri.yaml.');
   }
   return { ok: true, root, path: filePath, yaml: yamlFromText(res.stdout), error: null };
-}
-
-async function writeLocalWorkflow(
-  root: string,
-  yaml: string,
-  expectedHash: string | null
-): Promise<WriteRepoWorkflowResult> {
-  const filePath = path.join(root, 'benri.yaml');
-  let current: string | null = null;
-  try {
-    const stat = await fs.lstat(filePath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      return {
-        ok: false,
-        code: 'invalid',
-        error: 'Refusing to overwrite symlink or non-file benri.yaml.',
-      };
-    }
-    current = await fs.readFile(filePath, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      return { ok: false, code: 'failed', error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-  if (hashWorkflowYaml(current) !== expectedHash) {
-    return {
-      ok: false,
-      code: 'conflict',
-      error: 'Repository benri.yaml changed externally. Reload and try saving again.',
-    };
-  }
-  const tmpPath = path.join(root, `.benri.yaml.tmp.${crypto.randomUUID()}`);
-  try {
-    await fs.writeFile(tmpPath, yaml, { encoding: 'utf8', flag: 'wx', mode: 0o644 });
-    await fs.rename(tmpPath, filePath);
-    return { ok: true, root, path: filePath, hash: hashWorkflowYaml(yaml) ?? '' };
-  } catch (err) {
-    await fs.rm(tmpPath, { force: true }).catch(() => {});
-    return { ok: false, code: 'failed', error: err instanceof Error ? err.message : String(err) };
-  }
 }
 
 function remoteWriteScript(root: string, expectedHash: string | null, tmpName: string): string {
@@ -204,17 +126,9 @@ export async function writeRepoWorkflow(
   if (buf.byteLength > MAX_WORKFLOW_BYTES) {
     return { ok: false, code: 'invalid', error: 'benri.yaml is larger than 200 KB.' };
   }
-  const root = await resolveProjectRoot(project);
+  const root = project.repositoryPath?.trim();
   if (!root) {
     return { ok: false, code: 'failed', error: 'This project has no root worktree path.' };
-  }
-  if (!project.repositoryPath) {
-    try {
-      const rootStat = await fs.stat(root);
-      if (rootStat.isDirectory()) return writeLocalWorkflow(root, yaml, expectedHash);
-    } catch {
-      // The checkout is on the project host.
-    }
   }
   const filePath = `${root.replace(/\/+$/, '')}/benri.yaml`;
   const tmpName = `.benri.yaml.tmp.${crypto.randomUUID()}`;

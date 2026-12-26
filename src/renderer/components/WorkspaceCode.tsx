@@ -10,11 +10,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
-import type {
-  OrcaWorkspaceInfo,
-  WorkspaceCommitPage,
-  WorkspaceGitSummary,
-} from '../../shared/types';
+import type { WorkspaceCommitPage, WorkspaceGitSummary, WorkspaceInfo } from '../../shared/types';
 import { formatIdleDuration } from '../../shared/workflow';
 import { WorkspacePullRequests } from './WorkspacePullRequests';
 
@@ -300,7 +296,7 @@ function useBranchPullRequests(
 
 interface Props {
   projectId: string;
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   nowMs: number;
   autoRefresh: boolean;
 }

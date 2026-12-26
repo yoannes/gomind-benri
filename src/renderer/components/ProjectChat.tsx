@@ -25,11 +25,11 @@ import {
   useState,
 } from 'react';
 import {
+  type AgentInfo,
   type AgentState,
   type AgentTranscriptEntry,
   type ClaudeUsageLimit,
   type GomindAuthStatus,
-  type OrcaAgentInfo,
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProjectSnapshot,
@@ -68,7 +68,7 @@ const STARTER_PROMPTS = [
   'Clean up finished workspaces',
 ];
 
-function providerForAgent(agent: OrcaAgentInfo): ProviderKind | null {
+function providerForAgent(agent: AgentInfo): ProviderKind | null {
   const lower = agent.agentType?.toLowerCase();
   return PROVIDER_KINDS.find((kind) => kind === lower) ?? null;
 }
@@ -82,7 +82,7 @@ function ActiveProjectChatBody({
   onDraft,
 }: {
   projectId: string;
-  agent: OrcaAgentInfo;
+  agent: AgentInfo;
   active: boolean;
   tasksConfigured: boolean;
   draft: ChatDraft;
@@ -178,7 +178,7 @@ function ProjectChatHistoryList({
   onSelect,
   onCloseChat,
 }: {
-  chats: OrcaAgentInfo[];
+  chats: AgentInfo[];
   selectedId: string | null;
   closingId: string | null;
   onSelect: (sessionId: string) => void;
@@ -330,7 +330,7 @@ function NewProjectChatComposer({
   relayConnected: boolean;
   projectChatSupported: boolean;
   gomindConnected: boolean;
-  onStarted: (agent: OrcaAgentInfo) => void;
+  onStarted: (agent: AgentInfo) => void;
   onManageAccounts: () => void;
   onManageRelay: () => void;
 }) {
@@ -597,7 +597,7 @@ export function ProjectChat({
   const [expanded, setExpanded] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [startedAgent, setStartedAgent] = useState<OrcaAgentInfo | null>(null);
+  const [startedAgent, setStartedAgent] = useState<AgentInfo | null>(null);
   const [closingId, setClosingId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const triggerRef = useRef<HTMLButtonElement>(null);

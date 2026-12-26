@@ -51,7 +51,7 @@ export function useInspectorStream(
     setConnection(null);
     if (!enabled) return;
     if (!request) {
-      setError('This agent has no Orca session ID yet.');
+      setError('This agent has no session ID yet.');
       setLoading(false);
       return;
     }

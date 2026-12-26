@@ -77,9 +77,6 @@ export function parseSkillChoice(
   if (!name || !agent || !('runtime' in saved)) return null;
   const { runtime } = saved;
   const accountId = 'accountId' in saved ? saved.accountId : undefined;
-  if (runtime === 'orca') {
-    return catalog.provider === 'orca' && accountId === undefined ? { name, agent, runtime } : null;
-  }
   const provider = PROVIDER_KINDS.find((kind) => kind === agent);
   if (runtime !== 'benri' || !provider) return null;
   if (accountId === undefined) return { name, agent, runtime };
@@ -127,25 +124,21 @@ export function readAgentChoice(key: string): AgentChoice | null {
   return typeof rawAccount === 'string' && rawAccount ? { agent, accountId: rawAccount } : null;
 }
 
-export type RemovalChoice = Required<
-  Pick<WorkspaceRemoveRequest, 'runHooks' | 'deleteBranch' | 'force'>
->;
+export type RemovalChoice = Required<Pick<WorkspaceRemoveRequest, 'deleteBranch' | 'force'>>;
 
 export function readRemovalChoice(key: string): RemovalChoice {
   const saved = readChoice(key);
   if (
     saved &&
     typeof saved === 'object' &&
-    'runHooks' in saved &&
-    typeof saved.runHooks === 'boolean' &&
     'deleteBranch' in saved &&
     typeof saved.deleteBranch === 'boolean' &&
     'force' in saved &&
     typeof saved.force === 'boolean'
   ) {
-    return { runHooks: saved.runHooks, deleteBranch: saved.deleteBranch, force: saved.force };
+    return { deleteBranch: saved.deleteBranch, force: saved.force };
   }
-  return { runHooks: true, deleteBranch: false, force: false };
+  return { deleteBranch: false, force: false };
 }
 
 // A late success must not replace a newer choice or restore a deleted project's settings.
@@ -184,10 +177,10 @@ export function rememberSkillChoice(
 
 export function rememberRemovalChoice(
   key: string,
-  { runHooks, deleteBranch, force }: RemovalChoice,
+  { deleteBranch, force }: RemovalChoice,
   removal: Promise<WorkspaceRemoveResult>
 ) {
-  return rememberChoice(key, { runHooks, deleteBranch, force }, removal, (result) => result.ok);
+  return rememberChoice(key, { deleteBranch, force }, removal, (result) => result.ok);
 }
 
 export function rememberAutopilotChoice(

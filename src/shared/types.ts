@@ -38,8 +38,6 @@ import type { UsageSnapshot } from './usage';
 
 export type ConnectionType = 'ssh' | 'tailscale';
 
-export type OrcaMode = 'remote-ssh' | 'local-environment';
-
 export type ProviderKind = 'claude' | 'codex' | 'antigravity';
 
 export interface SkillSelection {
@@ -48,8 +46,8 @@ export interface SkillSelection {
   agent: string;
   /** Omitted for the default account on the execution host. */
   accountId?: string;
-  /** Default is 'benri' (detached relay worker with full logging & resume); 'orca' delegates to Orca CLI. */
-  runtime?: 'benri' | 'orca';
+  /** Explicit relay launches require a connected relay. */
+  runtime?: 'benri';
 }
 
 export interface WorkspaceSkillRequest {
@@ -60,10 +58,10 @@ export interface WorkspaceSkillRequest {
 }
 
 export type SkillRunResult =
-  | { ok: true; sessionId?: string; session?: OrcaAgentInfo | OrcaTerminalInfo }
+  | { ok: true; sessionId?: string; session?: AgentInfo | TerminalInfo }
   | { ok: false; error: string; unconfirmed?: boolean };
 
-type SessionRuntime = 'benri' | 'orca';
+type SessionRuntime = 'benri';
 
 export interface BenriTerminalCreateRequest {
   projectId: string;
@@ -73,7 +71,7 @@ export interface BenriTerminalCreateRequest {
 }
 
 type BenriTerminalCreateResult =
-  { ok: true; terminal: OrcaTerminalInfo } | { ok: false; error: string };
+  { ok: true; terminal: TerminalInfo } | { ok: false; error: string };
 
 export interface WorkspaceTerminalCreateRequest {
   projectId: string;
@@ -83,8 +81,8 @@ export interface WorkspaceTerminalCreateRequest {
   command?: string;
 }
 
-export type WorkspaceTerminalCreateResult =
-  { ok: true; terminal: OrcaTerminalInfo } | { ok: false; error: string };
+type WorkspaceTerminalCreateResult =
+  { ok: true; terminal: TerminalInfo } | { ok: false; error: string };
 
 export interface ProjectChatStartRequest {
   projectId: string;
@@ -105,15 +103,13 @@ export interface WorkspaceAgentCreateRequest {
 }
 
 export type WorkspaceAgentCreateResult =
-  | { ok: true; surface: 'chat'; agent: OrcaAgentInfo }
-  | { ok: true; surface: 'terminal'; terminal: OrcaTerminalInfo }
+  | { ok: true; surface: 'chat'; agent: AgentInfo }
+  | { ok: true; surface: 'terminal'; terminal: TerminalInfo }
   | { ok: false; error: string; unconfirmed?: boolean };
 
 export interface WorkspaceAgentCatalogResult {
   ok: boolean;
   benriAgents: ProviderKind[];
-  orcaAgents: string[];
-  orcaAvailable: boolean;
   error: string | null;
 }
 
@@ -261,11 +257,9 @@ export interface WorkflowConfig {
   };
   workspaceCreate: {
     enabled: boolean;
-    provider: 'auto' | 'orca' | 'git';
     worktreeRoot: string;
     allowedStatuses: string[];
     baseBranch: string | null;
-    runSetup: boolean;
     statusAfterCreate: string | null;
     skill: {
       enabled: boolean;
@@ -349,8 +343,6 @@ export interface TaskStatusUpdateRequest {
 export interface TaskWorkspaceRequest {
   projectId: string;
   taskId: string;
-  /** Only for an Orca project. Direct repositories use the path saved in Benri. */
-  repoId?: string;
   /** A create-only action never authorizes starting an agent. */
   skill?: SkillSelection;
 }
@@ -364,15 +356,12 @@ export interface WorkspaceRemoveRequest {
   workspaceId: string;
   force?: boolean;
   deleteBranch?: boolean;
-  runHooks?: boolean;
-  allowFailedArchiveHook?: boolean;
 }
 
 export type WorkspaceRemoveErrorCode =
   | 'invalid_request'
   | 'not_found'
   | 'root_protected'
-  | 'archive_hook_failed'
   | 'uncommitted_changes'
   | 'busy'
   | 'settings_changed'
@@ -385,7 +374,6 @@ export type WorkspaceRemoveResult =
       ok: true;
       branchDeleted?: boolean;
       branchDeleteOutcome?: string | null;
-      archiveHookOverride?: boolean;
       warning?: string;
     }
   | {
@@ -452,18 +440,6 @@ export interface ProjectConfig {
   useTailscaleSsh?: boolean;
   /** Git checkout on the project host. When set, discover worktrees directly over SSH. */
   repositoryPath?: string;
-  /** Optional Orca connection. Defaults to the project host over SSH. */
-  orcaMode?: OrcaMode;
-  /** Optional override for Orca CLI binary on remote host (e.g. `orca-ide` or `/usr/local/bin/orca`) */
-  orcaBinaryPath?: string;
-  /** Required when orcaMode === 'local-environment' (Orca paired environment name/id) */
-  orcaEnvironment?: string;
-  /** Optional Orca repo/project ID to filter workspaces by exact Orca project */
-  orcaRepoId?: string;
-  /** Display name of the selected Orca project */
-  orcaRepoName?: string;
-  /** Filesystem path of the selected Orca project on the monitored server */
-  orcaRepoPath?: string;
   /** Optional Gomind MCP integration config */
   gomind?: GomindProjectConfig;
   /**
@@ -513,19 +489,6 @@ export interface SshConfigHost {
   user: string | null;
   port: number | null;
   identityFile: string | null;
-}
-
-export interface OrcaSavedEnvironment {
-  id: string;
-  name: string;
-  address: string | null;
-}
-
-export interface OrcaRepoInfo {
-  id: string;
-  displayName: string;
-  path: string;
-  kind: 'git' | 'folder' | string;
 }
 
 export interface HostMetrics {
@@ -596,9 +559,9 @@ export type TerminalInputResult = { ok: true } | { ok: false; error: string };
 
 export type AgentState = 'working' | 'waiting' | 'blocked' | 'idle' | 'done' | 'exited' | 'unknown';
 
-export interface OrcaTerminalInfo {
+export interface TerminalInfo {
   handle: string;
-  source?: 'benri' | 'orca';
+  source?: 'benri';
   archived?: boolean;
   worktreeId: string | null;
   worktreePath: string | null;
@@ -620,10 +583,10 @@ export interface OrcaTerminalInfo {
   updatedAt?: number | null;
 }
 
-export interface OrcaAgentInfo {
+export interface AgentInfo {
   sessionId: string | null;
   providerSessionId?: string | null;
-  source?: 'benri' | 'orca';
+  source?: 'benri';
   readOnly?: boolean;
   /** Benri chats only: the signed-in user started this chat. */
   owned?: boolean;
@@ -646,12 +609,12 @@ export interface OrcaAgentInfo {
 
 interface BenriSessionsListResult {
   ok: boolean;
-  agents: OrcaAgentInfo[];
-  terminals: OrcaTerminalInfo[];
+  agents: AgentInfo[];
+  terminals: TerminalInfo[];
   error?: string | null;
 }
 
-export interface OrcaPortInfo {
+interface PortInfo {
   port: number;
   protocol: string;
   processName: string;
@@ -662,10 +625,10 @@ export interface OrcaPortInfo {
   worktreePath: string | null;
 }
 
-export interface OrcaWorkspaceInfo {
+export interface WorkspaceInfo {
   id: string;
   name: string;
-  kind: 'worktree' | 'folder' | 'git-worktree';
+  kind: 'git-worktree';
   repoId: string | null;
   repoName: string | null;
   branch: string | null;
@@ -681,10 +644,10 @@ export interface OrcaWorkspaceInfo {
   isMainWorktree?: boolean;
   /** ISO timestamp of when any agent/terminal in this workspace was last observed active or changing */
   lastActivityAt?: string | null;
-  terminals: OrcaTerminalInfo[];
-  agents: OrcaAgentInfo[];
+  terminals: TerminalInfo[];
+  agents: AgentInfo[];
   autopilot?: AutopilotRunInfo | null;
-  ports: OrcaPortInfo[];
+  ports: PortInfo[];
   linkedContainerIds: string[];
 }
 
@@ -710,16 +673,6 @@ export interface WorkspaceGitSummary {
   commitPage: WorkspaceCommitPage | null;
   hasMoreCommits: boolean;
   commits: { hash: string; subject: string; committedAt: string }[];
-}
-
-export interface OrcaRuntimeStatus {
-  available: boolean;
-  running: boolean;
-  /** Older Electron processes only report whether Orca is running. */
-  worktreeListAvailable?: boolean;
-  binaryUsed: string | null;
-  version: string | null;
-  error: string | null;
 }
 
 export interface ContainerRuntimeStatus {
@@ -773,14 +726,12 @@ export interface ProjectSnapshot {
   containers: ContainerInfo[];
   /** Container IDs matched to this repository. Null means all containers on the host. */
   projectContainerIds: string[] | null;
-  /** Present when worktrees are monitored directly via Git. */
-  gitWorktrees?: { error: string | null; hasOrcaConfig: boolean };
-  orcaRuntime: OrcaRuntimeStatus;
-  workspaces: OrcaWorkspaceInfo[];
+  gitWorktrees?: { error: string | null };
+  workspaces: WorkspaceInfo[];
   autopilotRuns?: AutopilotRunInfo[];
-  projectChats?: OrcaAgentInfo[];
-  orphanTerminals: OrcaTerminalInfo[];
-  allPorts: OrcaPortInfo[];
+  projectChats?: AgentInfo[];
+  orphanTerminals: TerminalInfo[];
+  allPorts: PortInfo[];
   warnings: string[];
 }
 
@@ -790,20 +741,8 @@ export interface ConnectionTestResult {
   hostname: string | null;
   os: string | null;
   containerRuntime: 'docker' | 'podman' | null;
-  orcaBinary: string | null;
-  orcaRunning: boolean;
   error: string | null;
   details: string[];
-}
-
-export interface TerminalScreenResult {
-  ok: boolean;
-  handle: string;
-  status: TerminalStatus;
-  source: string | null;
-  lines: string[];
-  nextCursor?: string | number | null;
-  error: string | null;
 }
 
 export interface AgentTranscriptEntry {
@@ -858,28 +797,10 @@ export interface AgentQuestion {
   options: { label: string; description?: string }[];
 }
 
-export interface OrcaPendingChat {
-  questions: AgentQuestion[];
-  queued: string[];
-}
-
-export interface AgentTranscriptResult {
-  ok: boolean;
-  sessionId: string;
-  kind: string | null;
-  agent: string | null;
-  source: string | null;
-  state: AgentState;
-  limited: boolean;
-  entries: AgentTranscriptEntry[];
-  error: string | null;
-}
-
 export interface AgentMessageRequest {
   projectId: string;
   sessionId: string;
   text: string;
-  now: boolean;
 }
 
 export type AgentMessageResult =
@@ -1032,21 +953,12 @@ export interface BenriApi {
   testConnection: (input: ProjectInput) => Promise<ConnectionTestResult>;
   listTailscalePeers: () => Promise<TailscaleStatusResult>;
   listSshConfigHosts: () => Promise<{ hosts: SshConfigHost[]; error: string | null }>;
-  listOrcaEnvironments: () => Promise<{
-    environments: OrcaSavedEnvironment[];
-    error: string | null;
-  }>;
-  listOrcaRepos: (input: ProjectInput) => Promise<{
-    repos: OrcaRepoInfo[];
-    error: string | null;
-  }>;
   getProjectUsage: (projectId: string, includeUnselected: boolean) => Promise<UsageSnapshot>;
   getAllSnapshots: () => Promise<Record<string, ProjectSnapshot>>;
   getAutoRefresh: () => Promise<boolean>;
   setAutoRefresh: (enabled: boolean) => Promise<{ enabled: boolean }>;
   subscribeInspector: (req: InspectorSubscribeRequest) => Promise<{ subId: string }>;
   unsubscribeInspector: (subId: string) => Promise<{ ok: boolean }>;
-  getPendingChat: (projectId: string, sessionId: string) => Promise<OrcaPendingChat | null>;
   sendAgentMessage: (request: AgentMessageRequest) => Promise<AgentMessageResult>;
   startMcpLogin: (request: McpLoginRequest) => Promise<McpLoginResult>;
   cancelMcpLogin: (projectId: string, attemptId: string) => Promise<void>;
@@ -1100,10 +1012,6 @@ export interface BenriApi {
     projectId: string,
     sessionId: string
   ) => Promise<{ ok: boolean; error?: string }>;
-  openTerminalInOrca: (
-    projectId: string,
-    handle: string
-  ) => Promise<{ ok: boolean; error: string | null }>;
   getGomindStatus: (projectId: string) => Promise<GomindAuthStatus>;
   getAllGomindStatuses: () => Promise<Record<string, GomindAuthStatus>>;
   connectGomind: (params: {
@@ -1222,14 +1130,10 @@ export interface BenriApi {
   stopAutopilot: (projectId: string, runId: string) => Promise<AutopilotActionResult>;
   resumeAutopilot: (request: AutopilotResumeRequest) => Promise<AutopilotActionResult>;
   archiveAutopilotRun: (projectId: string, runId: string) => Promise<AutopilotActionResult>;
-  listProjectSkills: (
-    projectId: string,
-    repoId?: string
-  ) => Promise<{
+  listProjectSkills: (projectId: string) => Promise<{
     ok: boolean;
     root: string | null;
     skills: RepoSkill[];
-    provider?: 'orca' | 'git';
     agents?: string[];
     error: string | null;
   }>;

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { OrcaAgentInfo, OrcaTerminalInfo, ProjectConfig } from '../shared/types';
+import type { AgentInfo, ProjectConfig, TerminalInfo } from '../shared/types';
 import type { useSessionTabs } from './use-session-tabs';
 import { type SessionRow, tabCloseAction } from './workspace-sessions';
 
 export interface PendingCloseTerminal {
   projectId: string;
-  terminal: OrcaTerminalInfo;
+  terminal: TerminalInfo;
   workspaceName: string;
   /** The tab the close came from, if any. */
   row?: SessionRow;
@@ -13,7 +13,7 @@ export interface PendingCloseTerminal {
 
 export interface PendingCloseAgent {
   projectId: string;
-  agent: OrcaAgentInfo;
+  agent: AgentInfo;
   workspaceName: string;
   row: SessionRow;
   error: string | null;

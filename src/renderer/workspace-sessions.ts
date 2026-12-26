@@ -1,13 +1,13 @@
 import type { AutopilotRunInfo } from '../shared/autopilot';
 import {
-  type OrcaAgentInfo,
-  type OrcaTerminalInfo,
-  type OrcaWorkspaceInfo,
+  type AgentInfo,
   PROVIDER_KINDS,
   type ProjectSnapshot,
+  type TerminalInfo,
+  type WorkspaceInfo,
 } from '../shared/types';
 
-type Session = OrcaAgentInfo | OrcaTerminalInfo;
+type Session = AgentInfo | TerminalInfo;
 
 interface Location {
   key: string;
@@ -15,8 +15,8 @@ interface Location {
   workspaceName: string;
 }
 
-export type TerminalRow = Location & { kind: 'terminal'; terminal: OrcaTerminalInfo };
-export type AgentRow = Location & { kind: 'agent'; agent: OrcaAgentInfo };
+export type TerminalRow = Location & { kind: 'terminal'; terminal: TerminalInfo };
+export type AgentRow = Location & { kind: 'agent'; agent: AgentInfo };
 export type AutopilotRow = Location & { kind: 'autopilot'; run: AutopilotRunInfo };
 export type SessionRow = TerminalRow | AgentRow | AutopilotRow;
 
@@ -35,8 +35,8 @@ export function sessionTitle(session: Session) {
   return title || session.agentType || 'Agent';
 }
 
-// Orca can report a single terminal pane in both lists.
-export function standaloneAgents(workspace: OrcaWorkspaceInfo) {
+// A terminal pane can appear in both lists.
+export function standaloneAgents(workspace: WorkspaceInfo) {
   const handles = new Set(workspace.terminals.map((t) => t.handle));
   const panes = new Set(
     workspace.terminals.filter((t) => t.tabId && t.leafId).map((t) => `${t.tabId}:${t.leafId}`)
@@ -70,7 +70,7 @@ export function autopilotRow(
   return { kind: 'autopilot', key, run, workspaceName, workspaceId };
 }
 
-export function workspaceSessions(workspace: OrcaWorkspaceInfo): SessionRow[] {
+export function workspaceSessions(workspace: WorkspaceInfo): SessionRow[] {
   const agents = standaloneAgents(workspace).filter((agent) => agent.sessionId && !agent.autopilot);
   const rows: SessionRow[] = [...agents, ...workspace.terminals]
     .filter((session) => !session.archived)
@@ -105,13 +105,13 @@ export function projectSessions(
 
 export type TabCloseAction =
   | { kind: 'hide' }
-  | { kind: 'terminal'; terminal: OrcaTerminalInfo }
-  | { kind: 'agent'; agent: OrcaAgentInfo };
+  | { kind: 'terminal'; terminal: TerminalInfo }
+  | { kind: 'agent'; agent: AgentInfo };
 
 /**
  * What closing a session tab does. Terminals and Benri chats the user started
  * stop with the tab. Autopilot runs and their step chats, teammates' and
- * read-only chats, archived sessions, Orca chats and sessions the project no
+ * read-only chats, archived sessions and sessions the project no
  * longer lists (`listed` false, e.g. opened from History) only hide the tab.
  */
 export function tabCloseAction(row: SessionRow, listed: boolean): TabCloseAction {

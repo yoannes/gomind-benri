@@ -8,6 +8,7 @@ import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay'
 import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
+  AgentInfo,
   AgentMessageResult,
   AgentRetryRequest,
   AgentRetryResult,
@@ -20,17 +21,15 @@ import type {
   InspectorSubscribeRequest,
   McpLoginResult,
   McpRelayUpdateResult,
-  OrcaAgentInfo,
-  OrcaTerminalInfo,
   ProjectConfig,
   ProviderKind,
   RelayAccountInfo,
   RelayAccountsListResult,
   RelayStatus,
+  TerminalInfo,
   TerminalInput,
   TerminalInputRequest,
   TerminalInputResult,
-  TerminalStatus,
 } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
@@ -38,12 +37,6 @@ import type { PlanStep, ReviewScope } from './autopilot-review';
 import { resolveProjectDiskPath } from './docker';
 import { hostCommand } from './host-command';
 import { McpLogin, type McpLoginTarget } from './mcp-login';
-import {
-  fetchAgentTranscript,
-  fetchTerminalScreen,
-  parseTerminalReceipt,
-  parseTerminalScreenJson,
-} from './orca';
 import { REMOTE_RELAY_BIN, REMOTE_RELAY_DIR, REMOTE_RELAY_SHA } from './personal-relay';
 import {
   isRelayMessageId,
@@ -56,7 +49,6 @@ import {
 import { sharedMcpLogin } from './shared-mcp-login';
 import {
   buildPersistentSshInvocation,
-  execLocal,
   execRemote,
   execRemoteWithStdin,
   getAugmentedEnv,
@@ -93,7 +85,6 @@ export function getRelayServerKey(
     | 'useTailscaleSsh'
     | 'sharedRelay'
     | 'repositoryPath'
-    | 'orcaRepoPath'
   >
 ): string {
   return JSON.stringify([
@@ -103,9 +94,7 @@ export function getRelayServerKey(
     project.sshPort ?? 22,
     (project.sshIdentityFile ?? '').trim(),
     Boolean(project.useTailscaleSsh),
-    project.sharedRelay
-      ? [project.repositoryPath, project.orcaRepoPath, project.sharedRelay.host]
-      : null,
+    project.sharedRelay ? [project.repositoryPath, project.sharedRelay.host] : null,
   ]);
 }
 
@@ -120,7 +109,6 @@ export function getRelayAccountsCacheKey(
     | 'useTailscaleSsh'
     | 'sharedRelay'
     | 'repositoryPath'
-    | 'orcaRepoPath'
   >,
   ownerUserId: string
 ): string {
@@ -290,10 +278,6 @@ class ProjectRelayConnection {
     return this.project;
   }
 
-  allowsOrcaAgent(): boolean {
-    return this.status.state === 'connected' && this.agentRuntime === 'darwin';
-  }
-
   updateProject(next: ProjectConfig): boolean {
     if (next !== this.project) this.mcpLogin?.cancel('unavailable');
     const connChanged =
@@ -307,17 +291,14 @@ class ProjectRelayConnection {
       return true;
     }
 
-    void this.configure();
+    this.configure();
     return false;
   }
 
-  private async configure(refreshPathOnly = false): Promise<void> {
+  private configure(): void {
     if (this.status.state !== 'connected') return;
-    const { project, proc } = this;
-    if (!refreshPathOnly) this.diskPath = undefined;
-    const diskPath = await resolveProjectDiskPath(project);
-    if (project !== this.project || proc !== this.proc) return;
-    if (refreshPathOnly && diskPath === this.diskPath) return;
+    const { project } = this;
+    const diskPath = resolveProjectDiskPath(project);
     this.diskPath = diskPath;
     this.sendCommand({
       type: 'configure',
@@ -787,8 +768,6 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     const host = (msg.host as HostMetrics | null) ?? null;
     // Ignore a probe that started before a change of project folder.
     if (host && host.diskPath !== this.diskPath) return;
-    if (msg.reason === 'poll' && !this.project.repositoryPath && !this.project.orcaRepoPath)
-      void this.configure(true);
     this.callbacks.onHostContainers(this.project.id, {
       reason: typeof msg.reason === 'string' ? msg.reason : 'poll',
       host,
@@ -907,7 +886,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       error: null,
       connectedAt: new Date().toISOString(),
     });
-    void this.configure();
+    this.configure();
     // Re-attach any active remote inspector subscriptions after reconnect
     for (const cmd of this.activeRemoteSubs.values()) {
       this.sendCommand(cmd);
@@ -994,16 +973,23 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
   }
 }
 
-interface LocalSubEntry {
-  stop: () => void;
-  refresh?: () => void;
+export function parseTerminalReceipt(handle: string, raw: string): TerminalInputResult {
+  try {
+    const response = JSON.parse(raw);
+    const send = response?.result?.send;
+    if (response?.ok === true && send?.accepted === true && send.handle === handle) {
+      return { ok: true };
+    }
+  } catch {
+    // A missing or malformed receipt must never cause input to be replayed.
+  }
+  return { ok: false, error: 'Input unconfirmed. Check the terminal before sending it again.' };
 }
 
-function isValidTerminalInput(input: TerminalInput, allowResize = false): boolean {
+function isValidTerminalInput(input: TerminalInput): boolean {
   if (input?.kind === 'interrupt') return true;
   if (input?.kind === 'resize') {
     return (
-      allowResize &&
       typeof input.cols === 'number' &&
       typeof input.rows === 'number' &&
       Number.isInteger(input.cols) &&
@@ -1059,7 +1045,6 @@ function promptResult(
 
 export class RelayManager {
   private readonly relays = new Map<string, ProjectRelayConnection>();
-  private readonly localSubs = new Map<string, LocalSubEntry>();
   private readonly remoteSubOwner = new Map<string, string>();
   private readonly terminalSubs = new Map<
     string,
@@ -1686,18 +1671,14 @@ export class RelayManager {
     return this.relays.get(projectId)?.getStatus().state === 'connected';
   }
 
-  allowsOrcaAgent(projectId: string): boolean {
-    return this.relays.get(projectId)?.allowsOrcaAgent() === true;
-  }
-
   /** `activeOnly` skips archived sessions for frequent refreshes; history needs them all. */
   async listBenriSessions(
     projectId: string,
     { activeOnly = false }: { activeOnly?: boolean } = {}
   ): Promise<{
     ok: boolean;
-    agents: OrcaAgentInfo[];
-    terminals: OrcaTerminalInfo[];
+    agents: AgentInfo[];
+    terminals: TerminalInfo[];
     error?: string | null;
   }> {
     const relay = this.relays.get(projectId);
@@ -1811,7 +1792,7 @@ export class RelayManager {
       return { ok: false, error: 'Claude’s terminal is no longer connected.' };
     }
     if (
-      !isValidTerminalInput(input, true) ||
+      !isValidTerminalInput(input) ||
       input.kind === 'line' ||
       (input.kind === 'keys' && Buffer.byteLength(input.text) > 8192)
     ) {
@@ -1961,7 +1942,7 @@ export class RelayManager {
     worktreePath: string;
     title?: string;
     command?: string;
-  }): Promise<{ ok: true; terminal: OrcaTerminalInfo } | { ok: false; error: string }> {
+  }): Promise<{ ok: true; terminal: TerminalInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
@@ -2294,27 +2275,6 @@ export class RelayManager {
     return parseTerminalReceipt(handle, raw);
   }
 
-  private async sendLocalInput(
-    project: ProjectConfig,
-    subId: string,
-    handle: string,
-    input: Exclude<TerminalInput, { kind: 'resize' }>
-  ) {
-    const args = ['terminal', 'send', '--terminal', handle, '--json'];
-    if (input.kind === 'interrupt') {
-      args.push('--interrupt');
-    } else {
-      if (input.text) args.push(`--text=${input.text}`);
-      if (input.kind === 'line') args.push('--enter');
-    }
-    const env = project.orcaEnvironment?.trim();
-    if (env) args.push('--environment', env);
-    const res = await execLocal(project.orcaBinaryPath?.trim() || 'orca', args, 12000);
-    const raw = res.stdout || res.stderr;
-    this.localSubs.get(subId)?.refresh?.();
-    return parseTerminalReceipt(handle, raw);
-  }
-
   async sendTerminalInput(
     project: ProjectConfig,
     req: TerminalInputRequest
@@ -2336,8 +2296,7 @@ export class RelayManager {
         error: 'Project settings changed. Reopen this terminal before sending input.',
       };
     }
-    const benriTerminal = isBenriTerminalHandle(handle);
-    if (!isValidTerminalInput(input, benriTerminal)) {
+    if (!isValidTerminalInput(input)) {
       return { ok: false, error: 'Invalid terminal input.' };
     }
     if (input.kind === 'resize') {
@@ -2351,9 +2310,7 @@ export class RelayManager {
 
     sub.busy = true;
     try {
-      if (benriTerminal || project.orcaMode !== 'local-environment')
-        return await this.sendRemoteInput(project, req);
-      return await this.sendLocalInput(project, subId, handle, input);
+      return await this.sendRemoteInput(project, req);
     } catch {
       // A missing receipt is ambiguous. Never replay a write on reconnect.
       return { ok: false, error: 'Input unconfirmed. Check the terminal before sending it again.' };
@@ -2391,9 +2348,7 @@ export class RelayManager {
         ownerUserId,
         subId,
         handle: req.handle,
-        mode: req.mode ?? (isBenriTerminalHandle(req.handle) ? 'pty' : 'screen'),
-        orcaBinaryPath: project.orcaBinaryPath ?? '',
-        intervalMs: 800,
+        mode: req.mode ?? 'pty',
       });
     } else if (req.kind === 'autopilot') {
       relay.subscribeRemote(subId, {
@@ -2407,9 +2362,7 @@ export class RelayManager {
         type: 'subscribe_agent',
         subId,
         sessionId: req.sessionId,
-        ownerUserId: isBenriAgentId(req.sessionId) ? ownerUserId : '',
-        orcaBinaryPath: project.orcaBinaryPath ?? '',
-        intervalMs: 1000,
+        ownerUserId,
       });
     }
     return { subId };
@@ -2420,48 +2373,21 @@ export class RelayManager {
     this.unsubscribeInspector(subId);
 
     const relay = this.relays.get(project.id);
-    const benriTerminal = req.kind === 'terminal' && isBenriTerminalHandle(req.handle);
-    const benriAgent = req.kind === 'agent' && isBenriAgentId(req.sessionId);
-
+    if (req.kind === 'agent' && !isBenriAgentId(req.sessionId))
+      throw new Error('Unknown agent session.');
     if (req.kind === 'terminal') {
-      if ((benriTerminal || project.orcaMode !== 'local-environment') && !relay) {
+      if (!isBenriTerminalHandle(req.handle)) throw new Error('Unknown terminal handle.');
+      if (!relay) {
         throw new Error('Server relay is not connected.');
       }
       this.terminalSubs.set(subId, { project, handle: req.handle, busy: false });
     }
 
-    if (
-      req.kind === 'container' ||
-      req.kind === 'autopilot' ||
-      benriTerminal ||
-      benriAgent ||
-      (project.orcaMode === 'remote-ssh' && relay)
-    ) {
-      return this.subscribeRemote(project, subId, req, relay);
-    }
-
-    // 3. Local Paired Environment mode (e.g. `lab`): diff-only local Orca streamer
-    if (req.kind === 'terminal') {
-      this.startLocalTerminalStream(
-        subId,
-        project,
-        req.handle,
-        req.mode === 'stream' ? 'stream' : 'screen'
-      );
-    } else {
-      this.startLocalAgentStream(subId, project, req.sessionId);
-    }
-
-    return { subId };
+    return this.subscribeRemote(project, subId, req, relay);
   }
 
   unsubscribeInspector(subId: string): void {
     this.terminalSubs.delete(subId);
-    const local = this.localSubs.get(subId);
-    if (local) {
-      local.stop();
-      this.localSubs.delete(subId);
-    }
     const ownerProjectId = this.remoteSubOwner.get(subId);
     if (ownerProjectId) {
       this.remoteSubOwner.delete(subId);
@@ -2469,209 +2395,7 @@ export class RelayManager {
     }
   }
 
-  private startLocalTerminalStream(
-    subId: string,
-    project: ProjectConfig,
-    handle: string,
-    mode: 'screen' | 'stream'
-  ): void {
-    let stopped = false;
-    let timer: NodeJS.Timeout | null = null;
-    let lastHash: string | null = null;
-    let cursor: string | number | null = null;
-    let lastStatus: TerminalStatus | null = null;
-    let refreshRequested = false;
-
-    const readDelta = async () => {
-      const envName = project.orcaEnvironment?.trim();
-      const envFlags = envName ? ['--environment', envName] : [];
-      const bin = project.orcaBinaryPath?.trim() || 'orca';
-      const cursorFlags =
-        cursor !== null ? ['--cursor', String(cursor), '--limit', '300'] : ['--limit', '150'];
-      const res = await execLocal(
-        bin,
-        ['terminal', 'read', '--terminal', handle, ...cursorFlags, ...envFlags, '--json'],
-        12000
-      );
-      return parseTerminalScreenJson(handle, res.stdout || res.stderr);
-    };
-    const readStream = async () => {
-      const parsed = await readDelta();
-      if (stopped) return;
-      if (!parsed.ok) {
-        lastStatus = null;
-        this.callbacks.onStreamEvent({
-          subId,
-          kind: 'terminal',
-          mode: 'stream',
-          error: parsed.error ?? 'Failed to read terminal stream',
-        });
-        return;
-      }
-      const isReset = cursor === null;
-      if (isReset || parsed.lines.length > 0 || lastStatus !== parsed.status) {
-        lastStatus = parsed.status;
-        this.callbacks.onStreamEvent({
-          subId,
-          kind: 'terminal',
-          mode: 'stream',
-          reset: isReset,
-          lines: parsed.lines,
-          terminalStatus: parsed.status,
-          source: 'stream (delta cursor)',
-          error: null,
-        });
-      }
-      if (parsed.nextCursor !== null && parsed.nextCursor !== undefined) {
-        cursor = parsed.nextCursor;
-      }
-    };
-    const readScreen = async () => {
-      const res = await fetchTerminalScreen(project, handle);
-      if (stopped) return;
-      if (!res.ok) {
-        lastHash = null;
-        this.callbacks.onStreamEvent({
-          subId,
-          kind: 'terminal',
-          mode: 'screen',
-          error: res.error ?? 'Failed to read terminal screen',
-        });
-        return;
-      }
-      const hash = crypto
-        .createHash('sha256')
-        .update(`${res.status}\n${res.lines.join('\n')}`)
-        .digest('hex');
-      if (hash !== lastHash) {
-        lastHash = hash;
-        this.callbacks.onStreamEvent({
-          subId,
-          kind: 'terminal',
-          mode: 'screen',
-          reset: true,
-          lines: res.lines,
-          terminalStatus: res.status,
-          source: res.source ? `${res.source} (live)` : 'screen (live)',
-          error: null,
-        });
-      }
-    };
-    const tick = async () => {
-      if (stopped) return;
-      timer = null;
-      refreshRequested = false;
-      try {
-        if (mode === 'stream') await readStream();
-        else await readScreen();
-      } catch (err) {
-        if (!stopped) {
-          lastHash = null;
-          lastStatus = null;
-          this.callbacks.onStreamEvent({
-            subId,
-            kind: 'terminal',
-            mode,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      } finally {
-        if (!stopped) {
-          timer = setTimeout(() => void tick(), refreshRequested ? 0 : 1500);
-        }
-      }
-    };
-
-    this.localSubs.set(subId, {
-      refresh: () => {
-        if (timer) {
-          clearTimeout(timer);
-          void tick();
-        } else {
-          refreshRequested = true;
-        }
-      },
-      stop: () => {
-        stopped = true;
-        if (timer) clearTimeout(timer);
-      },
-    });
-    void tick();
-  }
-
-  private startLocalAgentStream(subId: string, project: ProjectConfig, sessionId: string): void {
-    let stopped = false;
-    let timer: NodeJS.Timeout | null = null;
-    let lastHash: string | null = null;
-
-    const readTranscript = async () => {
-      const res = await fetchAgentTranscript(project, sessionId);
-      if (stopped) return 2000;
-      if (!res.ok) {
-        // A successful read must clear the chat error even if no messages changed.
-        lastHash = null;
-        this.callbacks.onStreamEvent({
-          subId,
-          kind: 'agent',
-          error: res.error ?? 'Failed to read agent transcript',
-        });
-        return 3000;
-      }
-      const hash = crypto
-        .createHash('sha256')
-        .update(JSON.stringify({ state: res.state, entries: res.entries, limited: res.limited }))
-        .digest('hex');
-      if (hash !== lastHash) {
-        lastHash = hash;
-        this.callbacks.onStreamEvent({
-          subId,
-          kind: 'agent',
-          reset: true,
-          entries: res.entries,
-          agentState: res.state,
-          limited: res.limited,
-          source: res.source ? `${res.source} (live)` : 'chat (live)',
-          error: null,
-        });
-      }
-      return res.state === 'working' ? 1500 : 3500;
-    };
-    const tick = async () => {
-      if (stopped) return;
-      let nextDelayMs = 2000;
-      try {
-        nextDelayMs = await readTranscript();
-      } catch (err) {
-        if (!stopped) {
-          lastHash = null;
-          this.callbacks.onStreamEvent({
-            subId,
-            kind: 'agent',
-            error: err instanceof Error ? err.message : String(err),
-          });
-          nextDelayMs = 3000;
-        }
-      } finally {
-        if (!stopped) {
-          timer = setTimeout(() => void tick(), nextDelayMs);
-        }
-      }
-    };
-
-    this.localSubs.set(subId, {
-      stop: () => {
-        stopped = true;
-        if (timer) clearTimeout(timer);
-      },
-    });
-    void tick();
-  }
-
   stopAll(): void {
-    for (const entry of this.localSubs.values()) {
-      entry.stop();
-    }
-    this.localSubs.clear();
     this.terminalSubs.clear();
     this.remoteSubOwner.clear();
     for (const relay of this.relays.values()) {

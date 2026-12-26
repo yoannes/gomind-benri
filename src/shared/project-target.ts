@@ -10,11 +10,12 @@ export function projectTarget(project: ProjectConfig) {
     project.sshIdentityFile,
     project.useTailscaleSsh,
     project.repositoryPath,
-    project.orcaMode,
-    project.orcaEnvironment,
-    project.orcaRepoId,
-    project.orcaRepoPath,
-    project.orcaBinaryPath,
+    // Keep existing Git projects' encrypted chat history keys stable.
+    null,
+    null,
+    null,
+    null,
+    null,
     Boolean(project.sharedRelay),
     project.gomind?.mcpUrl,
   ]);

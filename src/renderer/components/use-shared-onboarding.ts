@@ -24,7 +24,7 @@ export function useSharedOnboarding(
   const request = useRef(0);
   const connectionKey = JSON.stringify(connection);
   const enabled = !!sharedRelay;
-  const { setDirect, setRepositoryPath, setOrcaRepoId, setOrcaRepoPath, setOrcaRepoName } = fields;
+  const { setRepositoryPath } = fields;
   const previous = useRef(connectionKey);
 
   useLayoutEffect(() => {
@@ -35,25 +35,13 @@ export function useSharedOnboarding(
     setManual(false);
     setTeammates('');
     if (enabled && connectionKey !== previous.current) {
-      setDirect(true);
       setRepositoryPath('');
-      setOrcaRepoId('');
-      setOrcaRepoName('');
-      setOrcaRepoPath('');
     }
     previous.current = connectionKey;
     return () => {
       request.current++;
     };
-  }, [
-    connectionKey,
-    enabled,
-    setDirect,
-    setRepositoryPath,
-    setOrcaRepoId,
-    setOrcaRepoName,
-    setOrcaRepoPath,
-  ]);
+  }, [connectionKey, enabled, setRepositoryPath]);
 
   useEffect(() => {
     if (!enabled || initial?.sharedRelay) return;
@@ -95,9 +83,7 @@ export function useSharedOnboarding(
     void search();
   }, [requested]);
 
-  const root = (fields.direct ? fields.repositoryPath : fields.orcaRepoPath)
-    .trim()
-    .replace(/\/+$/, '');
+  const root = fields.repositoryPath.trim().replace(/\/+$/, '');
   const options = discovery?.ok ? discovery.repositories : [];
   const selected = options.find((option) => option.path === root);
   const joining = !!discovery?.ok && !discovery.canManage;
@@ -116,7 +102,6 @@ export function useSharedOnboarding(
     )
       fields.setName(repo.name);
     setManual(!repo);
-    setDirect(true);
     setRepositoryPath(path);
     setTeammates('');
     setFailure(null);
@@ -125,7 +110,6 @@ export function useSharedOnboarding(
   function showList() {
     setManual(false);
     if (!selected) {
-      setDirect(true);
       setRepositoryPath('');
     }
   }
@@ -137,10 +121,6 @@ export function useSharedOnboarding(
         : undefined
     );
     if (on && !initial?.sharedRelay) {
-      if (!fields.direct) {
-        setDirect(true);
-        setRepositoryPath(fields.orcaMode === 'remote-ssh' ? fields.orcaRepoPath : '');
-      }
       setRequested(true);
     }
   }
@@ -156,7 +136,7 @@ export function useSharedOnboarding(
     const result = await window.benri.prepareSharedProject({
       connection,
       profile,
-      repository: input.repositoryPath || input.orcaRepoPath || '',
+      repository: input.repositoryPath || '',
       teammates: joining ? [] : [...new Set(teammates.split(/[,\s]+/).filter(Boolean))],
       action: joining ? 'join' : 'setup',
     });

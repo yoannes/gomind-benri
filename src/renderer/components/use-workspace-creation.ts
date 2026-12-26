@@ -12,14 +12,9 @@ export function useWorkspaceCreation(projectId?: string) {
   const dismiss = useCallback((request: Creation) => {
     setRequests((prev) => prev.filter((item) => item !== request));
   }, []);
-  async function create(
-    taskId: string,
-    repoId?: string,
-    skill?: SkillSelection,
-    existing?: string
-  ) {
+  async function create(taskId: string, skill?: SkillSelection, existing?: string) {
     if (!projectId) return;
-    const request = { projectId, taskId, repoId, skill, existing };
+    const request = { projectId, taskId, skill, existing };
     setRequests((prev) => [
       ...prev.filter((item) => item.projectId !== projectId || item.taskId !== taskId),
       request,
@@ -35,7 +30,7 @@ export function useWorkspaceCreation(projectId?: string) {
         });
         result = { ok: true, workspaceId: existing, skill: run };
       } else {
-        result = await window.benri.createTaskWorkspace({ projectId, taskId, repoId, skill });
+        result = await window.benri.createTaskWorkspace({ projectId, taskId, skill });
       }
     } catch (err) {
       result = {

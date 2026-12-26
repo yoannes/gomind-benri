@@ -272,7 +272,7 @@ function RepositoryPicker({ settings }: SettingsProps) {
         <optgroup label="Set up a new shared project">
           {others.map((repo) => (
             <option key={repo.path} value={repo.path}>
-              {repo.name} · {repo.source === 'orca' ? 'Orca' : 'Git'} · {repo.path}
+              {repo.name} · Git · {repo.path}
             </option>
           ))}
         </optgroup>
@@ -303,16 +303,7 @@ function RepositoryHeading({ settings }: SettingsProps) {
 }
 
 function SharedRepository({ settings }: SettingsProps) {
-  const {
-    onboarding,
-    direct,
-    repositoryPath,
-    orcaRepoPath,
-    formError,
-    sharedPathMissing,
-    setDirect,
-    setRepositoryPath,
-  } = settings;
+  const { onboarding, repositoryPath, formError, sharedPathMissing, setRepositoryPath } = settings;
   const { showPath, searching, options, showList, setManual } = onboarding;
   return (
     <div className="field">
@@ -323,10 +314,9 @@ function SharedRepository({ settings }: SettingsProps) {
           className="mono"
           type="text"
           placeholder="/srv/git/project"
-          value={direct ? repositoryPath : orcaRepoPath}
+          value={repositoryPath}
           aria-invalid={!!formError && sharedPathMissing}
           onChange={(event) => {
-            setDirect(true);
             setRepositoryPath(event.target.value);
           }}
         />
@@ -489,9 +479,7 @@ export function SharedRelaySettings({ settings }: SettingsProps) {
             {needsSetup ? (
               <Setup settings={settings} />
             ) : (
-              <span className="field-hint">
-                Shared repository · {initial?.repositoryPath || initial?.orcaRepoPath}
-              </span>
+              <span className="field-hint">Shared repository · {initial?.repositoryPath}</span>
             )}
             <GitIdentity settings={settings} />
             <span className="field-hint">

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { OrcaSavedEnvironment, SshConfigHost } from '../../src/shared/types';
+import type { SshConfigHost } from '../../src/shared/types';
 import { execLocal } from './ssh';
 
 export function parseSshConfigAliases(content: string): {
@@ -152,75 +152,4 @@ export async function listSshConfigHosts(): Promise<{
       error: err instanceof Error ? err.message : String(err),
     };
   }
-}
-
-function environmentRows(parsed: Record<string, unknown> | unknown[]): unknown[] {
-  if (Array.isArray(parsed)) return parsed;
-  const result = parsed.result ?? parsed;
-  if (Array.isArray(result)) return result;
-  const row = result as Record<string, unknown>;
-  if (Array.isArray(row.environments)) return row.environments;
-  return Array.isArray(row.items) ? row.items : [];
-}
-
-function savedEnvironment(item: unknown): OrcaSavedEnvironment | null {
-  if (!item || typeof item !== 'object') return null;
-  const rec = item as Record<string, unknown>;
-  const firstText = (...values: unknown[]) =>
-    values.find((v): v is string => typeof v === 'string' && !!v) ?? null;
-  const id = firstText(rec.id, rec.environmentId, rec.name);
-  if (!id) return null;
-  return {
-    id,
-    name: firstText(rec.name) ?? id,
-    address: firstText(rec.address, rec.url, rec.host),
-  };
-}
-
-export function parseOrcaEnvironmentsJson(raw: string): {
-  environments: OrcaSavedEnvironment[];
-  error: string | null;
-} {
-  const trimmed = raw.trim();
-  if (!trimmed) return { environments: [], error: null };
-
-  const start = trimmed.indexOf('{');
-  const arrStart = trimmed.indexOf('[');
-  const jsonStart =
-    start !== -1 && arrStart !== -1 ? Math.min(start, arrStart) : Math.max(start, arrStart);
-  if (jsonStart === -1) {
-    return { environments: [], error: trimmed.slice(0, 200) };
-  }
-
-  try {
-    const parsed = JSON.parse(trimmed.slice(jsonStart)) as Record<string, unknown> | unknown[];
-    if (!Array.isArray(parsed) && parsed && typeof parsed.ok === 'boolean' && !parsed.ok) {
-      const errObj = parsed.error as Record<string, unknown> | undefined;
-      const msg =
-        (typeof errObj?.message === 'string' ? errObj.message : null) ??
-        'Failed to list Orca environments';
-      return { environments: [], error: msg };
-    }
-
-    const environments = environmentRows(parsed)
-      .map(savedEnvironment)
-      .filter((e): e is OrcaSavedEnvironment => e !== null);
-    return { environments, error: null };
-  } catch (err) {
-    return {
-      environments: [],
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-export async function listOrcaEnvironments(): Promise<{
-  environments: OrcaSavedEnvironment[];
-  error: string | null;
-}> {
-  const res = await execLocal('orca', ['environment', 'list', '--json'], 8000);
-  if (!res.ok && !res.stdout) {
-    return { environments: [], error: res.error ?? 'Orca CLI not available' };
-  }
-  return parseOrcaEnvironmentsJson(res.stdout || res.stderr);
 }

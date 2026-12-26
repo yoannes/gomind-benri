@@ -21,8 +21,6 @@ import {
 import { validSharedPath, validSharedProfile } from '../../shared/shared-relay';
 import {
   type ConnectionTestResult,
-  type OrcaRepoInfo,
-  type OrcaSavedEnvironment,
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProjectInput,
@@ -95,7 +93,6 @@ export function useProjectSettings({
   const fields = useProjectFields(initial);
   const {
     connectionType,
-    orcaRepoPath,
     serverAddress,
     name,
     setName,
@@ -108,13 +105,7 @@ export function useProjectSettings({
     useTailscaleSsh,
     sshIdentityFile,
     setSshIdentityFile,
-    direct,
     repositoryPath,
-    orcaMode,
-    orcaBinaryPath,
-    orcaEnvironment,
-    orcaRepoId,
-    orcaRepoName,
   } = fields;
   const connection = sshConnection(fields);
   const onboarding = useSharedOnboarding(initial, fields, connection);
@@ -163,16 +154,6 @@ export function useProjectSettings({
   const [peersError, setPeersError] = useState<string | null>(null);
   const [showPeers, setShowPeers] = useState(!initial);
 
-  // Auto-detected local Orca paired environments
-  const [orcaEnvs, setOrcaEnvs] = useState<OrcaSavedEnvironment[]>([]);
-  const [orcaEnvsLoading, setOrcaEnvsLoading] = useState(false);
-  const [orcaEnvsError, setOrcaEnvsError] = useState<string | null>(null);
-
-  // Auto-detected Orca repos/projects
-  const [orcaRepos, setOrcaRepos] = useState<OrcaRepoInfo[]>([]);
-  const [orcaReposLoading, setOrcaReposLoading] = useState(false);
-  const [orcaReposError, setOrcaReposError] = useState<string | null>(null);
-
   const [autoFillNote, setAutoFillNote] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<(ConnectionTestResult & { key: string }) | null>(
@@ -212,52 +193,6 @@ export function useProjectSettings({
       setPeersError(err instanceof Error ? err.message : String(err));
     } finally {
       setPeersLoading(false);
-    }
-  };
-
-  const loadOrcaEnvironments = async () => {
-    setOrcaEnvsLoading(true);
-    setOrcaEnvsError(null);
-    try {
-      const res = await window.benri.listOrcaEnvironments();
-      setOrcaEnvs(res.environments);
-      setOrcaEnvsError(res.error);
-    } catch (err) {
-      setOrcaEnvs([]);
-      setOrcaEnvsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setOrcaEnvsLoading(false);
-    }
-  };
-
-  function orcaDiscoveryInput(payload: ProjectInput) {
-    if (!payload.sharedRelay) return payload;
-    if (payload.orcaMode === 'local-environment')
-      throw new Error('Shared mode uses Remote over SSH.');
-    return { ...payload, orcaRepoPath: orcaRepoPath.trim() || repositoryPath.trim() };
-  }
-
-  const loadOrcaRepos = async (overrideInput?: ProjectInput) => {
-    const payload = overrideInput ?? buildInput();
-    if (payload.orcaMode === 'remote-ssh' && !payload.serverAddress) {
-      setOrcaReposError('Enter a server address first.');
-      return;
-    }
-    if (payload.orcaMode === 'local-environment' && !payload.orcaEnvironment) {
-      setOrcaReposError('Choose a paired environment first.');
-      return;
-    }
-    setOrcaReposLoading(true);
-    setOrcaReposError(null);
-    try {
-      const res = await window.benri.listOrcaRepos(orcaDiscoveryInput(payload));
-      setOrcaRepos(res.repos);
-      setOrcaReposError(res.error);
-    } catch (err) {
-      setOrcaRepos([]);
-      setOrcaReposError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setOrcaReposLoading(false);
     }
   };
 
@@ -309,26 +244,10 @@ export function useProjectSettings({
   const scanPeers = useEffectEvent(() => {
     if (!peers.length) void loadTailscalePeers();
   });
-  const scanEnvironments = useEffectEvent(() => {
-    if (!orcaEnvs.length && !orcaEnvsLoading) void loadOrcaEnvironments();
-  });
-  const scanRepos = useEffectEvent(() => {
-    void loadOrcaRepos();
-  });
 
   useEffect(() => {
     if (connectionType === 'tailscale') scanPeers();
   }, [connectionType]);
-
-  useEffect(() => {
-    if (!direct && orcaMode === 'local-environment') scanEnvironments();
-  }, [direct, orcaMode]);
-
-  useEffect(() => {
-    if (!direct && orcaMode === 'local-environment' && orcaEnvironment.trim()) {
-      scanRepos();
-    }
-  }, [direct, orcaMode, orcaEnvironment]);
 
   const remotePeers = useMemo(() => peers.filter((p) => !p.isSelf), [peers]);
   const selfPeer = useMemo(() => peers.find((p) => p.isSelf) ?? null, [peers]);
@@ -399,28 +318,13 @@ export function useProjectSettings({
     };
   }
 
-  const optionalText = (value: string) => value.trim() || undefined;
-  function workspaceFields() {
-    const repoId = direct ? undefined : optionalText(orcaRepoId);
-    return {
-      repositoryPath: direct ? repositoryPath.trim() : undefined,
-      orcaMode: direct ? undefined : orcaMode,
-      orcaBinaryPath: direct ? undefined : optionalText(orcaBinaryPath),
-      orcaEnvironment:
-        !direct && orcaMode === 'local-environment' ? optionalText(orcaEnvironment) : undefined,
-      orcaRepoId: repoId,
-      orcaRepoName: repoId ? optionalText(orcaRepoName) : undefined,
-      orcaRepoPath: repoId ? optionalText(orcaRepoPath) : undefined,
-    };
-  }
-
   const buildInput = (): ProjectInput => {
     const cleanedGomindUrl = gomindMcpUrl.trim();
     return {
       ...connection,
       name: name.trim() || serverAddress.trim(),
       sharedRelay,
-      ...workspaceFields(),
+      repositoryPath: repositoryPath.trim(),
       gomind:
         cleanedGomindUrl || gomindStatus?.connected
           ? {
@@ -444,17 +348,14 @@ export function useProjectSettings({
     useTailscaleSsh,
     sharedRelay,
   ];
-  const workspaceSettings = direct
-    ? ['repository', repositoryPath]
-    : [orcaMode, orcaBinaryPath, orcaEnvironment, orcaRepoId, orcaRepoPath];
-  const connectionKey = JSON.stringify([server, workspaceSettings]);
+  const connectionKey = JSON.stringify([server, repositoryPath]);
   const values = {
     github: '',
     relay: '',
     target: JSON.stringify(connection),
     server: JSON.stringify(server),
     connection: JSON.stringify([name, pollIntervalText, server]),
-    workspaces: JSON.stringify(workspaceSettings),
+    workspaces: repositoryPath,
     providers: JSON.stringify(PROVIDER_KINDS.map((provider) => assigned[provider].id)),
     workflow: workflowYaml,
   };
@@ -472,7 +373,7 @@ export function useProjectSettings({
     !!sharedRelay &&
     (!initial?.sharedRelay || values.target !== original.target || changed('workspaces'));
   const sharedPathMissing =
-    !!sharedRelay && (!validSharedPath(workspaceFields()) || onboarding.missingGrant);
+    !!sharedRelay && (!validSharedPath({ repositoryPath }) || onboarding.missingGrant);
   const pending = pendingSection(
     Boolean(login) || deletingAccount,
     Boolean(gomindBusy),
@@ -571,8 +472,6 @@ export function useProjectSettings({
         hostname: null,
         os: null,
         containerRuntime: null,
-        orcaBinary: null,
-        orcaRunning: false,
         error: err instanceof Error ? err.message : String(err),
         details: [],
       });
@@ -582,9 +481,9 @@ export function useProjectSettings({
   };
 
   function validateWorkspace() {
-    if (direct && !repositoryPath.trim().startsWith('/')) {
+    if (!repositoryPath.trim().startsWith('/')) {
       setSection('workspaces');
-      setFormError('Enter the absolute repository path on the server or choose Orca projects.');
+      setFormError('Enter the absolute repository path on the server.');
       requestAnimationFrame(() =>
         form.current?.querySelector<HTMLInputElement>('#repository-path')?.focus()
       );
@@ -695,14 +594,6 @@ export function useProjectSettings({
     peersLoading,
     selfPeer,
     handleSelectTailscalePeer,
-    loadOrcaEnvironments,
-    orcaEnvsLoading,
-    orcaEnvs,
-    orcaEnvsError,
-    loadOrcaRepos,
-    orcaReposLoading,
-    orcaRepos,
-    orcaReposError,
   };
 }
 export interface SettingsProps {

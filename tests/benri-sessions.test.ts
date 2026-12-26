@@ -7,13 +7,6 @@ import type { GomindAuthService } from '../electron/services/gomind-auth';
 import { GomindTasksService } from '../electron/services/gomind-tasks';
 import { FactoryMonitor } from '../electron/services/monitor';
 import {
-  closeOrcaTerminal,
-  createOrcaTerminal,
-  createOrcaWorkspaceAgent,
-  orcaWorktreeSelector,
-  parseOrcaSnapshot,
-} from '../electron/services/orca';
-import {
   isBenriAgentId,
   isBenriTerminalHandle,
   RELAY_VERSION,
@@ -31,10 +24,7 @@ const baseProject: ProjectConfig = {
   name: 'Demo',
   connectionType: 'ssh',
   serverAddress: 'example',
-  orcaMode: 'local-environment',
-  orcaEnvironment: 'Paired host',
-  orcaRepoId: 'r',
-  orcaBinaryPath: '/mock/orca',
+  repositoryPath: '/demo',
   pollIntervalSec: 10,
   createdAt: '',
   updatedAt: 'v1',
@@ -42,12 +32,12 @@ const baseProject: ProjectConfig = {
 };
 
 const worktree = {
-  id: 'r::/work/ex-110',
-  repoId: 'r',
+  id: 'git:/work/ex-110',
+  repoId: null,
   name: 'EX-110',
   path: '/work/ex-110',
   branch: 'ex-110',
-  kind: 'worktree' as const,
+  kind: 'git-worktree' as const,
   repoName: 'demo',
   host: null,
   workspaceStatus: null,
@@ -76,7 +66,7 @@ afterEach(() => mock.restore());
 describe('Benri-native sessions', () => {
   it('identifies Benri agent and terminal IDs and keeps relay version in sync with Cargo.toml', async () => {
     expect(isBenriAgentId('benri-agent-0123abcd')).toBe(true);
-    expect(isBenriAgentId('orca_session_123')).toBe(false);
+    expect(isBenriAgentId('external_session_123')).toBe(false);
     expect(isBenriTerminalHandle('benri-term-0123abcd')).toBe(true);
     expect(isBenriTerminalHandle('term-123')).toBe(false);
 
@@ -84,7 +74,7 @@ describe('Benri-native sessions', () => {
     expect(cargoToml).toContain(`version = "${RELAY_VERSION}"`);
   });
 
-  it('defaults to Benri-native detached agents on Orca workspaces when relay is connected, while keeping Orca optional', async () => {
+  it('launches detached agents through the relay and rejects stale runtime selections', async () => {
     const fact = { subject: 'task:EX-110', predicate: 'status', object: 'todo', ref: 'ref1' };
     const callTool = mock(async (_id: string, tool: string) => ({
       parsed: { facts: tool === 'recall' ? [{ ...fact }] : [] },
@@ -100,28 +90,16 @@ describe('Benri-native sessions', () => {
       () => {}
     );
     tasks.setAutoRefresh(false);
-    await tasks.syncProject(baseProject);
-
     spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
       if (script.includes('git worktree list --porcelain -z')) {
         return {
           ...okJson({}),
-          stdout: '/demo\0orca\0worktree /demo\0HEAD abc123\0branch refs/heads/main\0\0',
+          stdout: '/demo\0worktree /work/ex-110\0HEAD abc123\0branch refs/heads/ex-110\0\0',
         };
       }
-      return okJson({});
+      return { ...okJson({}), stdout: '' };
     });
-    const local = spyOn(ssh, 'execLocal').mockImplementation(async (_bin, args) => {
-      if (args[0] === 'repo') return okJson({ repos: [{ id: 'r', kind: 'git', path: '/demo' }] });
-      if (args[0] === 'worktree' && args[1] === 'list') return okJson({ worktrees: [worktree] });
-      if (args[0] === 'agent' && args[1] === 'launch') {
-        return okJson({
-          outcome: { kind: 'structured', handle: 'orca_session_id:99' },
-          prompt: { outcome: 'journaled' },
-        });
-      }
-      throw new Error(`Unexpected local CLI call: ${args.join(' ')}`);
-    });
+    await tasks.syncProject(baseProject);
 
     const startBenriAgent = mock(async () => ({
       ok: true as const,
@@ -130,7 +108,6 @@ describe('Benri-native sessions', () => {
     const applyWorkspaceAgent = mock(() => {});
     const pollProject = mock(async () => ({ workspaces: [worktree] }) as ProjectSnapshot);
     let relayConnected = true;
-    let darwinHost = false;
     const service = new TaskWorkspaceService(
       () => baseProject,
       tasks,
@@ -138,7 +115,6 @@ describe('Benri-native sessions', () => {
         pollProject,
         applyCliAgent: mock(() => {}),
         applyWorkspaceAgent,
-        observeOrcaRepo: mock(() => {}),
       },
       {
         listAccounts: mock(async () => ({
@@ -148,7 +124,6 @@ describe('Benri-native sessions', () => {
           error: null,
         })),
         isConnected: () => relayConnected,
-        allowsOrcaAgent: () => relayConnected && darwinHost,
         startBenriAgent,
       }
     );
@@ -183,7 +158,6 @@ describe('Benri-native sessions', () => {
       prompt: skillPrompt(skill),
       accountId: undefined,
     });
-    expect(local.mock.calls.filter(([, args]) => args[1] === 'launch')).toHaveLength(0);
 
     // 2. Explicit runtime: 'benri' fails clearly instead of falling back to ephemeral CLI when relay is offline
     relayConnected = false;
@@ -196,36 +170,14 @@ describe('Benri-native sessions', () => {
     expect(resOffline.ok).toBe(false);
     relayConnected = true;
 
-    // 3. Linux skills cannot launch outside the sandbox via explicit Orca selection.
     const rejected = await service.runSkill({
       projectId: 'p',
       taskId: 'EX-110',
       workspaceId: worktree.id,
-      skill: { ...skill, runtime: 'orca' },
+      skill: JSON.parse(JSON.stringify({ ...skill, runtime: 'orca' })),
     });
-    expect(rejected).toMatchObject({ ok: false, error: expect.stringContaining('Bubblewrap') });
-    expect(local.mock.calls.filter(([, args]) => args[1] === 'launch')).toHaveLength(0);
+    expect(rejected.ok).toBe(false);
     expect(startBenriAgent).toHaveBeenCalledTimes(1);
-
-    // 4. Explicit Orca launch on a macOS server still routes through Orca.
-    darwinHost = true;
-    const resOrca = await service.runSkill({
-      projectId: 'p',
-      taskId: 'EX-110',
-      workspaceId: worktree.id,
-      skill: { ...skill, runtime: 'orca' },
-    });
-    expect(resOrca).toEqual({
-      ok: true,
-      session: expect.objectContaining({
-        source: 'orca',
-        kind: 'chat',
-        title: skill.name,
-        worktreeId: worktree.id,
-        sessionId: '99',
-      }),
-    });
-    expect(local.mock.calls.filter(([, args]) => args[1] === 'launch')).toHaveLength(1);
   });
 
   it('merges Benri-native agents and terminals into matching workspaces on poll', async () => {
@@ -234,9 +186,6 @@ describe('Benri-native sessions', () => {
       const project: ProjectConfig = {
         ...baseProject,
         repositoryPath: dir,
-        orcaMode: undefined,
-        orcaEnvironment: undefined,
-        orcaRepoId: undefined,
       };
       spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
         if (script.includes('___BENRI_HOST___')) {
@@ -244,7 +193,7 @@ describe('Benri-native sessions', () => {
         }
         return {
           ...okJson({}),
-          stdout: `${dir}\0git\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
+          stdout: `${dir}\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
         };
       });
 
@@ -347,9 +296,6 @@ describe('Benri-native sessions', () => {
       const project: ProjectConfig = {
         ...baseProject,
         repositoryPath: dir,
-        orcaMode: undefined,
-        orcaEnvironment: undefined,
-        orcaRepoId: undefined,
       };
       spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
         if (script.includes('___BENRI_HOST___')) {
@@ -357,7 +303,7 @@ describe('Benri-native sessions', () => {
         }
         return {
           ...okJson({}),
-          stdout: `${dir}\0git\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
+          stdout: `${dir}\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
         };
       });
 
@@ -410,49 +356,7 @@ describe('Benri-native sessions', () => {
     }
   });
 
-  it('extracts Orca agent updatedAt timestamps and formats multi-hour idle durations cleanly', () => {
-    const updatedAtMs = Date.parse('2026-12-15T09:15:00.000Z');
-    const parsed = parseOrcaSnapshot(
-      {
-        binaryUsed: 'orca',
-        statusRaw: JSON.stringify({ ok: true, result: { running: true } }),
-        psRaw: JSON.stringify({
-          ok: true,
-          result: {
-            worktrees: [
-              {
-                worktreeId: 'r::/repo/wt',
-                repoId: 'r',
-                path: '/repo/wt',
-                branch: 'ex-104',
-                isMainWorktree: true,
-                lastActivityAt: updatedAtMs - 60_000,
-                agents: [
-                  {
-                    orcaSessionId: 'sess-1',
-                    kind: 'chat',
-                    agentType: 'codex',
-                    state: 'done',
-                    updatedAt: updatedAtMs,
-                  },
-                ],
-              },
-            ],
-          },
-        }),
-        worktreesRaw: JSON.stringify({ ok: true, result: { worktrees: [] } }),
-        terminalsRaw: JSON.stringify({ ok: true, result: { terminals: [] } }),
-        agentsRaw: JSON.stringify({ ok: true, result: { agents: [] } }),
-        portsRaw: JSON.stringify({ ok: true, result: { ports: [] } }),
-      },
-      []
-    );
-
-    expect(parsed.workspaces).toHaveLength(1);
-    expect(parsed.workspaces[0].isMainWorktree).toBe(true);
-    expect(parsed.workspaces[0].agents[0].updatedAt).toBe(updatedAtMs / 1000);
-    expect(parsed.workspaces[0].lastActivityAt).toBe(new Date(updatedAtMs - 60_000).toISOString());
-
+  it('identifies the main checkout and formats multi-hour idle durations', () => {
     const gitWorktrees = parseGitWorktrees(
       'worktree /repo\0HEAD abc\0branch refs/heads/main\0\0worktree /repo-wt/ex-1\0HEAD def\0branch refs/heads/ex-1\0\0',
       '/repo'
@@ -469,88 +373,12 @@ describe('Benri-native sessions', () => {
     expect(formatIdleDuration(3120)).toBe('2d 4h');
   });
 
-  it('creates Orca terminals and Orca workspace agents (chat and terminal surfaces) via Orca CLI', async () => {
-    expect(
-      orcaWorktreeSelector({ id: 'r::/work/ex-110', kind: 'worktree', path: '/work/ex-110' })
-    ).toBe('id:r::/work/ex-110');
-    expect(orcaWorktreeSelector({ id: 'folder-1', kind: 'folder', path: '/tmp/notes' })).toBe(
-      'folder:folder-1'
-    );
-    expect(
-      orcaWorktreeSelector({ id: 'git:/work/ex-110', kind: 'git-worktree', path: '/work/ex-110' })
-    ).toBe('path:/work/ex-110');
-
-    const local = spyOn(ssh, 'execLocal').mockImplementation(async (_bin, args) => {
-      if (args[0] === 'terminal' && args[1] === 'create') {
-        return okJson({
-          terminal: {
-            handle: 'term_abc',
-            title: 'Dev server',
-            status: 'running',
-            cwd: '/work/ex-110',
-          },
-        });
-      }
-      if (args[0] === 'agent' && args[1] === 'launch' && args.includes('claude')) {
-        return okJson({
-          outcome: { kind: 'structured', handle: 'orca_session_id:sess-777' },
-          prompt: { outcome: 'journaled' },
-        });
-      }
-      if (args[0] === 'agent' && args[1] === 'launch' && args.includes('omp')) {
-        return okJson({
-          outcome: { kind: 'terminal', handle: 'term_omp_1' },
-        });
-      }
-      throw new Error(`Unexpected call: ${args.join(' ')}`);
-    });
-
-    const termRes = await createOrcaTerminal(baseProject, worktree, {
-      title: 'Dev server',
-      command: 'pnpm dev',
-    });
-    expect(termRes).toMatchObject({
-      ok: true,
-      terminal: { handle: 'term_abc', source: 'orca', title: 'Dev server', status: 'running' },
-    });
-    expect(local.mock.calls[0][1]).toEqual([
-      'terminal',
-      'create',
-      '--worktree',
-      'id:r::/work/ex-110',
-      '--title',
-      'Dev server',
-      '--command',
-      'pnpm dev',
-      '--environment',
-      'Paired host',
-      '--json',
-    ]);
-
-    const chatRes = await createOrcaWorkspaceAgent(baseProject, worktree, 'claude', 'Fix the bug');
-    expect(chatRes).toMatchObject({
-      ok: true,
-      surface: 'chat',
-      agent: { sessionId: 'sess-777', source: 'orca', agentType: 'claude', state: 'working' },
-    });
-
-    const tuiRes = await createOrcaWorkspaceAgent(baseProject, worktree, 'omp');
-    expect(tuiRes).toMatchObject({
-      ok: true,
-      surface: 'terminal',
-      terminal: { handle: 'term_omp_1', source: 'orca', agentIdentity: 'omp', status: 'running' },
-    });
-  });
-
   it('applies newly created Benri terminals and agents to the live snapshot immediately', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-apply-'));
     try {
       const project: ProjectConfig = {
         ...baseProject,
         repositoryPath: dir,
-        orcaMode: undefined,
-        orcaEnvironment: undefined,
-        orcaRepoId: undefined,
       };
       spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
         if (script.includes('___BENRI_HOST___')) {
@@ -558,7 +386,7 @@ describe('Benri-native sessions', () => {
         }
         return {
           ...okJson({}),
-          stdout: `${dir}\0git\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
+          stdout: `${dir}\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
         };
       });
 
@@ -619,15 +447,12 @@ describe('Benri-native sessions', () => {
     }
   });
 
-  it('hides archived Benri terminals from workspace cards and closes Orca terminals via CLI', async () => {
+  it('hides archived Benri terminals from workspace cards', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-arch-'));
     try {
       const project: ProjectConfig = {
         ...baseProject,
         repositoryPath: dir,
-        orcaMode: undefined,
-        orcaEnvironment: undefined,
-        orcaRepoId: undefined,
       };
       spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
         if (script.includes('___BENRI_HOST___')) {
@@ -635,7 +460,7 @@ describe('Benri-native sessions', () => {
         }
         return {
           ...okJson({}),
-          stdout: `${dir}\0git\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
+          stdout: `${dir}\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
         };
       });
 
@@ -696,19 +521,6 @@ describe('Benri-native sessions', () => {
       const snapshot = await monitor.pollProject(project, true);
       expect(snapshot.workspaces[0].terminals.map((t) => t.handle)).toEqual([
         'benri-term-active01',
-      ]);
-
-      const local = spyOn(ssh, 'execLocal').mockResolvedValue(okJson({ closed: true }));
-      const closeRes = await closeOrcaTerminal(baseProject, 'term_abc');
-      expect(closeRes).toEqual({ ok: true });
-      expect(local.mock.calls[0][1]).toEqual([
-        'terminal',
-        'close',
-        '--terminal',
-        'term_abc',
-        '--environment',
-        'Paired host',
-        '--json',
       ]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

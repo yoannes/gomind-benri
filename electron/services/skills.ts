@@ -1,32 +1,7 @@
 import { hasControlCharacters } from '../../src/shared/control-characters';
 import { parseSkillListing, type RepoSkill, skillExcludeEntry } from '../../src/shared/skills';
 import type { ProjectConfig } from '../../src/shared/types';
-import { listOrcaRepos } from './orca';
 import { execRemote, shellQuote } from './ssh';
-
-const rootCache = new Map<
-  string,
-  { at: number; updatedAt: string; path: Promise<string | null> }
->();
-
-export async function resolveProjectRoot(project: ProjectConfig): Promise<string | null> {
-  const explicit = project.repositoryPath?.trim() || project.orcaRepoPath?.trim();
-  if (explicit) return explicit;
-  if (!project.orcaRepoId && !project.orcaRepoName) return null;
-
-  // Startup can request the same folder for the relay, SSH probe and workflow at once.
-  const cached = rootCache.get(project.id);
-  if (cached && cached.updatedAt === project.updatedAt && Date.now() - cached.at < 60_000)
-    return cached.path;
-  const path = listOrcaRepos(project).then(({ repos }) => {
-    const match =
-      repos.find((repo) => repo.id === project.orcaRepoId) ??
-      repos.find((repo) => repo.displayName === project.orcaRepoName);
-    return match?.path?.trim() || null;
-  });
-  rootCache.set(project.id, { at: Date.now(), updatedAt: project.updatedAt, path });
-  return path;
-}
 
 // Skill discovery and copying must use the same host as the checkout, even
 // if a path with the same name happens to exist on the desktop.

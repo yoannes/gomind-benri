@@ -19,7 +19,6 @@ type Connection = Pick<
   | 'sshIdentityFile'
   | 'useTailscaleSsh'
   | 'repositoryPath'
-  | 'orcaRepoPath'
   | 'sharedRelay'
 >;
 
@@ -29,7 +28,7 @@ export const sharedBinary = '/usr/local/libexec/benri-shared';
 export const sharedSocket = '/run/benri-shared.sock';
 
 export function sharedRepository(project: Connection) {
-  const root = (project.repositoryPath || project.orcaRepoPath || '').trim().replace(/\/+$/, '');
+  const root = (project.repositoryPath || '').trim().replace(/\/+$/, '');
   if (!root.startsWith('/') || root.includes('\n') || root.includes('\0'))
     throw new Error('Select a shared repository first.');
   return root;
@@ -46,7 +45,7 @@ exec "${hostBinary}" --host-bridge ${hostSocket} ${host.uid} ${args}`;
 }
 
 function remoteCommandFor(project: Connection, script: string) {
-  const command = `PATH="$HOME/.local/bin:/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; export PATH; ${script}`;
+  const command = `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; export PATH; ${script}`;
   return project.sharedRelay ? sharedBridge(project, command) : command;
 }
 
@@ -58,7 +57,7 @@ export function buildSshInvocation(
   const host = project.serverAddress.trim();
   const target = project.sshUser?.trim() ? `${project.sshUser.trim()}@${host}` : host;
 
-  // Ensure remote non-interactive shells can locate docker/podman/orca binaries
+  // Ensure remote non-interactive shells can locate docker/podman binaries
   const wrappedCommand = remoteCommandFor(project, remoteScript);
 
   if (project.connectionType === 'tailscale' && project.useTailscaleSsh) {

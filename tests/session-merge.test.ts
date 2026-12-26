@@ -7,17 +7,12 @@ import { FactoryMonitor } from '../electron/services/monitor';
 import { applyLiveSessions, type BenriSessions } from '../electron/services/session-merge';
 import * as ssh from '../electron/services/ssh';
 import type { AutopilotRunInfo } from '../src/shared/autopilot';
-import type {
-  OrcaAgentInfo,
-  OrcaTerminalInfo,
-  ProjectConfig,
-  ProjectSnapshot,
-} from '../src/shared/types';
+import type { AgentInfo, ProjectConfig, ProjectSnapshot, TerminalInfo } from '../src/shared/types';
 
 const MAIN = '/demo/main';
 const FEATURE = '/demo/feature';
 
-function agent(sessionId: string, patch: Partial<OrcaAgentInfo> = {}): OrcaAgentInfo {
+function agent(sessionId: string, patch: Partial<AgentInfo> = {}): AgentInfo {
   return {
     sessionId,
     source: 'benri',
@@ -35,7 +30,7 @@ function agent(sessionId: string, patch: Partial<OrcaAgentInfo> = {}): OrcaAgent
   };
 }
 
-function terminal(handle: string, patch: Partial<OrcaTerminalInfo> = {}): OrcaTerminalInfo {
+function terminal(handle: string, patch: Partial<TerminalInfo> = {}): TerminalInfo {
   return {
     handle,
     source: 'benri',
@@ -86,13 +81,10 @@ function snapshot(): ProjectSnapshot {
   );
   const feature = workspaces[1];
   feature.agents = [
-    agent('orca-1', { source: 'orca', worktreeId: feature.id }),
+    agent('cli-1', { source: undefined, kind: 'cli', worktreeId: feature.id }),
     agent('benri-agent-old', { state: 'working', worktreeId: feature.id }),
   ];
-  feature.terminals = [
-    terminal('orca-term', { source: 'orca', worktreeId: feature.id }),
-    terminal('benri-term-old', { worktreeId: feature.id }),
-  ];
+  feature.terminals = [terminal('benri-term-old', { worktreeId: feature.id })];
   const oldRun = run('run-old', { worktreeId: feature.id });
   feature.autopilot = oldRun;
   return {
@@ -106,7 +98,6 @@ function snapshot(): ProjectSnapshot {
     containerRuntime: { available: false, runtime: null, error: null },
     containers: [],
     projectContainerIds: null,
-    orcaRuntime: { available: false, running: false, binaryUsed: null, version: null, error: null },
     workspaces,
     autopilotRuns: [oldRun],
     orphanTerminals: [terminal('benri-term-gone', { worktreePath: '/elsewhere' })],
@@ -119,7 +110,7 @@ const ids = (items: Array<{ sessionId?: string | null; handle?: string }>) =>
   items.map((item) => item.sessionId ?? item.handle);
 
 describe('applyLiveSessions', () => {
-  it('replaces Benri sessions and Autopilot runs and keeps Orca data', () => {
+  it('replaces Benri sessions and Autopilot runs and keeps CLI agents', () => {
     const current = snapshot();
     const next = applyLiveSessions(
       current,
@@ -137,21 +128,21 @@ describe('applyLiveSessions', () => {
       { ok: true, runs: [run('run-new', { currentStepIndex: 1, updatedAt: 2 })] }
     );
     const feature = next?.workspaces[1];
-    expect(ids(feature?.agents ?? [])).toEqual(['orca-1', 'benri-agent-new']);
+    expect(ids(feature?.agents ?? [])).toEqual(['cli-1', 'benri-agent-new']);
     expect(feature?.agents[1].worktreeId).toBe(feature?.id ?? '');
-    expect(ids(feature?.terminals ?? [])).toEqual(['orca-term', 'benri-term-new']);
+    expect(ids(feature?.terminals ?? [])).toEqual(['benri-term-new']);
     expect(ids(next?.orphanTerminals ?? [])).toEqual(['benri-term-orphan']);
     expect(feature?.autopilot?.runId).toBe('run-new');
     expect(next?.autopilotRuns?.map((item) => item.runId)).toEqual(['run-new']);
     // The input snapshot stays untouched for renderers still holding it.
-    expect(ids(current.workspaces[1].agents)).toEqual(['orca-1', 'benri-agent-old']);
+    expect(ids(current.workspaces[1].agents)).toEqual(['cli-1', 'benri-agent-old']);
   });
 
   it('keeps the previous value of a listing that failed', () => {
     const current = snapshot();
     const failed = { ok: false, agents: [], terminals: [] };
     const next = applyLiveSessions(current, failed, { ok: true, runs: [] });
-    expect(ids(next?.workspaces[1].agents ?? [])).toEqual(['orca-1', 'benri-agent-old']);
+    expect(ids(next?.workspaces[1].agents ?? [])).toEqual(['cli-1', 'benri-agent-old']);
     expect(next?.workspaces[1].autopilot).toBeNull();
     expect(next?.autopilotRuns).toEqual([]);
     expect(applyLiveSessions(current, failed, { ok: false, runs: [] })).toBeNull();
@@ -214,9 +205,9 @@ describe('FactoryMonitor live session refresh', () => {
         error: null,
         stdout: script.includes('___BENRI_HOST___')
           ? '___BENRI_RUNTIME___\nnone\n'
-          : `${dir}\0git\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
+          : `${dir}\0worktree ${dir}\0HEAD abc123\0branch refs/heads/main\0\0`,
       }));
-      const listing = (...agents: OrcaAgentInfo[]): BenriSessions => ({
+      const listing = (...agents: AgentInfo[]): BenriSessions => ({
         ok: true,
         agents,
         terminals: [],

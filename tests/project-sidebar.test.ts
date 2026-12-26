@@ -2,7 +2,7 @@ import { expect, it } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseGitWorktrees } from '../electron/services/git-worktrees';
-import { indexTerminals, parseAgents } from '../electron/services/orca-sessions';
+import { relayAgent, relayTerminal } from '../electron/services/relay-events';
 import { ProjectSidebar } from '../src/renderer/components/ProjectSidebar';
 import type { Creation } from '../src/renderer/components/use-workspace-creation';
 import type { ProjectConfig, ProjectSnapshot } from '../src/shared/types';
@@ -32,13 +32,6 @@ function snapshot(projectId: string): ProjectSnapshot {
     containerRuntime: { available: false, runtime: null, error: null },
     containers: [],
     projectContainerIds: null,
-    orcaRuntime: {
-      available: false,
-      running: false,
-      binaryUsed: null,
-      version: null,
-      error: null,
-    },
     workspaces: parseGitWorktrees(
       'worktree /demo/main\0branch refs/heads/main\0\0' +
         `worktree /demo/${projectId}-preview\0branch refs/heads/feature\0\0`,
@@ -102,15 +95,21 @@ function sidebar(
 
 it('nests workspaces under each project and scopes identical worktree IDs to the selected project', () => {
   const atlas = snapshot('atlas');
-  const index = indexTerminals({ terminals: [{ handle: 'dev', status: 'running' }] });
-  atlas.workspaces[0].terminals = index.terminals;
-  atlas.workspaces[0].agents = parseAgents(
-    [
-      { sessionId: 'attached', terminalHandle: 'dev', agentType: 'claude', state: 'waiting' },
-      { sessionId: 'review', kind: 'chat', agentType: 'codex', state: 'working' },
-    ],
-    index
-  );
+  atlas.workspaces[0].terminals = [
+    {
+      ...relayTerminal({ handle: 'dev', status: 'running' }),
+      agentIdentity: 'claude',
+      agentState: 'waiting',
+      agentSessionId: 'attached',
+    },
+  ];
+  atlas.workspaces[0].agents = [
+    {
+      ...relayAgent({ sessionId: 'attached', agentType: 'claude', state: 'waiting' }),
+      terminalHandle: 'dev',
+    },
+    relayAgent({ sessionId: 'review', agentType: 'codex', state: 'working' }),
+  ];
   atlas.workspaces[1].lastActivityAt = '2026-12-15T10:30:00Z';
   const labels = sidebar({ atlas, studio: snapshot('studio') });
   const atlasRows = 'ul[aria-label="Workspaces in Atlas"] button';

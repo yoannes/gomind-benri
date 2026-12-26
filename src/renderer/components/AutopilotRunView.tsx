@@ -23,7 +23,7 @@ import type {
   AutopilotRunInfo,
   AutopilotStepRun,
 } from '../../shared/autopilot';
-import { type OrcaAgentInfo, type OrcaWorkspaceInfo, providerLabel } from '../../shared/types';
+import { type AgentInfo, providerLabel, type WorkspaceInfo } from '../../shared/types';
 import { formatTime } from '../format-time';
 import type { AutopilotRow } from '../workspace-sessions';
 import { JobList } from './JobList';
@@ -35,9 +35,9 @@ import './autopilot.css';
 interface Props {
   row: AutopilotRow;
   projectId: string;
-  workspaceAgents: OrcaAgentInfo[];
-  projectWorkspaces: OrcaWorkspaceInfo[];
-  onOpenAgent: (agent: OrcaAgentInfo, workspaceName: string, workspaceId: string | null) => void;
+  workspaceAgents: AgentInfo[];
+  projectWorkspaces: WorkspaceInfo[];
+  onOpenAgent: (agent: AgentInfo, workspaceName: string, workspaceId: string | null) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onArchived: () => void;
 }
@@ -110,8 +110,8 @@ function makeAgentSessionRef(
   title: string,
   harness: string,
   run: AutopilotRunInfo,
-  workspaceAgents: OrcaAgentInfo[]
-): OrcaAgentInfo {
+  workspaceAgents: AgentInfo[]
+): AgentInfo {
   const existing = workspaceAgents.find((agent) => agent.sessionId === sessionId);
   if (existing) return existing;
   return {
@@ -137,8 +137,8 @@ interface StepCardProps {
   run: AutopilotRunInfo;
   busy: boolean;
   workspaceName: string;
-  workspaceAgents: OrcaAgentInfo[];
-  projectWorkspaces: OrcaWorkspaceInfo[];
+  workspaceAgents: AgentInfo[];
+  projectWorkspaces: WorkspaceInfo[];
   onOpenAgent: Props['onOpenAgent'];
   onSelectWorkspace?: (workspaceId: string) => void;
   onResume: (mode: AutopilotResumeRequest['mode'], step: AutopilotStepRun) => void;
@@ -211,7 +211,7 @@ function DependencyTargetChips({
   onSelectWorkspace,
 }: {
   step: AutopilotStepRun;
-  projectWorkspaces: OrcaWorkspaceInfo[];
+  projectWorkspaces: WorkspaceInfo[];
   onSelectWorkspace?: (workspaceId: string) => void;
 }) {
   if (step.stepType !== 'depend_on' || step.dependsOn.length === 0) return null;

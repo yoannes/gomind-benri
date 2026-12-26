@@ -10,12 +10,10 @@ import { WorkspaceCard } from './WorkspaceCard';
 
 function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
   const {
-    direct,
     filteredWorkspaces,
     tasksSnap,
     tasksWithoutWorkspace,
     selectedGomindUser,
-    snapshot,
     workspaceCreation,
     setSkillRun,
     groupBy,
@@ -26,10 +24,7 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
     <div className="section-header">
       <h2 className="section-title">
         <FolderGit2 size={15} />
-        <span>
-          {!direct && <span className="workspace-title-prefix">Running </span>}
-          {direct ? 'Git worktrees' : 'Workspaces & Agents'} ({filteredWorkspaces.length})
-        </span>
+        <span>Git worktrees ({filteredWorkspaces.length})</span>
       </h2>
 
       <div className="triage-header-actions">
@@ -65,12 +60,9 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
                 allTasks={tasksSnap.tasks}
                 user={selectedGomindUser}
                 project={selectedProject}
-                hasOrcaConfig={snapshot?.gitWorktrees?.hasOrcaConfig}
                 config={tasksSnap.config}
                 creation={workspaceCreation}
-                onChooseSkill={(task, repoId) =>
-                  setSkillRun({ projectId: selectedProject.id, task, repoId })
-                }
+                onChooseSkill={(task) => setSkillRun({ projectId: selectedProject.id, task })}
               />
             )}
           </div>
@@ -101,14 +93,17 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
   );
 }
 
+const attentionOptions = [
+  { kind: 'in_review', label: 'In review', tone: 'review' },
+  { kind: 'needs_input', label: 'Needs input', tone: 'warn' },
+  { kind: 'idle_forgotten', label: 'Idle / Forgotten', tone: 'warn' },
+  { kind: 'stale_stack', label: 'Stale stack', tone: 'purple' },
+  { kind: 'working', label: 'Working', tone: '' },
+] as const;
+
 function AttentionFilters({ dashboard }: { dashboard: Dashboard }) {
-  const {
-    attentionFilter,
-    setAttentionFilter,
-    attentionScopedWorkspaces,
-    attentionCounts,
-    direct,
-  } = dashboard;
+  const { attentionFilter, setAttentionFilter, attentionScopedWorkspaces, attentionCounts } =
+    dashboard;
 
   return (
     <div className="triage-group">
@@ -119,52 +114,25 @@ function AttentionFilters({ dashboard }: { dashboard: Dashboard }) {
       >
         All <span className="pill-count">{attentionScopedWorkspaces.length}</span>
       </button>
-      <button
-        type="button"
-        className={`filter-pill ${attentionFilter === 'in_review' ? 'active' : ''} ${attentionCounts.in_review > 0 ? 'review' : ''}`}
-        onClick={() => setAttentionFilter((p) => (p === 'in_review' ? 'all' : 'in_review'))}
-      >
-        In review <span className="pill-count">{attentionCounts.in_review}</span>
-      </button>
-      {!direct && (
-        <>
+      {attentionOptions.map(({ kind, label, tone }) => {
+        const count = attentionCounts[kind];
+        const active = attentionFilter === kind;
+        if (kind !== 'in_review' && !count && !active) return null;
+        return (
           <button
+            key={kind}
             type="button"
-            className={`filter-pill ${attentionFilter === 'needs_input' ? 'active' : ''} ${attentionCounts.needs_input > 0 ? 'warn' : ''}`}
-            onClick={() => setAttentionFilter((p) => (p === 'needs_input' ? 'all' : 'needs_input'))}
+            className={['filter-pill', active && 'active', count > 0 && tone]
+              .filter(Boolean)
+              .join(' ')}
+            aria-pressed={active}
+            onClick={() => setAttentionFilter(active ? 'all' : kind)}
           >
-            Needs input <span className="pill-count">{attentionCounts.needs_input}</span>
+            {kind === 'idle_forgotten' && <Clock size={11} />}
+            {label} <span className="pill-count">{count}</span>
           </button>
-          <button
-            type="button"
-            className={`filter-pill ${attentionFilter === 'idle_forgotten' ? 'active' : ''} ${attentionCounts.idle_forgotten > 0 ? 'warn' : ''}`}
-            onClick={() =>
-              setAttentionFilter((p) => (p === 'idle_forgotten' ? 'all' : 'idle_forgotten'))
-            }
-          >
-            <Clock size={11} />
-            Idle / Forgotten <span className="pill-count">{attentionCounts.idle_forgotten}</span>
-          </button>
-        </>
-      )}
-      {(attentionCounts.stale_stack > 0 || attentionFilter === 'stale_stack') && (
-        <button
-          type="button"
-          className={`filter-pill ${attentionFilter === 'stale_stack' ? 'active' : ''} purple`}
-          onClick={() => setAttentionFilter((p) => (p === 'stale_stack' ? 'all' : 'stale_stack'))}
-        >
-          Stale stack <span className="pill-count">{attentionCounts.stale_stack}</span>
-        </button>
-      )}
-      {!direct && (
-        <button
-          type="button"
-          className={`filter-pill ${attentionFilter === 'working' ? 'active' : ''}`}
-          onClick={() => setAttentionFilter((p) => (p === 'working' ? 'all' : 'working'))}
-        >
-          Working <span className="pill-count">{attentionCounts.working}</span>
-        </button>
-      )}
+        );
+      })}
     </div>
   );
 }
@@ -453,10 +421,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
           })
         }
         onRunSkill={
-          !removing &&
-          task &&
-          tasksSnap?.config?.workspaceCreate.skill.enabled &&
-          ws.kind !== 'folder'
+          !removing && task && tasksSnap?.config?.workspaceCreate.skill.enabled
             ? () => setSkillRun({ projectId: selectedProject.id, workspace: ws, task })
             : undefined
         }

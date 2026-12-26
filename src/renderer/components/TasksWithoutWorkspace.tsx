@@ -1,7 +1,6 @@
 import {
   ChevronDown,
   CornerDownRight,
-  GitBranch,
   Link2,
   Loader2,
   Play,
@@ -15,7 +14,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type {
   GomindTaskInfo,
   GomindUserInfo,
-  OrcaRepoInfo,
   ProjectConfig,
   WorkflowConfig,
 } from '../../shared/types';
@@ -25,7 +23,6 @@ import {
   findParentTask,
   matchesGomindUserAssignee,
   taskWorkspaceNames,
-  workspaceProvider,
 } from '../../shared/workflow';
 import { TaskPriorityBadge } from './StatusBadge';
 import type { WorkspaceCreation } from './use-workspace-creation';
@@ -37,9 +34,8 @@ interface Props {
   user: GomindUserInfo | null;
   project: ProjectConfig;
   config: WorkflowConfig;
-  hasOrcaConfig?: boolean;
   creation: WorkspaceCreation;
-  onChooseSkill: (task: GomindTaskInfo, repoId?: string) => void;
+  onChooseSkill: (task: GomindTaskInfo) => void;
 }
 
 interface ListedTask {
@@ -88,84 +84,10 @@ function statusLabel(status: string | null) {
   return status?.replace(/[-_]/g, ' ');
 }
 
-function RepoPicker({
-  project,
-  value,
-  onChange,
-}: {
-  project: ProjectConfig;
-  value: string;
-  onChange: (repoId: string) => void;
-}) {
-  const [repos, setRepos] = useState<OrcaRepoInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const retry = useRef<() => void>(() => {});
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      setError(null);
-      void window.benri
-        .listOrcaRepos(project)
-        .then((res) => {
-          if (cancelled) return;
-          const gitRepos = res.repos.filter((repo) => repo.kind === 'git');
-          setRepos(gitRepos);
-          setError(res.error || (gitRepos.length ? null : 'No Git repositories found in Orca.'));
-        })
-        .catch(() => {
-          if (!cancelled) setError('Could not load Orca repositories.');
-        });
-    };
-    retry.current = load;
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [project]);
-  return (
-    <div className="task-repo-picker">
-      <GitBranch size={13} />
-      {error ? (
-        <>
-          <span role="alert">{error}</span>
-          <button className="btn btn-sm" type="button" onClick={() => retry.current()}>
-            Retry
-          </button>
-        </>
-      ) : (
-        <select
-          aria-label="Repository for new workspaces"
-          value={value}
-          disabled={!repos.length}
-          onChange={(event) => onChange(event.target.value)}
-        >
-          <option value="">
-            {repos.length ? 'Choose a repository…' : 'Loading repositories…'}
-          </option>
-          {repos.map((repo) => (
-            <option key={repo.id} value={repo.id}>
-              {repo.displayName} · {repo.path}
-            </option>
-          ))}
-        </select>
-      )}
-    </div>
-  );
-}
-
-function creationDetails(task: GomindTaskInfo, config: WorkflowConfig, hasOrcaConfig?: boolean) {
+function creationDetails(task: GomindTaskInfo, config: WorkflowConfig) {
   const { name, branch } = taskWorkspaceNames(task.id, config);
-  const { runSetup, statusAfterCreate, worktreeRoot } = config.workspaceCreate;
-  const provider =
-    hasOrcaConfig === undefined
-      ? config.workspaceCreate.provider
-      : workspaceProvider(config, hasOrcaConfig);
-  const details =
-    provider === 'git'
-      ? ['Git', `${worktreeRoot.replace(/\/+$/, '')}/${name}`, branch]
-      : provider === 'orca'
-        ? ['Orca', name, branch, runSetup ? 'Run setup' : 'Skip setup']
-        : [name, branch, 'Orca if orca.yaml exists, otherwise Git'];
+  const { statusAfterCreate, worktreeRoot } = config.workspaceCreate;
+  const details = ['Git', `${worktreeRoot.replace(/\/+$/, '')}/${name}`, branch];
   if (statusAfterCreate) details.push(`Move to ${statusLabel(statusAfterCreate)}`);
   return details;
 }
@@ -183,15 +105,11 @@ function creationAction(pending: boolean, retry: boolean, skillName?: string) {
 function CreateWorkspace({
   task,
   config,
-  repoId,
   creation,
-  hasOrcaConfig,
   onChooseSkill,
 }: {
   task: GomindTaskInfo;
   config: WorkflowConfig;
-  repoId?: string;
-  hasOrcaConfig?: boolean;
   creation: WorkspaceCreation;
   onChooseSkill: Props['onChooseSkill'];
 }) {
@@ -208,12 +126,11 @@ function CreateWorkspace({
           agent: skill.agent,
         }
       : undefined;
-  const details = creationDetails(task, config, hasOrcaConfig);
-  const needsSelection = repoId === '';
-  const retry = failed && request.repoId === repoId;
+  const details = creationDetails(task, config);
+  const retry = failed;
   const selected = retry ? request.skill : automatic;
   if (selected) details.push(`${selected.agent} · ${selected.name} ${selected.arguments}`);
-  const disabled = needsSelection || pending || request?.result?.ok;
+  const disabled = pending || request?.result?.ok;
   const { action, icon: Icon } = creationAction(Boolean(pending), retry, selected?.name);
   return (
     <>
@@ -223,8 +140,8 @@ function CreateWorkspace({
           type="button"
           disabled={disabled}
           aria-label={`${action} for ${task.id}`}
-          title={needsSelection ? 'Choose a repository first' : details.join(' · ')}
-          onClick={() => void creation.create(task.id, repoId, selected)}
+          title={details.join(' · ')}
+          onClick={() => void creation.create(task.id, selected)}
         >
           <Icon size={12} className={pending ? 'spin' : undefined} />
           <span>{action}</span>
@@ -246,7 +163,7 @@ function CreateWorkspace({
                 type="button"
                 popoverTarget={menuId}
                 popoverTargetAction="hide"
-                onClick={() => void creation.create(task.id, repoId)}
+                onClick={() => void creation.create(task.id)}
               >
                 <Plus size={13} /> Create workspace only
               </button>
@@ -254,7 +171,7 @@ function CreateWorkspace({
                 type="button"
                 onClick={(event) => {
                   event.currentTarget.closest<HTMLElement>('.task-list-popover')?.hidePopover();
-                  onChooseSkill(task, repoId);
+                  onChooseSkill(task);
                 }}
               >
                 <Play size={13} /> Create &amp; run skill…
@@ -305,19 +222,13 @@ function writeSavedNoWorkspaceMine(projectId: string, enabled: boolean): void {
 
 function TaskRow({
   item,
-  project,
   config,
-  repoId,
   creation,
-  hasOrcaConfig,
   onChooseSkill,
 }: {
   item: ListedTask;
-  project: ProjectConfig;
   config: WorkflowConfig;
-  repoId: string;
   creation: WorkspaceCreation;
-  hasOrcaConfig?: boolean;
   onChooseSkill: Props['onChooseSkill'];
 }) {
   const { task, parent, nested } = item;
@@ -354,9 +265,7 @@ function TaskRow({
             <CreateWorkspace
               task={task}
               config={config}
-              repoId={project.repositoryPath ? undefined : repoId}
               creation={creation}
-              hasOrcaConfig={hasOrcaConfig}
               onChooseSkill={onChooseSkill}
             />
           )}
@@ -366,23 +275,13 @@ function TaskRow({
   );
 }
 
-function TaskList({
-  tasks,
-  allTasks,
-  user,
-  project,
-  config,
-  creation,
-  hasOrcaConfig,
-  onChooseSkill,
-}: Props) {
+function TaskList({ tasks, allTasks, user, project, config, creation, onChooseSkill }: Props) {
   const [search, setSearch] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     searchInput.current?.focus();
   }, []);
   const [mineOnly, setMineOnly] = useState(() => readSavedNoWorkspaceMine(project.id));
-  const [repoId, setRepoId] = useState(project.orcaRepoId ?? '');
   const toggleMine = () => {
     setMineOnly((prev) => {
       const next = !prev;
@@ -435,11 +334,6 @@ function TaskList({
           </button>
         )}
       </div>
-      {!project.repositoryPath &&
-        !project.orcaRepoId &&
-        tasks.some((task) => canCreateTaskWorkspace(task, config)) && (
-          <RepoPicker project={project} value={repoId} onChange={setRepoId} />
-        )}
       {listed.length === 0 ? (
         <p role="status">No tasks match these filters.</p>
       ) : (
@@ -448,11 +342,8 @@ function TaskList({
             <TaskRow
               key={item.task.subject}
               item={item}
-              project={project}
               config={config}
-              repoId={repoId}
               creation={creation}
-              hasOrcaConfig={hasOrcaConfig}
               onChooseSkill={onChooseSkill}
             />
           ))}

@@ -1,11 +1,11 @@
 import { AlertTriangle, Bot, Loader2, Terminal as TerminalIcon, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { OrcaAgentInfo, OrcaTerminalInfo } from '../../shared/types';
+import type { AgentInfo, TerminalInfo } from '../../shared/types';
 import { sessionTitle } from '../workspace-sessions';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
 
 export type CloseSessionTarget =
-  { kind: 'terminal'; terminal: OrcaTerminalInfo } | { kind: 'agent'; agent: OrcaAgentInfo };
+  { kind: 'terminal'; terminal: TerminalInfo } | { kind: 'agent'; agent: AgentInfo };
 
 interface Props {
   target: CloseSessionTarget;
@@ -40,36 +40,28 @@ function copy(target: CloseSessionTarget) {
     };
   }
   const { terminal } = target;
-  const isBenri = terminal.source === 'benri' || terminal.handle.startsWith('benri-term-');
   const isRunning = terminal.status === 'running';
   return {
     icon: <TerminalIcon size={14} />,
     title: terminal.title,
     badge: <TerminalStatusBadge status={terminal.status} />,
-    heading: isBenri ? 'Remove terminal?' : 'Close Orca terminal?',
-    body: isBenri ? (
-      isRunning ? (
-        <>
-          This will stop the running process in <strong>{terminal.title}</strong> and remove it from
-          the workspace card. Its recorded log will stay viewable in <strong>History</strong>.
-        </>
-      ) : (
-        <>
-          This will remove <strong>{terminal.title}</strong> from the workspace card. Its recorded
-          log will stay viewable in <strong>History</strong>.
-        </>
-      )
+    heading: 'Remove terminal?',
+    body: isRunning ? (
+      <>
+        This will stop the running process in <strong>{terminal.title}</strong> and remove it from
+        the workspace card. Its recorded log will stay viewable in <strong>History</strong>.
+      </>
     ) : (
       <>
-        This will close <strong>{terminal.title}</strong> in Orca and stop any running process
-        inside it.
+        This will remove <strong>{terminal.title}</strong> from the workspace card. Its recorded log
+        will stay viewable in <strong>History</strong>.
       </>
     ),
     warning: isRunning
       ? 'This terminal is currently running. Any foreground process will be terminated.'
       : null,
-    action: isBenri ? 'Remove terminal' : 'Close terminal',
-    busy: isBenri ? 'Removing…' : 'Closing…',
+    action: 'Remove terminal',
+    busy: 'Removing…',
     fallbackError: 'Could not remove this terminal.',
   };
 }

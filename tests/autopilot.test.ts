@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { AutopilotService } from '../electron/services/autopilot';
 import { resolveAutopilotAccounts } from '../electron/services/autopilot-accounts';
 import { relayAutopilotRun } from '../electron/services/relay-events';
+import * as ssh from '../electron/services/ssh';
 import { ProjectStore } from '../electron/services/store';
 import {
   type AutopilotConfig,
@@ -19,6 +21,25 @@ import {
 } from '../src/shared/autopilot';
 import type { ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
 import { parseWorkflowYaml } from '../src/shared/workflow';
+
+afterEach(() => mock.restore());
+
+function mockTestHost() {
+  spyOn(ssh, 'execRemote').mockImplementation((_, script) =>
+    ssh.execLocal('/bin/sh', ['-c', script])
+  );
+  spyOn(ssh, 'execRemoteWithStdin').mockImplementation(async (_, script, input) => {
+    const result = spawnSync('/bin/sh', ['-c', script], { input, encoding: 'utf8' });
+    return {
+      ok: result.status === 0,
+      exitCode: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      durationMs: 0,
+      error: result.stderr || null,
+    };
+  });
+}
 
 const sampleConfig = (skill: string): AutopilotConfig => ({
   evaluator: { harness: 'claude' },
@@ -361,14 +382,13 @@ gomind:
       const storeDir = path.join(base, 'store');
       const repoDir = path.join(base, 'repo');
       await fs.mkdir(repoDir, { recursive: true });
+      mockTestHost();
       const store = new ProjectStore(storeDir);
       const project = store.add({
         name: 'Demo',
         connectionType: 'ssh',
         serverAddress: 'localhost',
-        orcaMode: 'local-environment',
-        orcaRepoId: 'repo-1',
-        orcaRepoPath: repoDir,
+        repositoryPath: repoDir,
         pollIntervalSec: 10,
       });
       const service = createTestService(store);
@@ -493,13 +513,12 @@ gomind:
       const store = new ProjectStore(path.join(base, 'store'));
       const repoDir = path.join(base, 'repo');
       await fs.mkdir(repoDir, { recursive: true });
+      mockTestHost();
       const project = store.add({
         name: 'Stacked',
         connectionType: 'ssh',
         serverAddress: 'localhost',
-        orcaMode: 'local-environment',
-        orcaRepoId: 'repo-1',
-        orcaRepoPath: repoDir,
+        repositoryPath: repoDir,
         pollIntervalSec: 10,
         workflowYaml: yaml,
       });
@@ -538,13 +557,6 @@ gomind:
               projectId: project.id,
               connected: true,
               fetchedAt: new Date().toISOString(),
-              orcaRuntime: {
-                available: false,
-                running: false,
-                binaryUsed: null,
-                version: null,
-                error: null,
-              },
               containerRuntime: { available: false, runtime: null, error: null },
               workspaces: [wsBase, wsChild],
               orphanTerminals: [],
@@ -677,7 +689,6 @@ gomind:
         name: 'Gomind',
         connectionType: 'ssh',
         serverAddress: 'localhost',
-        orcaMode: 'local-environment',
         pollIntervalSec: 10,
       });
       const makeWs = (id: string, name: string, branch: string) => ({
@@ -714,13 +725,6 @@ gomind:
               projectId: project.id,
               connected: true,
               fetchedAt: new Date().toISOString(),
-              orcaRuntime: {
-                available: false,
-                running: false,
-                binaryUsed: null,
-                version: null,
-                error: null,
-              },
               containerRuntime: { available: false, runtime: null, error: null },
               workspaces: [wsBase, wsChild],
               orphanTerminals: [],

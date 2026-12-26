@@ -1,7 +1,7 @@
-import { Archive, Copy, ExternalLink, GitBranch, Pause, Play, Square, Trash2 } from 'lucide-react';
+import { Archive, Copy, GitBranch, Pause, Play, Square, Trash2 } from 'lucide-react';
 import { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { BenriJob } from '../../shared/jobs';
-import type { OrcaTerminalInfo, TerminalStatus } from '../../shared/types';
+import type { TerminalInfo, TerminalStatus } from '../../shared/types';
 import type { TerminalRow } from '../workspace-sessions';
 import { JobList } from './JobList';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
@@ -13,14 +13,14 @@ const XtermView = lazy(() =>
   import('./XtermView').then((module) => ({ default: module.XtermView }))
 );
 
-type Mode = 'pty' | 'screen' | 'stream';
+type Mode = 'pty' | 'stream';
 
 interface Props {
   row: TerminalRow;
   projectId: string;
   active: boolean;
   onWorkspace?: () => void;
-  onRemove: (terminal: OrcaTerminalInfo) => void;
+  onRemove: (terminal: TerminalInfo) => void;
   onDeleted: () => void;
 }
 
@@ -46,13 +46,11 @@ function streamLabel(live: boolean, error: string | null, loading: boolean) {
 function TerminalActions({
   projectId,
   terminal,
-  benri,
   onRemove,
   onDeleted,
   onError,
 }: Pick<Props, 'projectId' | 'onRemove' | 'onDeleted'> & {
-  terminal: OrcaTerminalInfo;
-  benri: boolean;
+  terminal: TerminalInfo;
   onError: (message: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -65,16 +63,14 @@ function TerminalActions({
     return () => clearTimeout(timeout);
   }, [copied]);
 
-  async function run(action: 'open' | 'stop' | 'delete') {
+  async function run(action: 'stop' | 'delete') {
     setBusy(true);
     onError(null);
     try {
       const result =
-        action === 'open'
-          ? await window.benri.openTerminalInOrca(projectId, handle)
-          : action === 'stop'
-            ? await window.benri.killBenriTerminal(projectId, handle)
-            : await window.benri.deleteBenriSession(projectId, handle);
+        action === 'stop'
+          ? await window.benri.killBenriTerminal(projectId, handle)
+          : await window.benri.deleteBenriSession(projectId, handle);
       if (!result.ok) onError(result.error ?? 'Could not update this terminal.');
       else if (action === 'delete') onDeleted();
     } catch {
@@ -100,18 +96,7 @@ function TerminalActions({
       >
         <Copy size={13} /> {copied && 'Copied'}
       </button>
-      {!benri && (
-        <button
-          type="button"
-          onClick={() => void run('open')}
-          disabled={busy}
-          title="Focus this terminal in your local Orca app"
-        >
-          <ExternalLink size={13} />
-          Open in Orca
-        </button>
-      )}
-      {benri && !archived && status === 'running' && (
+      {!archived && status === 'running' && (
         <button
           type="button"
           onClick={() => void run('stop')}
@@ -122,7 +107,7 @@ function TerminalActions({
           Stop
         </button>
       )}
-      {benri && archived ? (
+      {archived ? (
         <button
           type="button"
           disabled={busy}
@@ -138,14 +123,9 @@ function TerminalActions({
           type="button"
           disabled={busy}
           onClick={() => onRemove(terminal)}
-          title={
-            benri
-              ? 'Stop and remove from workspace, keeping the log in History'
-              : 'Close this terminal in Orca'
-          }
+          title="Stop and remove from workspace, keeping the log in History"
         >
-          {benri ? <Archive size={13} /> : <Trash2 size={13} />}
-          {benri ? 'Remove' : 'Close in Orca'}
+          <Archive size={13} /> Remove
         </button>
       )}
     </div>
@@ -162,8 +142,7 @@ export function TerminalSession({
 }: Props) {
   const { terminal, workspaceName } = row;
   const { handle } = terminal;
-  const benri = terminal.source === 'benri' || handle.startsWith('benri-term-');
-  const primary = benri ? 'pty' : 'screen';
+  const primary = 'pty';
   const [mode, setMode] = useState<Mode>(primary);
   const [jobs, setJobs] = useState<BenriJob[] | null>();
   const [live, setLive] = useState(true);
@@ -258,7 +237,7 @@ export function TerminalSession({
             aria-pressed={mode === primary}
             onClick={() => switchMode(primary)}
           >
-            {benri ? 'Terminal' : 'Screen'}
+            Terminal
           </button>
           <button
             type="button"
@@ -267,13 +246,12 @@ export function TerminalSession({
             aria-pressed={mode === 'stream'}
             onClick={() => switchMode('stream')}
           >
-            {benri ? 'Log' : 'Stream'}
+            Log
           </button>
         </div>
         <TerminalActions
           projectId={projectId}
           terminal={{ ...terminal, status }}
-          benri={benri}
           onRemove={onRemove}
           onDeleted={onDeleted}
           onError={setActionError}

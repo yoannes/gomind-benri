@@ -1,15 +1,12 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import YAML from 'yaml';
 import type { ProjectConfig, ProviderKind, WorkflowDraftResult } from '../../src/shared/types';
 import { PROVIDER_KINDS } from '../../src/shared/types';
 import { buildDefaultWorkflowYaml, parseWorkflowYaml } from '../../src/shared/workflow';
 import type { DiscoveryBundle, GomindTasksService } from './gomind-tasks';
 import type { RelayManager } from './relay-manager';
-import { resolveProjectRoot } from './skills';
 import { execRemote, shellQuote } from './ssh';
 
-const NOTE_FILES = ['AGENTS.md', 'CLAUDE.md', 'orca.yaml'] as const;
+const NOTE_FILES = ['AGENTS.md', 'CLAUDE.md'] as const;
 const NOTE_BYTES = 6_000;
 
 function summaryFrom(parts: string[]): string | null {
@@ -114,44 +111,10 @@ fi
 `.trim();
 }
 
-async function readLocalNotes(root: string): Promise<string> {
-  const parts: string[] = [];
-  for (const name of NOTE_FILES) {
-    try {
-      const text = await fs.readFile(path.join(root, name), 'utf8');
-      const clipped = text.slice(0, NOTE_BYTES).trim();
-      if (clipped) parts.push(`<<<FILE ${name}>>>\n${clipped}\n<<<END>>>`);
-    } catch {
-      // That doc is not in this repository.
-    }
-  }
-  try {
-    const skills = path.join(root, '.agents', 'skills');
-    const names: string[] = [];
-    for (const name of await fs.readdir(skills)) {
-      const file = await fs.stat(path.join(skills, name, 'SKILL.md')).catch(() => null);
-      if (file?.isFile()) names.push(name);
-    }
-    names.sort();
-    if (names.length > 0) parts.push(`<<<SKILLS>>>\n${names.join('\n')}\n<<<END>>>`);
-  } catch {
-    // No skill directory.
-  }
-  return parts.join('\n');
-}
-
 /** Read-only workflow notes from the repository root. A missing repo returns an empty string. */
 export async function readRepoDraftNotes(project: ProjectConfig): Promise<string> {
-  const root = await resolveProjectRoot(project);
+  const root = project.repositoryPath?.trim();
   if (!root) return '';
-  if (!project.repositoryPath) {
-    try {
-      const rootStat = await fs.stat(root);
-      if (rootStat.isDirectory()) return readLocalNotes(root);
-    } catch {
-      // The checkout is on the project host.
-    }
-  }
   const res = await execRemote(project, remoteNotesScript(root), 20000);
   return res.ok ? res.stdout.trim() : '';
 }
@@ -228,18 +191,16 @@ Use the repository's naming convention for both creation and matching. Supported
 - workspaceLink.branchPattern generates the Git branch. Include a branch prefix only if documented.
 - workspaceLink.namePattern generates the workspace name. Use a single directory name without slashes.
 - workspaceCreate.enabled controls whether eligible tasks offer workspace creation.
-- workspaceCreate.provider should stay auto. Benri uses the Orca CLI when orca.yaml exists at the repository root and Git otherwise. Setting orca or git forces that provider. A failed Orca creation never falls back to Git.
-- workspaceCreate.worktreeRoot is the Git-only parent directory, absolute or relative to the checkout. Keep ../worktrees unless documented. Orca chooses its own location.
+- workspaceCreate.worktreeRoot is the parent directory for Git worktrees, absolute or relative to the checkout. Keep ../worktrees unless documented.
 - workspaceCreate.allowedStatuses lists the mapped open statuses in which this project starts or resumes work in a workspace (such as queued and active statuses). Follow repository rules and the lifecycle. Use [] and flag uncertainty if no start state is evident.
-- workspaceCreate.baseBranch overrides the starting branch. Keep null for Git HEAD or the Orca repository default.
-- workspaceCreate.runSetup controls Orca setup hooks. Keep true. Git ignores it.
+- workspaceCreate.baseBranch overrides the starting branch. Keep null for Git HEAD.
 - workspaceCreate.statusAfterCreate must stay null so Benri preserves the current status. A configured status from gomind.statuses would be applied after successful creation and before any skill runs. A skill can manage its own transitions.
 
 Optional agent launch
 - workspaceCreate.skill.enabled exposes the skill picker on creation and Run skill on existing workspaces.
 - workspaceCreate.skill.default preselects a directory name from the repository's <<<SKILLS>>> list. Each entry corresponds to .agents/skills/<name>/SKILL.md. Choose only a skill documented for starting tasks. Use null if absent or unclear. Never infer a skill from the collection name alone.
 - workspaceCreate.skill.arguments supplies the prompt text after the skill name when autoRun launches the skill. Run skill starts with empty arguments. Use one line of up to 4096 characters, without a command or skill name. Preserve {id} unless the skill's documented invocation calls for a different format.
-- workspaceCreate.skill.agent is the execution agent ID. Keep claude unless the repository specifies another. Git supports claude, codex and antigravity. Orca supports installed agent IDs. Accounts are selected in Benri.
+- workspaceCreate.skill.agent is the execution agent ID. Keep claude unless the repository specifies another. Supported agents are claude, codex and antigravity. Accounts are selected in Benri.
 - workspaceCreate.skill.autoRun must stay false. The primary button creates a workspace without launching an agent. Users can choose Create & run skill from the menu. Setting true requires an enabled skill with a default name and makes the primary button launch it on creation.
 
 Dashboard
@@ -345,7 +306,7 @@ export async function draftProjectWorkflowYaml(params: {
   }
 
   const repoNotes = await readRepoDraftNotes(project).catch(() => '');
-  const root = project.repositoryPath || project.orcaRepoPath;
+  const root = project.repositoryPath;
   const prompt = buildDraftPrompt(bundle, root, repoNotes);
   const runRes = await relayManager.runAccountPrompt({
     projectId: project.id,

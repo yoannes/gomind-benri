@@ -26,7 +26,7 @@ When the branch is ready, [publish with the Benri GitHub App](docs/shared-relay.
 
 ## What you need
 
-Connect to a Git checkout over **SSH** or **Tailscale**. You can monitor worktrees without a GoMind account, Orca or a container runtime. Add integrations as you need them.
+Connect to a Git checkout over **SSH** or **Tailscale**. You can monitor worktrees without a GoMind account or a container runtime. Add integrations as you need them.
 
 | To see or do this | What you need |
 | --- | --- |
@@ -35,7 +35,6 @@ Connect to a Git checkout over **SSH** or **Tailscale**. You can monitor worktre
 | Fetch, push or open a pull request on GitHub | [Connect the GitHub App](docs/shared-relay.md#connect-github) once per shared checkout. No GoMind account or personal access token is required. |
 | Run a sequence of agent skills | A connected relay, the project's skills, the agent CLIs used by the flow and [Bubblewrap on Linux](#protect-code-rules-on-linux) |
 | Inspect container health, resource usage, restarts, ports and live logs | Access to Docker or Podman on the server |
-| Follow Orca terminals, agents and listening ports | A running Orca environment with the project registered |
 | Link tasks to worktrees and create workspaces from tasks | A GoMind collection and a [task workflow](#map-a-projects-task-workflow) |
 
 ## Install on Apple Silicon
@@ -68,7 +67,7 @@ Open **Settings** next to **Auto-sync** at the bottom of the sidebar. Under **Ap
 To share one worktree and preview with trusted teammates, follow the [shared Linux relay setup](docs/shared-relay.md). Choose your server and enable **Share or join a Linux project**. The host picks the repository, adds teammates by SSH username and clicks **Set up project**. Setup needs no sudo or permission changes. Teammates select the shared project and click **Join project** using their own SSH login and Git identity. **Every member can use the host’s files and credentials, even outside the project.** Use a dedicated development VM with trusted teammates.
 
 1. Click **Add Your First Project**. Under **Project & server**, choose **SSH** or **Tailscale** and enter the connection details. You can use an SSH config alias or select a Tailscale peer.
-2. Under **Workspaces**, choose **Repository path** and enter the absolute path of the checkout on the server.
+2. Under **Workspaces**, enter the absolute path of the checkout on the server.
 3. Click **Test connection** to check the server and Git access. Once the test succeeds, click **Add project**. The dashboard lists linked worktrees on the next refresh.
 
 Here is a fictional SSH project. Replace these values with your own.
@@ -80,7 +79,9 @@ Here is a fictional SSH project. Replace these values with your own.
 | Username | `dev` |
 | Git repository on the server | `/srv/git/atlas` |
 
-Benri runs `git worktree list --porcelain -z` on each refresh. If you use Orca, choose **Workspaces → Orca projects** to select a registered project or monitor all of them. Use the remote CLI or a local environment paired with the same server. Benri also checks registered Git roots for external worktrees.
+Benri runs `git worktree list --porcelain -z` on each refresh. Each project tracks one repository, including worktrees created outside Benri.
+
+**Upgrading from Orca** — Benri reuses the saved checkout path for a remote project. If you used a paired environment or monitored multiple repositories, enter the server path under **Workspaces** and add a project for each additional repository. Existing Git worktrees remain available. Benri does not import external sessions or run Orca setup and archive hooks. Older `workspaceCreate.provider` and `runSetup` settings in `benri.yaml` have no effect.
 
 ## Manage code rules
 
@@ -226,7 +227,7 @@ This maps the ID to `webLogin` and the branch to `feature/webLogin`. The first c
 
 ## Create a workspace from a task
 
-In **Overview** or **Workspaces**, open **No workspace** and click **Create workspace** on an eligible task. If the project monitors all Orca repositories, choose a Git repository in the dropdown first.
+In **Overview** or **Workspaces**, open **No workspace** and click **Create workspace** on an eligible task.
 
 Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with a `todo` status and lowercase branch names.
 
@@ -237,11 +238,9 @@ workspaceLink:
 
 workspaceCreate:
   enabled: true
-  provider: auto
   worktreeRoot: ../worktrees
   allowedStatuses: [todo, in_progress]
   baseBranch: null
-  runSetup: true
   statusAfterCreate: null
   skill:
     enabled: true
@@ -251,19 +250,9 @@ workspaceCreate:
     autoRun: false
 ```
 
-The creation provider is independent of how Benri lists workspaces.
+Task `EX-110` creates branch `ex-110` at `/srv/git/worktrees/EX-110` for the example checkout above. The new branch starts at the checkout's `HEAD` unless you set `baseBranch`. Use an absolute or repository-relative `worktreeRoot` and a single directory name for `namePattern`. Benri leaves existing branches and directories untouched.
 
-| `provider` | Creation behavior |
-| --- | --- |
-| `auto` (default) | Check the selected repository root for `orca.yaml`. Use Orca when the file exists and Git otherwise. |
-| `git` | Always use native Git, even when `orca.yaml` exists. |
-| `orca` | Always use the Orca CLI, even without `orca.yaml`. |
-
-With Git, task `EX-110` creates branch `ex-110` at `/srv/git/worktrees/EX-110` for the example checkout above. The new branch starts at the checkout's `HEAD` unless you set `baseBranch`. Use an absolute or repository-relative `worktreeRoot` and a single directory name for `namePattern`. Benri leaves existing branches and directories untouched.
-
-With Orca, register the checkout in Orca on the server. Benri uses the repository's default base and location unless you specify `baseBranch` to change the base. The Orca CLI runs the configured setup hooks unless you set `runSetup: false`. If Orca is required and unavailable, creation stops with an error. Benri never retries with Git automatically.
-
-Both providers use `workspaceLink` to name the workspace and branch and to link the checkout back to its task after refresh.
+Benri uses `workspaceLink` to name the workspace and branch and to link the checkout back to its task after refresh.
 
 Use `allowedStatuses` to choose which open tasks offer the button, or set `enabled: false` to hide it. By default Benri keeps the current status. To change it after a confirmed creation, set `statusAfterCreate` to a value from `gomind.statuses`.
 
@@ -271,15 +260,14 @@ Use `allowedStatuses` to choose which open tasks offer the button, or set `enabl
 
 Open the arrow next to **Create workspace** and choose **Create & run skill…**. Pick a skill, agent and account, edit the arguments and review the prompt before starting. For an existing task workspace, choose **+ → Run skill** in the session bar or **Run skill** on its dashboard card. Both skip workspace creation and any configured status transition. Launching from **+** opens the new chat or terminal in a tab.
 
-After a confirmed launch, the picker remembers the skill, agent, account and runtime locally for this project, GoMind user and collection. Each new task gets fresh arguments from the workflow. Canceling or failing to start leaves the saved choices unchanged. Changing the project server or repository clears them. Automatic launches always use the workflow settings.
+After a confirmed launch, the picker remembers the skill, agent and account locally for this project, GoMind user and collection. Each new task gets fresh arguments from the workflow. Canceling or failing to start leaves the saved choices unchanged. Changing the project server or repository clears them. Automatic launches always use the workflow settings.
 
 Benri reads `.agents/skills/<name>/SKILL.md` in the selected repository on the project server. It verifies the workspace and branch, uses the existing workspace copy when available, and copies a missing skill directory with a local Git exclude entry. A skill can change files, run commands or update a task. Review the selected skill and its arguments before running it.
 
 Set `workspaceCreate.skill.default` to the skill directory name to preselect it when no saved choice is available. For example, `default: start-task` with `arguments: "{id_lower}"` produces `start-task ex-110` for EX-110. The arguments also support `{id}` and `{id_upper}`. Leave `statusAfterCreate: null` when the skill handles its own status changes or waits for setup. An explicit status transition runs before the agent starts.
 
 - With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true` and a default skill, it shows **Create & run** with the configured skill name. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
-- In **shared mode**, select your account under **AI providers** for each agent you use. Choose **Create & run skill…** to launch with your account through the shared relay. Server and Orca defaults are available only in personal mode.
-- **Orca default** can launch an installed agent when the connected relay confirms a macOS project server. On Linux, select the Benri runtime even for Orca worktrees so the relay can apply Bubblewrap.
+- In **shared mode**, select your account under **AI providers** for each agent you use. Choose **Create & run skill…** to launch with your account through the shared relay. Server defaults are available only in personal mode.
 - **Server default** uses the server's configuration for Claude, Codex or Antigravity. Choosing a Benri account uses that account's provider configuration. Linux launches require the relay. For a direct SSH launch on macOS, keep the desktop connected for the duration of the run.
 
 If startup fails, **Retry skill** targets the existing checkout. If prompt delivery is uncertain, inspect the workspace before sending another request. Benri never automatically repeats a launch.
@@ -365,9 +353,9 @@ Passing verification advances immediately. Missing evidence, ambiguous failures,
 
 Confirming removal closes the dialog and runs removal in the background while showing a progress notice and disabling actions on that workspace. If removal stops with an error, choose **Review options** on the notice to reopen the dialog with the error and your previous choices. If a removal is unconfirmed, check the workspace list before trying again.
 
-After a successful removal, Benri remembers **Run archive hooks**, **Delete local branch if merged** and **Force remove** on this device for the project and GoMind user. Canceling or failing to remove a workspace leaves the saved choices unchanged.
+After a successful removal, Benri remembers **Delete local branch if merged** and **Force remove** on this device for the project and GoMind user. Canceling or failing to remove a workspace leaves the saved choices unchanged.
 
-Review **Force remove** before confirming. It can discard uncommitted and untracked files. If an archive hook fails, the option to continue applies only to that removal.
+Review **Force remove** before confirming. It can discard uncommitted and untracked files. Linked containers keep running.
 
 ## Steer a running agent
 

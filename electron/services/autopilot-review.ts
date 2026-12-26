@@ -4,7 +4,7 @@ import type {
   AutopilotDependencyTarget,
 } from '../../src/shared/autopilot';
 import { parseRule, ruleDirectory } from '../../src/shared/code-rules';
-import type { OrcaWorkspaceInfo, ProjectConfig, ProviderKind } from '../../src/shared/types';
+import type { ProjectConfig, ProviderKind, WorkspaceInfo } from '../../src/shared/types';
 import { readRuleFiles } from './code-rule-files';
 
 export type PlanStep =
@@ -31,7 +31,7 @@ export interface ReviewScope {
 export async function reviewScope(
   project: ProjectConfig,
   repoRoot: string,
-  workspace: OrcaWorkspaceInfo,
+  workspace: WorkspaceInfo,
   yaml: string | null
 ): Promise<ReviewScope> {
   if (!workspace.branch) throw new Error('Check out a branch to run Code review.');

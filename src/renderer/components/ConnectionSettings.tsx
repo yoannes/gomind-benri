@@ -384,7 +384,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
       </div>
       <SharedRelaySettings settings={settings} />
       <button className="settings-next" type="button" onClick={() => setSection('workspaces')}>
-        <FolderGit2 size={16} /> Configure Git or Orca workspaces <ChevronRight size={15} />
+        <FolderGit2 size={16} /> Configure Git workspaces <ChevronRight size={15} />
       </button>
     </section>
   );

@@ -17,12 +17,12 @@ import {
   type GomindTaskComment,
   type GomindTaskInfo,
   type GomindUserInfo,
-  type OrcaWorkspaceInfo,
   type ProjectConfig,
   type ProviderKind,
   providerLabel,
   type WorkflowConfig,
   type WorkspaceGitSummary,
+  type WorkspaceInfo,
 } from '../../src/shared/types';
 import { findChildTasks, findParentTask, matchTaskToWorkspace } from '../../src/shared/workflow';
 import type { GomindAuthService } from './gomind-auth';
@@ -58,7 +58,7 @@ interface Services {
 
 interface Target {
   project: ProjectConfig;
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   task: GomindTaskInfo;
   tasks: GomindTaskInfo[];
   config: WorkflowConfig;

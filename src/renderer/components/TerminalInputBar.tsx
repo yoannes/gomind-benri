@@ -60,7 +60,7 @@ export function TerminalInputBar({ field, projectId, handle, subId, unavailable,
   const [composition, setComposition] = useState('');
   const disabled = !!unavailable || !subId;
 
-  // Serialize writes and batch consecutive keystrokes while Orca is responding.
+  // Serialize writes and batch consecutive keystrokes while the relay is responding.
   // A buffer belongs to one live subscription only. Never replay it on reconnect.
   const buffer = useRef<{ queue: TerminalInput[]; writing: boolean }>({
     queue: [],
@@ -293,7 +293,7 @@ export function TerminalInputBar({ field, projectId, handle, subId, unavailable,
         <input
           ref={field}
           aria-label={direct ? 'Direct terminal input' : 'Terminal command'}
-          title="Input is passed to the Orca CLI. Use Open in Orca for passwords and secrets."
+          title="Input goes to the running terminal. Avoid entering secrets."
           placeholder={
             unavailable ||
             (direct ? 'Typing directly in the terminal…' : 'Type a command or reply…')

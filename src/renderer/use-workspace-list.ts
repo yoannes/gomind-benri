@@ -3,12 +3,12 @@ import type {
   ContainerInfo,
   GomindAuthStatus,
   GomindTaskInfo,
-  OrcaWorkspaceInfo,
   ProjectConfig,
   ProjectSnapshot,
   ProjectTasksSnapshot,
   WorkspaceAttentionKind,
   WorkspaceGroupBy,
+  WorkspaceInfo,
 } from '../shared/types';
 import {
   allConfiguredStatuses,
@@ -23,22 +23,22 @@ function normWorkspacePath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
 }
 
-export function isRootWorkspace(workspace: OrcaWorkspaceInfo, project: ProjectConfig | null) {
-  const root = normWorkspacePath(project?.repositoryPath || project?.orcaRepoPath);
+export function isRootWorkspace(workspace: WorkspaceInfo, project: ProjectConfig | null) {
+  const root = normWorkspacePath(project?.repositoryPath);
   return (
     Boolean(workspace.isMainWorktree) ||
     (Boolean(root) && normWorkspacePath(workspace.path) === root)
   );
 }
 
-export function workspaceTask(workspace: OrcaWorkspaceInfo, tasks: ProjectTasksSnapshot | null) {
+export function workspaceTask(workspace: WorkspaceInfo, tasks: ProjectTasksSnapshot | null) {
   const config = tasks?.config;
   if (!config) return null;
   return tasks.tasks.find((task) => matchTaskToWorkspace(task, workspace, config)) ?? null;
 }
 
 export interface EnrichedWorkspace {
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   task: GomindTaskInfo | null;
   attention: WorkspaceAttentionInfo;
   isMine: boolean;
@@ -174,7 +174,6 @@ interface WorkspaceFilters {
   nowMs: number;
   selectedGomindUser: GomindAuthStatus['user'] | null;
   showRoot: boolean;
-  direct: boolean;
   statusFilter: string;
   query: string;
   assigneeFilter: string;
@@ -189,7 +188,6 @@ export function useWorkspaceList({
   nowMs,
   selectedGomindUser,
   showRoot,
-  direct,
   statusFilter,
   query,
   assigneeFilter,
@@ -223,11 +221,9 @@ export function useWorkspaceList({
 
   const tasksWithoutWorkspace = useMemo(() => {
     if (!snapshot || !tasksSnap?.config || !tasksSnap.fetchedAt) return [];
-    const { worktreeListAvailable, running } = snapshot.orcaRuntime;
-    if (direct ? snapshot.gitWorktrees?.error !== null : !(worktreeListAvailable ?? running))
-      return [];
+    if (snapshot.gitWorktrees?.error !== null) return [];
     return getOpenTasksWithoutWorkspace(tasksSnap.tasks, snapshot.workspaces, tasksSnap.config);
-  }, [snapshot, tasksSnap, direct]);
+  }, [snapshot, tasksSnap]);
 
   const matchesStatusAndQuery = useMemo(() => {
     return ({ workspace: ws, task }: EnrichedWorkspace) => {

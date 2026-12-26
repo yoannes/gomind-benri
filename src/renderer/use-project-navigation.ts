@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { OrcaWorkspaceInfo, ProjectConfig, WorkspaceAttentionKind } from '../shared/types';
+import type { ProjectConfig, WorkspaceAttentionKind, WorkspaceInfo } from '../shared/types';
 import { isRootWorkspace } from './use-workspace-list';
 import { forgetWorkspaceChoices } from './workspace-preferences';
 
@@ -105,7 +105,7 @@ export function useProjectNavigation(projects: ProjectConfig[]) {
     if (!selectedProject && (selectedId || projects.length)) selectProject(projects[0]?.id ?? null);
   }, [projects, selectedId, selectedProject, selectProject]);
 
-  function revealWorkspace(project: ProjectConfig, workspace: OrcaWorkspaceInfo, visible: boolean) {
+  function revealWorkspace(project: ProjectConfig, workspace: WorkspaceInfo, visible: boolean) {
     setSelectedId(project.id);
     setWorkspaceTarget({ id: workspace.id });
     if (activeTab !== 'overview') setActiveTab('workspaces');

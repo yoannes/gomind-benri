@@ -1,22 +1,20 @@
 import type {
+  AgentInfo,
   GomindTaskInfo,
   GomindUserInfo,
-  OrcaAgentInfo,
-  OrcaWorkspaceInfo,
   ProjectChatStartRequest,
   ProjectConfig,
-  ProjectSnapshot,
   ProviderKind,
   WorkflowConfig,
   WorkspaceAgentCreateResult,
+  WorkspaceInfo,
 } from '../../src/shared/types';
 import { providerLabel } from '../../src/shared/types';
-import { matchTaskToWorkspace, workspaceProvider } from '../../src/shared/workflow';
+import { matchTaskToWorkspace } from '../../src/shared/workflow';
 import { createNamedGitWorktree, inspectGitRepository } from './git-worktrees';
 import type { GomindAuthService } from './gomind-auth';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
-import { createNamedOrcaWorktree, listOrcaRepos } from './orca';
 import type { HostToolCall, HostToolResult, RelayManager } from './relay-manager';
 import { isCliAgent, verifyAgentAccount } from './skill-agents';
 import type { TaskWorkspaceService } from './task-workspace';
@@ -123,13 +121,9 @@ function buildSystemPrompt(params: {
   ].join('\n');
 }
 
-function resolveRootCheckout(project: ProjectConfig, snapshot?: ProjectSnapshot): string | null {
-  const configured = normPath(project.repositoryPath || project.orcaRepoPath);
-  if (configured.startsWith('/')) return configured;
-  const mainWs = snapshot?.workspaces.find((ws) => ws.isMainWorktree && ws.path.startsWith('/'));
-  if (mainWs) return normPath(mainWs.path);
-  const firstWs = snapshot?.workspaces.find((ws) => ws.path.startsWith('/'));
-  return firstWs ? normPath(firstWs.path) : null;
+function resolveRootCheckout(project: ProjectConfig): string | null {
+  const configured = normPath(project.repositoryPath);
+  return configured.startsWith('/') ? configured : null;
 }
 
 function deriveWorktreeName(branch: string, explicitName: string): string {
@@ -142,10 +136,7 @@ function deriveWorktreeName(branch: string, explicitName: string): string {
   return slug.slice(0, 80);
 }
 
-function workspaceSummary(
-  ws: OrcaWorkspaceInfo,
-  task: GomindTaskInfo | null
-): Record<string, unknown> {
+function workspaceSummary(ws: WorkspaceInfo, task: GomindTaskInfo | null): Record<string, unknown> {
   return {
     id: ws.id,
     name: ws.name,
@@ -170,9 +161,9 @@ function workspaceSummary(
 }
 
 function matchWorkspaceForRemoval(
-  workspaces: OrcaWorkspaceInfo[],
+  workspaces: WorkspaceInfo[],
   params: Record<string, unknown>
-): { ok: true; workspace: OrcaWorkspaceInfo } | { ok: false; error: string } {
+): { ok: true; workspace: WorkspaceInfo } | { ok: false; error: string } {
   const workspaceId = trimString(params.workspaceId);
   if (workspaceId) {
     const found = workspaces.find((ws) => ws.id === workspaceId);
@@ -234,7 +225,7 @@ function buildStartedAgent(
   rootPath: string,
   title: string,
   prompt: string
-): OrcaAgentInfo {
+): AgentInfo {
   const now = Date.now() / 1000;
   return {
     sessionId,
@@ -277,7 +268,7 @@ export class ProjectChatService {
     if (!project) return null;
     const snap = this.deps.monitor.getAllSnapshots()[projectId];
     const cached = snap?.projectChats?.find((chat) => chat.sessionId === sessionId);
-    let agent: OrcaAgentInfo | undefined = cached;
+    let agent: AgentInfo | undefined = cached;
     if (!agent) {
       const listed = await this.deps.relay
         .listBenriSessions(projectId, { activeOnly: false })
@@ -308,12 +299,11 @@ export class ProjectChatService {
     if (project.sharedRelay && !accountId) {
       return { ok: false, error: 'Select an AI provider account to start a shared project chat.' };
     }
-    const snapshot = this.deps.monitor.getAllSnapshots()[projectId];
-    const rootPath = resolveRootCheckout(project, snapshot);
+    const rootPath = resolveRootCheckout(project);
     if (!rootPath) {
       return {
         ok: false,
-        error: 'Configure a Git repository or Orca project in Settings → Workspaces first.',
+        error: 'Configure a Git repository in Settings → Workspaces first.',
       };
     }
     return { ok: true, project, rootPath };
@@ -444,7 +434,6 @@ export class ProjectChatService {
       const result = await this.deps.taskWorkspaces.create({
         projectId: project.id,
         taskId,
-        repoId: project.repositoryPath ? undefined : project.orcaRepoId,
       });
       if (!result.ok) return { ok: false, error: result.error };
       void this.deps.tasks.syncProject(project).catch(() => {});
@@ -483,7 +472,7 @@ export class ProjectChatService {
         },
       };
     }
-    const root = resolveRootCheckout(project, snapshot);
+    const root = resolveRootCheckout(project);
     if (!root) {
       return { ok: false, error: 'Set a repository path in Settings → Workspaces first.' };
     }
@@ -493,7 +482,7 @@ export class ProjectChatService {
     const baseBranch = trimString(params.baseBranch) || config?.workspaceCreate.baseBranch || null;
 
     try {
-      const created = await this.createWorktreeOnProvider(project, root, config, {
+      const created = await this.createWorktree(project, root, config, {
         name,
         branch,
         baseBranch,
@@ -519,46 +508,22 @@ export class ProjectChatService {
     }
   }
 
-  private async createWorktreeOnProvider(
+  private async createWorktree(
     project: ProjectConfig,
     root: string,
     config: WorkflowConfig | null,
     spec: { name: string; branch: string; baseBranch: string | null }
   ): Promise<{ ok: true; path: string | null } | { ok: false; error: string }> {
-    const git = await inspectGitRepository(project, root, project.orcaRepoId);
-    const provider = config
-      ? workspaceProvider(config, git.hasOrcaConfig)
-      : git.hasOrcaConfig
-        ? 'orca'
-        : 'git';
-    if (provider === 'orca') {
-      const repoId = await this.resolveOrcaRepoId(project, git.root);
-      const res = await createNamedOrcaWorktree(project, repoId, {
-        name: spec.name,
-        branch: spec.branch,
-        baseBranch: spec.baseBranch,
-        runSetup: config?.workspaceCreate.runSetup ?? true,
-      });
-      return res.ok ? { ok: true, path: null } : res;
+    const git = await inspectGitRepository(project, root);
+    if (this.deps.getProject(project.id)?.updatedAt !== project.updatedAt) {
+      return { ok: false, error: 'Project settings changed. Check the repository and try again.' };
     }
     return createNamedGitWorktree(project, git.root, {
       name: spec.name,
       branch: spec.branch,
       worktreeRoot: config?.workspaceCreate.worktreeRoot ?? '..',
       baseBranch: spec.baseBranch,
-      provider: config?.workspaceCreate.provider ?? 'auto',
     });
-  }
-
-  private async resolveOrcaRepoId(project: ProjectConfig, root: string): Promise<string> {
-    if (project.orcaRepoId) return project.orcaRepoId;
-    const { repos, error } = await listOrcaRepos(project);
-    if (error) throw new Error(error);
-    const match = repos.find(
-      (repo) => repo.kind === 'git' && normPath(repo.path) === normPath(root)
-    );
-    if (!match) throw new Error('Select the Orca repository in Settings → Workspaces.');
-    return match.id;
   }
 
   private async removeWorkspace(
@@ -573,7 +538,6 @@ export class ProjectChatService {
       workspaceId: matched.workspace.id,
       deleteBranch: Boolean(params.deleteBranch),
       force: Boolean(params.force),
-      runHooks: params.runHooks !== false,
     });
     if (!res.ok) return { ok: false, error: res.error };
     return {

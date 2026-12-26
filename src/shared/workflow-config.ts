@@ -318,9 +318,14 @@ function parseWorkspaceCreation(
   legacyStatuses: boolean
 ): WorkflowConfig['workspaceCreate'] {
   const create = optionsMap(raw, 'workspaceCreate');
-  const provider = create.provider === undefined ? 'auto' : create.provider;
-  if (provider !== 'auto' && provider !== 'orca' && provider !== 'git') {
-    throw new WorkflowError('workspaceCreate.provider must be auto, orca or git.');
+  // Older workflows included a provider and setup hook flag. Worktrees now use Git.
+  if (
+    create.provider !== undefined &&
+    create.provider !== 'auto' &&
+    create.provider !== 'git' &&
+    create.provider !== 'orca'
+  ) {
+    throw new WorkflowError('Remove the unsupported workspaceCreate.provider setting.');
   }
   const worktreeRoot =
     create.worktreeRoot === undefined ? '../worktrees' : asString(create.worktreeRoot);
@@ -332,10 +337,8 @@ function parseWorkspaceCreation(
   checkFlags(create, 'workspaceCreate', ['enabled', 'runSetup']);
   return {
     enabled: create.enabled !== false,
-    provider,
     worktreeRoot,
     baseBranch: asString(create.baseBranch) || null,
-    runSetup: create.runSetup !== false,
     ...parseCreationStatuses(create, statuses, legacyStatuses),
     skill: parseSkillOptions(create.skill),
   };

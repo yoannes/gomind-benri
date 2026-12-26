@@ -37,8 +37,8 @@ export function WorkspaceNotices({
   );
 }
 
-function removalTitle({ result, runHooks }: WorkspaceRemovalNotice) {
-  if (!result) return runHooks ? 'Running archive hooks & removing…' : 'Removing workspace…';
+function removalTitle({ result }: WorkspaceRemovalNotice) {
+  if (!result) return 'Removing workspace…';
   if (!result.ok) {
     return result.code === 'unconfirmed' ? 'Removal unconfirmed' : 'Workspace removal stopped';
   }

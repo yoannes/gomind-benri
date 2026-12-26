@@ -1,10 +1,10 @@
 import type { AutopilotRunInfo } from '../../src/shared/autopilot';
-import type { OrcaAgentInfo, OrcaTerminalInfo, ProjectSnapshot } from '../../src/shared/types';
+import type { AgentInfo, ProjectSnapshot, TerminalInfo } from '../../src/shared/types';
 
 export interface BenriSessions {
   ok: boolean;
-  agents: OrcaAgentInfo[];
-  terminals: OrcaTerminalInfo[];
+  agents: AgentInfo[];
+  terminals: TerminalInfo[];
 }
 
 export interface AutopilotRunsList {
@@ -41,16 +41,16 @@ export function mergeAutopilotRuns(
   return projectRuns;
 }
 
-function hasSessionId(agents: OrcaAgentInfo[], sessionId: string | null): boolean {
+function hasSessionId(agents: AgentInfo[], sessionId: string | null): boolean {
   return Boolean(sessionId && agents.some((existing) => existing.sessionId === sessionId));
 }
 
 function mergeAgents(
   target: SessionTarget,
   byPath: Map<string, ProjectSnapshot['workspaces'][number]>,
-  agents: OrcaAgentInfo[]
+  agents: AgentInfo[]
 ) {
-  const projectChats: OrcaAgentInfo[] = [];
+  const projectChats: AgentInfo[] = [];
   for (const agent of agents) {
     if (agent.archived) continue;
     const ws = byPath.get(normPath(agent.worktreePath));
@@ -85,7 +85,7 @@ export function mergeSessions(target: SessionTarget, benriSessions: BenriSession
  * to the full poll.
  */
 function liveKey(snapshot: SessionTarget & Pick<ProjectSnapshot, 'autopilotRuns'>): string {
-  const terminals = (items: OrcaTerminalInfo[]) =>
+  const terminals = (items: TerminalInfo[]) =>
     items
       .map(({ preview: _preview, createdAt: _createdAt, updatedAt: _updatedAt, ...rest }) => rest)
       .sort((a, b) => a.handle.localeCompare(b.handle));
@@ -104,7 +104,7 @@ function liveKey(snapshot: SessionTarget & Pick<ProjectSnapshot, 'autopilotRuns'
 
 /**
  * Replaces the relay-owned parts of a snapshot (Benri agents, Benri terminals
- * and Autopilot runs) with a fresh listing and keeps Orca and Git data. A
+ * and Autopilot runs) with a fresh listing and keeps Git and CLI data. A
  * failed listing keeps the previous value for that part. Returns null when
  * nothing visible changed.
  */

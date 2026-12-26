@@ -13,11 +13,11 @@ import {
 } from '../../shared/autopilot';
 import {
   type GomindTaskInfo,
-  type OrcaWorkspaceInfo,
   type ProjectConfig,
   type ProjectTasksSnapshot,
   type ProviderKind,
   providerLabel,
+  type WorkspaceInfo,
 } from '../../shared/types';
 import { matchTaskToWorkspace } from '../../shared/workflow';
 import { AutopilotAccountPicker } from './AutopilotAccountPicker';
@@ -26,8 +26,8 @@ import './autopilot.css';
 
 interface Props {
   project: ProjectConfig;
-  workspace: OrcaWorkspaceInfo;
-  workspaces: OrcaWorkspaceInfo[];
+  workspace: WorkspaceInfo;
+  workspaces: WorkspaceInfo[];
   task?: GomindTaskInfo | null;
   tasksSnap?: ProjectTasksSnapshot | null;
   configSnap: AutopilotConfigSnapshot | null;
@@ -44,7 +44,7 @@ function accountDisplay(project: ProjectConfig, harness: ProviderKind): string {
   return project[`${harness}AccountLabel`] || 'Benri account';
 }
 
-function workspaceLiveStatus(ws: OrcaWorkspaceInfo): string {
+function workspaceLiveStatus(ws: WorkspaceInfo): string {
   if (ws.autopilot && !ws.autopilot.archived) {
     if (ws.autopilot.status === 'running') {
       return `Autopilot ${(ws.autopilot.currentStepIndex ?? 0) + 1}/${ws.autopilot.steps.length}`;
@@ -68,9 +68,9 @@ interface AutoDepResolution {
 function matchDependencyWorkspace(
   depId: string,
   depTask: GomindTaskInfo | undefined,
-  otherWorkspaces: OrcaWorkspaceInfo[],
+  otherWorkspaces: WorkspaceInfo[],
   config: ProjectTasksSnapshot['config']
-): OrcaWorkspaceInfo | undefined {
+): WorkspaceInfo | undefined {
   if (config) {
     return otherWorkspaces.find((ws) =>
       matchTaskToWorkspace({ id: depTask?.id ?? depId }, ws, config)
@@ -93,7 +93,7 @@ function unresolvedDepNote(depId: string, depTask: GomindTaskInfo | undefined): 
 
 function resolveAutoDependencies(
   task: GomindTaskInfo | null | undefined,
-  workspaces: OrcaWorkspaceInfo[],
+  workspaces: WorkspaceInfo[],
   tasksSnap: ProjectTasksSnapshot | null | undefined,
   selfWorkspaceId: string
 ): AutoDepResolution {
@@ -128,7 +128,7 @@ function WorkspaceDependencyPicker({
   onChange,
 }: {
   selectedIds: string[];
-  candidates: OrcaWorkspaceInfo[];
+  candidates: WorkspaceInfo[];
   disabled: boolean;
   loading?: boolean;
   notes?: string[];
@@ -139,7 +139,7 @@ function WorkspaceDependencyPicker({
   const available = candidates.filter((ws) => !selectedIds.includes(ws.id));
   const selected = selectedIds
     .map((wsId) => candidates.find((ws) => ws.id === wsId))
-    .filter((ws): ws is OrcaWorkspaceInfo => Boolean(ws));
+    .filter((ws): ws is WorkspaceInfo => Boolean(ws));
   const hint = notes && notes.length > 0 ? notes.join(' · ') : statusHint;
 
   return (
@@ -194,7 +194,7 @@ function WorkspaceDependencyPicker({
   );
 }
 
-function matchPinnedWorkspace(target: string, candidates: OrcaWorkspaceInfo[]): string[] {
+function matchPinnedWorkspace(target: string, candidates: WorkspaceInfo[]): string[] {
   const needle = target.trim().toLowerCase();
   if (!needle) return [];
   const exact = candidates.find(
@@ -207,7 +207,7 @@ function matchPinnedWorkspace(target: string, candidates: OrcaWorkspaceInfo[]): 
 function initialStepDepsForFlow(
   flow: AutopilotFlow | null,
   autoWorkspaceIds: string[],
-  candidates: OrcaWorkspaceInfo[]
+  candidates: WorkspaceInfo[]
 ): Record<number, string[]> {
   if (!flow) return {};
   const map: Record<number, string[]> = {};
@@ -236,7 +236,7 @@ function DependOnLaunchItem({
   step: Extract<AutopilotStep, { type: 'depend_on' }>;
   displayNumber: number;
   selectedDepIds: string[];
-  candidates: OrcaWorkspaceInfo[];
+  candidates: WorkspaceInfo[];
   autoNotes: string[];
   depLoading: boolean;
   depStatusHint: string | null;
@@ -311,7 +311,7 @@ function LaunchStepItem({
   depBranch: string | null;
   override: string | undefined;
   selectedDepIds: string[];
-  candidates: OrcaWorkspaceInfo[];
+  candidates: WorkspaceInfo[];
   autoNotes: string[];
   depLoading: boolean;
   depStatusHint: string | null;
@@ -397,7 +397,7 @@ function LaunchStepItem({
   );
 }
 
-function firstBranchFor(ids: string[], candidates: OrcaWorkspaceInfo[]): string | null {
+function firstBranchFor(ids: string[], candidates: WorkspaceInfo[]): string | null {
   for (const id of ids) {
     const branch = candidates.find((ws) => ws.id === id)?.branch;
     if (branch) return branch;
@@ -516,7 +516,7 @@ function AutoPreWaitRow({
   autoMatched: boolean;
   depLoading: boolean;
   depStatusHint: string | null;
-  candidates: OrcaWorkspaceInfo[];
+  candidates: WorkspaceInfo[];
   autoNotes: string[];
   submitting: boolean;
   onRefreshDeps: () => void;
@@ -612,7 +612,7 @@ function LaunchSequenceList({
   depStatusHint: string | null;
   overrides: Record<number, string>;
   stepDeps: Record<number, string[]>;
-  candidates: OrcaWorkspaceInfo[];
+  candidates: WorkspaceInfo[];
   autoNotes: string[];
   submitting: boolean;
   hasWorkSteps: boolean;

@@ -99,7 +99,7 @@ export function App() {
             <h2>Monitor Your Software Factory</h2>
             <p>
               Connect to remote build servers over SSH or Tailscale to track container health, Git
-              worktrees, and optional Orca terminals and agents from one dashboard.
+              worktrees, terminals, and agents from one dashboard.
             </p>
             <button
               type="button"

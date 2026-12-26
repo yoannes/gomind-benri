@@ -11,16 +11,16 @@ import {
 import { useEffect, useId, useRef, useState } from 'react';
 import type { AutopilotConfigSnapshot, AutopilotRunInfo } from '../../shared/autopilot';
 import {
+  type AgentInfo,
   type GomindTaskInfo,
-  type OrcaAgentInfo,
-  type OrcaTerminalInfo,
-  type OrcaWorkspaceInfo,
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProjectTasksSnapshot,
   providerLabel,
   type SkillSelection,
+  type TerminalInfo,
   type WorkspaceAgentCatalogResult,
+  type WorkspaceInfo,
 } from '../../shared/types';
 import { readAgentChoice, rememberAgentChoice } from '../workspace-preferences';
 import { AutopilotLaunchForm } from './AutopilotLaunchForm';
@@ -38,7 +38,7 @@ import './workspace-launcher.css';
 export interface WorkspaceLaunchTarget {
   projectId: string;
   kind: 'terminal' | 'agent' | 'autopilot';
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   task?: GomindTaskInfo | null;
 }
 
@@ -46,13 +46,13 @@ interface Props {
   target: WorkspaceLaunchTarget;
   skill: SkillLaunch | null;
   autopilotConfig: AutopilotConfigSnapshot | null;
-  workspaces: OrcaWorkspaceInfo[];
+  workspaces: WorkspaceInfo[];
   tasksSnap: ProjectTasksSnapshot | null;
   project: ProjectConfig;
   agentChoiceKey: string;
   relayConnected: boolean;
   onClose: () => void;
-  onOpened: (session: OrcaTerminalInfo | OrcaAgentInfo) => void;
+  onOpened: (session: TerminalInfo | AgentInfo) => void;
   onOpenedAutopilot: (run: AutopilotRunInfo) => void;
   onManageAutopilot: () => void;
 }
@@ -148,8 +148,6 @@ export function WorkspaceLauncher({
         setCatalog({
           ok: false,
           benriAgents: [],
-          orcaAgents: [],
-          orcaAvailable: false,
           error: err instanceof Error ? err.message : String(err),
         });
       })

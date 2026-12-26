@@ -10,10 +10,10 @@ import {
 import { useMemo } from 'react';
 import type {
   GomindTaskInfo,
-  OrcaWorkspaceInfo,
   ProjectConfig,
   ProjectSnapshot,
   ProjectTasksSnapshot,
+  WorkspaceInfo,
 } from '../../shared/types';
 import { findParentTask, taskWorkspaceNames } from '../../shared/workflow';
 import { needsRelayUpdate, relayUpdateLabel } from '../relay-update';
@@ -27,7 +27,7 @@ import { ProjectHealthDot } from './StatusBadge';
 import type { Creation } from './use-workspace-creation';
 import './project-sidebar.css';
 
-function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; direct: boolean }) {
+function ProjectMetrics({ snap }: { snap: ProjectSnapshot | undefined }) {
   const { wsCount, containerOk, containerTotal, termCount } = projectMetrics(snap);
   const relayUpdate = snap?.relay && needsRelayUpdate(snap.relay) ? snap.relay : null;
 
@@ -37,13 +37,13 @@ function ProjectMetrics({ snap, direct }: { snap: ProjectSnapshot | undefined; d
         <FolderGit2 size={11} />
         {snap ? wsCount : '—'}
       </span>
-      {(!direct || termCount > 0) && (
+      {termCount > 0 && (
         <span className="project-metric-pill" title="Terminals">
           <TerminalIcon size={11} />
           {snap ? termCount : '—'}
         </span>
       )}
-      {(!direct || snap?.containerRuntime.runtime || snap?.containerRuntime.available) && (
+      {(snap?.containerRuntime.runtime || snap?.containerRuntime.available) && (
         <span className="project-metric-pill" title="Healthy / Total Containers">
           <Box size={11} />
           {snap ? `${containerOk}/${containerTotal}` : '—'}
@@ -103,7 +103,7 @@ type SidebarState = Pick<
 };
 
 interface SidebarWorkspaceEntry {
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   taskId: string | null;
   displayName: string;
   parentId?: string;
@@ -244,7 +244,7 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
             </span>
           </span>
           <span className="project-addr">{address}</span>
-          <ProjectMetrics snap={snapshot} direct={Boolean(project.repositoryPath)} />
+          <ProjectMetrics snap={snapshot} />
         </button>
         <ProjectMenu
           project={project}

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
-import type { OrcaWorkspaceInfo, ProjectConfig, ProjectSnapshot } from '../shared/types';
+import type { ProjectConfig, ProjectSnapshot, WorkspaceInfo } from '../shared/types';
 import { autopilotRow, projectSessions, type SessionRow, sessionRow } from './workspace-sessions';
 
 interface TabState {
@@ -29,7 +29,7 @@ export function activateSession(tabs: TabState, row: SessionRow): TabState {
   };
 }
 
-export function selectWorkspaceTabs(tabs: TabState, workspace: OrcaWorkspaceInfo): TabState {
+export function selectWorkspaceTabs(tabs: TabState, workspace: WorkspaceInfo): TabState {
   return { ...tabs, view: { workspaceId: workspace.id, selected: null } };
 }
 
@@ -125,7 +125,7 @@ export function useSessionTabs(
     });
   }
 
-  function selectWorkspace(owner: ProjectConfig, workspace: OrcaWorkspaceInfo) {
+  function selectWorkspace(owner: ProjectConfig, workspace: WorkspaceInfo) {
     const key = scopeFor(owner);
     setState((prev) => selectWorkspaceTabs(prev.scope === key ? prev : emptyTabs(key), workspace));
   }

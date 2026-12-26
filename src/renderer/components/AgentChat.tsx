@@ -3,7 +3,6 @@
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
   CircleAlert,
   LoaderCircle,
   MessageSquareText,
@@ -11,13 +10,13 @@ import {
   Play,
   Square,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type {
+  AgentInfo,
   AgentState,
   AgentTranscriptEntry,
   ClaudeUsageLimit,
-  OrcaAgentInfo,
 } from '../../shared/types';
 import { ChatComposerEditor, type ChatComposerHandle } from './ChatComposerEditor';
 import { ChatRequests } from './ChatRequests';
@@ -33,7 +32,7 @@ import './agent-chat.css';
 
 interface Props {
   projectId: string;
-  agent: OrcaAgentInfo;
+  agent: AgentInfo;
   active: boolean;
   actionsHost: HTMLElement | null;
   state: AgentState;
@@ -88,7 +87,7 @@ function LiveToggle({
   );
 }
 
-function mcpTarget(agent: OrcaAgentInfo, available: boolean) {
+function mcpTarget(agent: AgentInfo, available: boolean) {
   return available &&
     agent.source === 'benri' &&
     agent.agentType === 'claude' &&
@@ -126,10 +125,8 @@ export function AgentChat({
   const { list, trackPosition, inspectActivity, showJump, jumpToLatest } = useChatScroll(active);
   const input = useRef<ChatComposerHandle>(null);
   const mcpPanel = useRef<McpPanelHandle>(null);
-  const [sendNow, setSendNow] = useState(false);
   const { sessionId } = agent;
   const turn = useAgentTurn(projectId, sessionId, turnId);
-  const isBenri = agent.source === 'benri' || Boolean(sessionId?.startsWith('benri-agent-'));
   const isPrivateReadOnly = Boolean(readOnly ?? agent.readOnly);
   const resumeId = providerSessionId ?? agent.providerSessionId ?? null;
   const provider = agent.agentType?.toLowerCase();
@@ -138,19 +135,15 @@ export function AgentChat({
   const waiting = pending.length > 0;
   const working = !waiting && state === 'working';
   const waitingForRetry = usageLimit?.retryAtMs != null;
-  const queue = waiting || (working && !sendNow);
+  const queue = waiting || working;
   const sendLabel = queue ? 'Queue message' : 'Send message';
   const writable =
-    !isPrivateReadOnly &&
-    agent.kind === 'chat' &&
-    !!sessionId &&
-    (isBenri ? working || Boolean(resumeId) : state !== 'exited');
+    !isPrivateReadOnly && agent.kind === 'chat' && !!sessionId && (working || Boolean(resumeId));
   const connected = active && writable && !error && live && !loading;
   const ready = connected && !draft.sending && !turn.busy && !!draft.text.trim();
   const mcp = useMemo(
-    () =>
-      isBenri && provider === 'claude' && agent.kind === 'chat' ? splitMcpHistory(entries) : null,
-    [agent.kind, entries, isBenri, provider]
+    () => (provider === 'claude' && agent.kind === 'chat' ? splitMcpHistory(entries) : null),
+    [agent.kind, entries, provider]
   );
   const history = mcp?.history ?? entries;
   const mcpSessionId = mcpTarget(agent, writable);
@@ -159,10 +152,6 @@ export function AgentChat({
   useLayoutEffect(() => {
     if (active && writable) input.current?.focus();
   }, [active, writable]);
-
-  useEffect(() => {
-    if (!working) setSendNow(false);
-  }, [working]);
 
   const submit = async () => {
     if (!ready || !sessionId) return;
@@ -181,10 +170,8 @@ export function AgentChat({
         projectId,
         sessionId,
         text,
-        now: working && sendNow,
       });
       onDraft({ type: 'receipt', id, result });
-      if (result.ok) setSendNow(false);
     } catch {
       onDraft({
         type: 'receipt',
@@ -242,30 +229,11 @@ export function AgentChat({
 
   function renderDelivery() {
     return (
-      <>
-        {working && !isBenri ? (
-          <label className="chat-delivery">
-            <select
-              aria-label="Delivery while the agent is working"
-              value={sendNow ? 'now' : 'queue'}
-              onChange={(event) => setSendNow(event.target.value === 'now')}
-              disabled={!!draft.sending}
-            >
-              <option value="queue">Queue after reply</option>
-              <option value="now">Send now</option>
-            </select>
-            <ChevronDown size={13} />
-          </label>
-        ) : (
-          <span className="chat-state">
-            {name}
-            {waitingForRetry
-              ? ' · Waiting to retry'
-              : stateLabels[state] && ` · ${stateLabels[state]}`}
-            {isBenri && working ? ' · Messages queue after turn' : ''}
-          </span>
-        )}
-      </>
+      <span className="chat-state">
+        {name}
+        {waitingForRetry ? ' · Waiting to retry' : stateLabels[state] && ` · ${stateLabels[state]}`}
+        {working ? ' · Messages queue after turn' : ''}
+      </span>
     );
   }
 
@@ -298,7 +266,7 @@ export function AgentChat({
   function readOnlyReason() {
     if (agent.kind === 'terminal') return 'Terminal transcript';
     if (isPrivateReadOnly) return "Another user's private account";
-    return isBenri ? 'No resumable session ID reported' : 'Session unavailable';
+    return 'No resumable session ID reported';
   }
 
   function renderMcpPanel() {
@@ -332,15 +300,12 @@ export function AgentChat({
   }
 
   function renderFooter() {
-    const canSteer = connected && isBenri && working && !agent.archived && !!turnId;
+    const canSteer = connected && working && !agent.archived && !!turnId;
     return (
       <footer className="chat-foot">
         <ChatRequests
-          projectId={projectId}
-          sessionId={connected && !isBenri ? sessionId : null}
           entries={pending}
           draft={isPrivateReadOnly ? emptyDraft : draft}
-          isBenri={isBenri}
           onSteer={canSteer ? steerMessage : undefined}
           steering={turn.steering}
           busy={turn.busy}
@@ -381,7 +346,7 @@ export function AgentChat({
           source={source}
           updatedAt={updatedAt}
         />
-        {isBenri && working && !waitingForRetry && sessionId && !isPrivateReadOnly && (
+        {working && !waitingForRetry && sessionId && !isPrivateReadOnly && (
           <button
             type="button"
             className="chat-icon"
@@ -416,11 +381,7 @@ export function AgentChat({
           {!history.length && (
             <div className="chat-empty">
               {loading && live ? <LoaderCircle className="spin" /> : <MessageSquareText />}
-              {loading && live
-                ? isBenri
-                  ? 'Loading session history…'
-                  : 'Connecting to Orca…'
-                : 'No messages yet'}
+              {loading && live ? 'Loading session history…' : 'No messages yet'}
             </div>
           )}
           <ChatTranscript

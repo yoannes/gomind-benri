@@ -1,15 +1,11 @@
 import type {
-  OrcaWorkspaceInfo,
   ProjectConfig,
-  ProjectSnapshot,
+  WorkspaceInfo,
   WorkspaceRemoveRequest,
   WorkspaceRemoveResult,
 } from '../../src/shared/types';
 import { inspectGitRepository, removeGitWorktree } from './git-worktrees';
 import type { FactoryMonitor } from './monitor';
-import { listOrcaRepos, listRepoWorktrees } from './orca';
-import { extractRepoIdFromWorktreeId } from './orca-values';
-import { removeOrcaWorktree } from './orca-worktree-remove';
 import { isBenriAgentId, isBenriTerminalHandle, type RelayManager } from './relay-manager';
 
 function normPath(p: string | null | undefined): string {
@@ -34,34 +30,20 @@ function validateRequest(request: unknown): WorkspaceRemoveRequest | WorkspaceRe
   if (!projectId || !workspaceId) {
     return { ok: false, code: 'invalid_request', error: 'Select a project and workspace first.' };
   }
-  if (
-    !isOptionalBool(raw.force) ||
-    !isOptionalBool(raw.deleteBranch) ||
-    !isOptionalBool(raw.runHooks) ||
-    !isOptionalBool(raw.allowFailedArchiveHook)
-  ) {
+  if (!isOptionalBool(raw.force) || !isOptionalBool(raw.deleteBranch)) {
     return { ok: false, code: 'invalid_request', error: 'Invalid workspace removal options.' };
-  }
-  if (raw.allowFailedArchiveHook && !raw.runHooks) {
-    return {
-      ok: false,
-      code: 'invalid_request',
-      error: 'Allowing a failed archive hook requires running archive hooks.',
-    };
   }
   return {
     projectId,
     workspaceId,
     force: raw.force,
     deleteBranch: raw.deleteBranch,
-    runHooks: raw.runHooks,
-    allowFailedArchiveHook: raw.allowFailedArchiveHook,
   };
 }
 
-function isProtectedRoot(project: ProjectConfig, ws: OrcaWorkspaceInfo): boolean {
+function isProtectedRoot(project: ProjectConfig, ws: WorkspaceInfo): boolean {
   if (ws.isMainWorktree) return true;
-  const configuredRoot = normPath(project.repositoryPath || project.orcaRepoPath);
+  const configuredRoot = normPath(project.repositoryPath);
   const wsPath = normPath(ws.path);
   return Boolean(configuredRoot && wsPath && wsPath === configuredRoot);
 }
@@ -107,13 +89,6 @@ export class WorkspaceRemoveService {
 
     const project = this.getProject(parsed.projectId);
     if (!project) return { ok: false, code: 'not_found', error: 'Project not found.' };
-    if (project.orcaMode === 'local-environment' && !project.orcaEnvironment?.trim()) {
-      return {
-        ok: false,
-        code: 'provider_unavailable',
-        error: 'Select a paired Orca environment in project settings.',
-      };
-    }
 
     const key = JSON.stringify([project.id, parsed.workspaceId]);
     if (this.inFlight.has(key)) {
@@ -146,7 +121,7 @@ export class WorkspaceRemoveService {
       };
     }
     const ws = snapshot.workspaces.find((item) => item.id === request.workspaceId);
-    if (!ws?.path) {
+    if (!ws?.path || ws.kind !== 'git-worktree') {
       return {
         ok: false,
         code: 'not_found',
@@ -160,13 +135,12 @@ export class WorkspaceRemoveService {
         error: 'The main repository checkout cannot be removed.',
       };
     }
-    return this.removeCheckedWorkspace(project, snapshot, { ...ws, path: ws.path }, request);
+    return this.removeCheckedWorkspace(project, { ...ws, path: ws.path }, request);
   }
 
   private async removeCheckedWorkspace(
     project: ProjectConfig,
-    snapshot: ProjectSnapshot,
-    ws: OrcaWorkspaceInfo & { path: string },
+    ws: WorkspaceInfo & { path: string },
     request: WorkspaceRemoveRequest
   ): Promise<WorkspaceRemoveResult> {
     if (this.relay?.jobsBusy && (await this.relay.jobsBusy(project, ws.path))) {
@@ -201,10 +175,7 @@ export class WorkspaceRemoveService {
         code: 'settings_changed',
         error: 'Project settings changed. Refresh and try again.',
       };
-    const outcome =
-      ws.kind === 'git-worktree'
-        ? await this.removeGitWorkspace(project, ws, request)
-        : await this.removeOrcaWorkspace(project, snapshot, ws, request);
+    const outcome = await this.removeGitWorkspace(project, ws, request);
 
     const finalized = await this.reconcileOutcome(project, ws, outcome);
     if (project.sharedRelay)
@@ -227,88 +198,12 @@ export class WorkspaceRemoveService {
     };
   }
 
-  private async removeOrcaWorkspace(
-    project: ProjectConfig,
-    snapshot: ProjectSnapshot,
-    ws: OrcaWorkspaceInfo,
-    request: WorkspaceRemoveRequest
-  ): Promise<WorkspaceRemoveResult> {
-    if (!snapshot.orcaRuntime.running) {
-      return {
-        ok: false,
-        code: 'provider_unavailable',
-        error: 'Orca runtime is not available for this project.',
-      };
-    }
-    if (project.orcaRepoId) {
-      const wsRepoId = ws.repoId ?? extractRepoIdFromWorktreeId(ws.id);
-      if (wsRepoId && wsRepoId !== project.orcaRepoId) {
-        return {
-          ok: false,
-          code: 'not_found',
-          error: 'Workspace does not belong to the selected Orca project.',
-        };
-      }
-    }
-    if (this.settingsChanged(project)) {
-      return {
-        ok: false,
-        code: 'settings_changed',
-        error: 'Project settings changed. Refresh and try again.',
-      };
-    }
-    return removeOrcaWorktree(project, ws, {
-      force: request.force,
-      deleteBranch: request.deleteBranch,
-      runHooks: request.runHooks,
-      allowFailedArchiveHook: request.allowFailedArchiveHook,
-    });
-  }
-
-  private async resolveGitRoot(
-    project: ProjectConfig,
-    ws: OrcaWorkspaceInfo
-  ): Promise<string | null> {
-    if (project.repositoryPath) return project.repositoryPath;
-    if (project.orcaRepoPath && (!ws.repoId || ws.repoId === project.orcaRepoId)) {
-      return project.orcaRepoPath;
-    }
-    if (!ws.repoId) return null;
-    const { repos } = await listOrcaRepos(project);
-    const match = repos.find((repo) => repo.kind === 'git' && repo.id === ws.repoId);
-    return match?.path || null;
-  }
-
-  private async findTrackedOrcaWorktree(
-    project: ProjectConfig,
-    root: string,
-    targetPath: string
-  ): Promise<{ ok: true; worktreeId: string | null } | { ok: false; error: string }> {
-    const { repos, error } = await listOrcaRepos(project);
-    if (error) return { ok: false, error };
-    const normRoot = normPath(root);
-    const configured = normPath(project.repositoryPath);
-    const match = repos.find((repo) => {
-      if (repo.kind !== 'git') return false;
-      const candidate = normPath(repo.path);
-      return candidate === normRoot || (Boolean(configured) && candidate === configured);
-    });
-    if (!match) return { ok: true, worktreeId: null };
-    try {
-      const worktrees = await listRepoWorktrees(project, match.id);
-      const found = worktrees.find((item) => normPath(item.path) === normPath(targetPath));
-      return { ok: true, worktreeId: found?.id ?? null };
-    } catch (err) {
-      return { ok: false, error: message(err) };
-    }
-  }
-
   private async removeGitWorkspace(
     project: ProjectConfig,
-    ws: OrcaWorkspaceInfo,
+    ws: WorkspaceInfo,
     request: WorkspaceRemoveRequest
   ): Promise<WorkspaceRemoveResult> {
-    const root = await this.resolveGitRoot(project, ws);
+    const root = project.repositoryPath;
     if (!root) {
       return {
         ok: false,
@@ -316,7 +211,7 @@ export class WorkspaceRemoveService {
         error: 'Set a repository path in Settings → Workspaces to remove Git worktrees.',
       };
     }
-    const git = await inspectGitRepository(project, root, ws.repoId ?? undefined);
+    const git = await inspectGitRepository(project, root);
     const current = git.workspaces.find((item) => normPath(item.path) === normPath(ws.path));
     if (!current) {
       return {
@@ -339,10 +234,6 @@ export class WorkspaceRemoveService {
         error: 'Project settings changed. Refresh and try again.',
       };
     }
-    if (project.repositoryPath && git.hasOrcaConfig) {
-      const delegated = await this.tryRemoveViaOrca(project, git.root, current, request);
-      if (delegated) return delegated;
-    }
     return removeGitWorktree(project, git.root, current.path, {
       force: request.force,
       deleteBranch: request.deleteBranch,
@@ -350,55 +241,15 @@ export class WorkspaceRemoveService {
     });
   }
 
-  private async tryRemoveViaOrca(
-    project: ProjectConfig,
-    gitRoot: string,
-    current: OrcaWorkspaceInfo,
-    request: WorkspaceRemoveRequest
-  ): Promise<WorkspaceRemoveResult | null> {
-    const tracked = await this.findTrackedOrcaWorktree(project, gitRoot, current.path);
-    if (!tracked.ok) {
-      if (!request.runHooks) return null;
-      return {
-        ok: false,
-        code: 'provider_unavailable',
-        error: `This repository has orca.yaml and archive hooks are enabled, but Orca is unavailable (${tracked.error}). Start Orca or uncheck Run archive hooks to remove via Git directly.`,
-      };
-    }
-    if (!tracked.worktreeId) return null;
-    if (this.settingsChanged(project)) {
-      return {
-        ok: false,
-        code: 'settings_changed',
-        error: 'Project settings changed. Refresh and try again.',
-      };
-    }
-    return removeOrcaWorktree(
-      project,
-      { id: tracked.worktreeId, kind: 'worktree', path: current.path },
-      {
-        force: request.force,
-        deleteBranch: request.deleteBranch,
-        runHooks: request.runHooks,
-        allowFailedArchiveHook: request.allowFailedArchiveHook,
-      }
-    );
-  }
-
-  /** Never repeat an unconfirmed removal; check live state once instead. */
   private async reconcileOutcome(
     project: ProjectConfig,
-    ws: OrcaWorkspaceInfo,
+    ws: WorkspaceInfo,
     outcome: WorkspaceRemoveResult
   ): Promise<WorkspaceRemoveResult> {
     if (outcome.ok || outcome.code !== 'unconfirmed') return outcome;
     const verified = await this.monitor.pollProject(project, true).catch(() => null);
     if (!verified?.connected) return outcome;
-    const listReliable =
-      ws.kind === 'git-worktree'
-        ? verified.gitWorktrees?.error === null || verified.orcaRuntime.running
-        : (verified.orcaRuntime.worktreeListAvailable ?? verified.orcaRuntime.running);
-    if (!listReliable) return outcome;
+    if (verified.gitWorktrees?.error !== null) return outcome;
 
     const targetPath = normPath(ws.path);
     const stillExists = verified.workspaces.some(
@@ -414,7 +265,7 @@ export class WorkspaceRemoveService {
 
   private async archiveWorkspaceBenriSessions(
     project: ProjectConfig,
-    ws: OrcaWorkspaceInfo
+    ws: WorkspaceInfo
   ): Promise<string | null> {
     const archive = this.relay?.archiveBenriSession;
     const targetPath = normPath(ws.path);
@@ -434,10 +285,7 @@ export class WorkspaceRemoveService {
     return formatSessionArchiveWarning(failedCount, skippedReadOnly);
   }
 
-  private async hasRunningAutopilot(
-    project: ProjectConfig,
-    ws: OrcaWorkspaceInfo
-  ): Promise<boolean> {
+  private async hasRunningAutopilot(project: ProjectConfig, ws: WorkspaceInfo): Promise<boolean> {
     if (ws.autopilot?.status === 'running') return true;
     const listRuns = this.relay?.listAutopilotRuns;
     if (!listRuns || this.relay?.isConnected?.(project.id) === false) return false;
@@ -452,7 +300,7 @@ export class WorkspaceRemoveService {
 
   private async archiveWorkspaceAutopilotRuns(
     project: ProjectConfig,
-    ws: OrcaWorkspaceInfo
+    ws: WorkspaceInfo
   ): Promise<void> {
     const listRuns = this.relay?.listAutopilotRuns;
     const archiveRun = this.relay?.archiveAutopilotRun;
@@ -470,8 +318,8 @@ export class WorkspaceRemoveService {
 
 interface ListedSessions {
   ok: boolean;
-  terminals: OrcaWorkspaceInfo['terminals'];
-  agents: OrcaWorkspaceInfo['agents'];
+  terminals: WorkspaceInfo['terminals'];
+  agents: WorkspaceInfo['agents'];
 }
 
 function addSessionCandidate(
@@ -486,11 +334,7 @@ function addSessionCandidate(
   else ownedIds.add(id);
 }
 
-function collectFromWorkspace(
-  ws: OrcaWorkspaceInfo,
-  ownedIds: Set<string>,
-  readOnlyIds: Set<string>
-) {
+function collectFromWorkspace(ws: WorkspaceInfo, ownedIds: Set<string>, readOnlyIds: Set<string>) {
   for (const term of ws.terminals) {
     if (term.source === 'benri' || isBenriTerminalHandle(term.handle)) {
       addSessionCandidate(ownedIds, readOnlyIds, term.handle, false, term.archived);
@@ -522,7 +366,7 @@ function collectFromRelayList(
 }
 
 function collectWorkspaceBenriSessions(
-  ws: OrcaWorkspaceInfo,
+  ws: WorkspaceInfo,
   listed: ListedSessions | null,
   targetPath: string
 ) {

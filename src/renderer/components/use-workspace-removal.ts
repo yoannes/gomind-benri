@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ContainerInfo,
   GomindTaskInfo,
-  OrcaWorkspaceInfo,
   ProjectConfig,
   ProjectSnapshot,
+  WorkspaceInfo,
   WorkspaceRemoveResult,
 } from '../../shared/types';
 import {
@@ -15,22 +15,19 @@ import {
 
 export interface PendingRemoveWorkspace {
   projectId: string;
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   task: GomindTaskInfo | null;
   linkedContainers: ContainerInfo[];
-  supportsArchiveHooks: boolean;
 }
 
 export interface RemovalReview {
   choice: RemovalChoice;
-  allowFailedArchiveHook: boolean;
   failure: Extract<WorkspaceRemoveResult, { ok: false }>;
 }
 
 export interface WorkspaceRemovalNotice {
   id: string;
   label: string;
-  runHooks: boolean;
   result?: WorkspaceRemoveResult;
   canReview: boolean;
 }
@@ -45,8 +42,6 @@ interface Removal {
   id: string;
   target: Selection;
   choice: RemovalChoice;
-  allowFailedArchiveHook: boolean;
-  runHooks: boolean;
   result?: WorkspaceRemoveResult;
 }
 
@@ -59,26 +54,20 @@ function removalKey({ projectId, workspace }: PendingRemoveWorkspace) {
 }
 
 function canRemoveWorkspace(
-  workspace: OrcaWorkspaceInfo,
+  workspace: WorkspaceInfo,
   isRoot: boolean,
   snapshot: ProjectSnapshot | null
 ): boolean {
   if (isRoot || !workspace.path) return false;
-  return workspace.kind === 'git-worktree'
-    ? Boolean(snapshot?.connected)
-    : Boolean(snapshot?.orcaRuntime.running);
+  return workspace.kind === 'git-worktree' && Boolean(snapshot?.connected);
 }
 
-function linkedContainersFor(workspace: OrcaWorkspaceInfo, snapshot: ProjectSnapshot) {
+function linkedContainersFor(workspace: WorkspaceInfo, snapshot: ProjectSnapshot) {
   return snapshot.containers.filter((c) => workspace.linkedContainerIds.includes(c.id));
 }
 
-function supportsArchiveHooksFor(workspace: OrcaWorkspaceInfo, snapshot: ProjectSnapshot) {
-  return workspace.kind !== 'git-worktree' || Boolean(snapshot.gitWorktrees?.hasOrcaConfig);
-}
-
 function reviewSelection(
-  { target, choice, allowFailedArchiveHook, result }: Removal,
+  { target, choice, result }: Removal,
   snapshot: ProjectSnapshot | null,
   projectUpdatedAt: string | undefined
 ): Selection | undefined {
@@ -100,8 +89,7 @@ function reviewSelection(
     ...target,
     workspace,
     linkedContainers: linkedContainersFor(workspace, snapshot),
-    supportsArchiveHooks: supportsArchiveHooksFor(workspace, snapshot),
-    review: { choice, allowFailedArchiveHook, failure: result },
+    review: { choice, failure: result },
   };
 }
 
@@ -138,19 +126,17 @@ export function useWorkspaceRemoval(
     setRemovals((prev) => prev.filter((item) => item.id !== id || !item.result));
   }, []);
 
-  async function confirm(choice: RemovalChoice, allowFailedArchiveHook: boolean) {
+  async function confirm(choice: RemovalChoice) {
     const target = pending;
     if (!target) return;
     const key = removalKey(target);
     if (inFlight.current.has(key)) return;
     inFlight.current.add(key);
-    const runHooks = target.supportsArchiveHooks && choice.runHooks;
-    const removal = { id: crypto.randomUUID(), target, choice, allowFailedArchiveHook, runHooks };
+    const removal = { id: crypto.randomUUID(), target, choice };
     setSelection(null);
     setRemovals((prev) => [...prev.filter((item) => removalKey(item.target) !== key), removal]);
 
     const workspace = target.workspace;
-    const isWorktree = workspace.kind !== 'folder';
     let result: WorkspaceRemoveResult;
     try {
       result = await rememberRemovalChoice(
@@ -159,10 +145,8 @@ export function useWorkspaceRemoval(
         window.benri.removeWorkspace({
           projectId: target.projectId,
           workspaceId: workspace.id,
-          force: isWorktree && choice.force,
-          deleteBranch: isWorktree && Boolean(workspace.branch) && choice.deleteBranch,
-          runHooks,
-          allowFailedArchiveHook: runHooks && allowFailedArchiveHook,
+          force: choice.force,
+          deleteBranch: Boolean(workspace.branch) && choice.deleteBranch,
         })
       );
     } catch {
@@ -191,7 +175,6 @@ export function useWorkspaceRemoval(
       return {
         id: item.id,
         label: item.target.task?.id || item.target.workspace.name,
-        runHooks: item.runHooks,
         result: item.result,
         canReview: Boolean(review),
       };
@@ -205,7 +188,7 @@ export function useWorkspaceRemoval(
   }
 
   function requestRemoval(item: {
-    workspace: OrcaWorkspaceInfo;
+    workspace: WorkspaceInfo;
     task: GomindTaskInfo | null;
     isRoot: boolean;
   }) {
@@ -216,7 +199,6 @@ export function useWorkspaceRemoval(
       workspace: item.workspace,
       task: item.task,
       linkedContainers: linkedContainersFor(item.workspace, snapshot),
-      supportsArchiveHooks: supportsArchiveHooksFor(item.workspace, snapshot),
     });
   }
 
@@ -230,7 +212,7 @@ export function useWorkspaceRemoval(
     setPending,
     requestRemoval,
     confirm,
-    canRemove: (item: { workspace: OrcaWorkspaceInfo; isRoot: boolean }) =>
+    canRemove: (item: { workspace: WorkspaceInfo; isRoot: boolean }) =>
       Boolean(project && snapshot?.projectId === project.id) &&
       !isRemoving(item.workspace.id) &&
       canRemoveWorkspace(item.workspace, item.isRoot, snapshot),

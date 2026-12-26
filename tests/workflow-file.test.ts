@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { matchingFiles } from '../electron/services/code-rule-files';
+import * as ssh from '../electron/services/ssh';
 import { readRepoWorkflow } from '../electron/services/workflow-file';
 import { isRulePath, parseRule, ruleDirectory, ruleProposals } from '../src/shared/code-rules';
 import type { ProjectConfig } from '../src/shared/types';
@@ -95,17 +96,20 @@ describe('repository code rules', () => {
 });
 
 afterEach(async () => {
+  mock.restore();
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
 function projectAt(root: string): ProjectConfig {
+  spyOn(ssh, 'execRemote').mockImplementation((_, script) =>
+    ssh.execLocal('/bin/sh', ['-c', script])
+  );
   return {
     id: root,
     name: 'Test',
     connectionType: 'ssh',
     serverAddress: '',
-    orcaMode: 'remote-ssh',
-    orcaRepoPath: root,
+    repositoryPath: root,
     pollIntervalSec: 5,
     createdAt: '',
     updatedAt: '',
@@ -113,7 +117,7 @@ function projectAt(root: string): ProjectConfig {
 }
 
 describe('repository benri.yaml', () => {
-  it('reads benri.yaml from a local repository root', async () => {
+  it('reads benri.yaml from the project host', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-workflow-'));
     dirs.push(root);
     const yaml = 'version: 1\ngomind:\n  collection: demo-tasks\n';

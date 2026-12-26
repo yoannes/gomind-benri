@@ -102,8 +102,48 @@ function parseProjects(text: string): ProjectConfig[] {
     // JSON parser errors can include private project data.
     throw new ProjectFileError('Invalid JSON in projects.json.');
   }
+  if (Array.isArray(parsed)) parsed = parsed.map(migrateCheckout);
   assertProjects(parsed);
   return parsed;
+}
+
+// A paired environment can point at a different machine. Only reuse a path
+// explicitly associated with this SSH host. Leave unresolved projects editable.
+function migrateCheckout(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const project: Record<string, unknown> = { ...value };
+  const mode = project.orcaMode;
+  const paired = mode === 'local-environment';
+  if (
+    (mode !== undefined && !paired && mode !== 'remote-ssh') ||
+    (paired && project.sharedRelay !== undefined)
+  ) {
+    throw new ProjectFileError('Invalid project list in projects.json.');
+  }
+  const root = project.orcaRepoPath;
+  if (
+    project.repositoryPath === undefined &&
+    !paired &&
+    typeof root === 'string' &&
+    root.startsWith('/') &&
+    !hasControlCharacters(root)
+  ) {
+    project.repositoryPath = root;
+  }
+  for (const key of [
+    'orcaBinaryPath',
+    'orcaEnvironment',
+    'orcaMode',
+    'orcaRepoId',
+    'orcaRepoName',
+    'orcaRepoPath',
+  ]) {
+    if (project[key] !== undefined && typeof project[key] !== 'string') {
+      throw new ProjectFileError('Invalid project list in projects.json.');
+    }
+    delete project[key];
+  }
+  return project;
 }
 
 function assertProjects(value: unknown): asserts value is ProjectConfig[] {
@@ -127,9 +167,6 @@ function isProject(value: unknown): value is ProjectConfig {
     Number.isFinite(p.pollIntervalSec) &&
     (p.sshPort === undefined || Number.isFinite(p.sshPort)) &&
     (p.useTailscaleSsh === undefined || typeof p.useTailscaleSsh === 'boolean') &&
-    (p.orcaMode === undefined ||
-      p.orcaMode === 'remote-ssh' ||
-      p.orcaMode === 'local-environment') &&
     (p.gomind === undefined ||
       (typeof p.gomind?.mcpUrl === 'string' &&
         (p.gomind.collection === undefined || typeof p.gomind.collection === 'string'))) &&
@@ -137,11 +174,6 @@ function isProject(value: unknown): value is ProjectConfig {
       p.sshUser,
       p.sshIdentityFile,
       p.repositoryPath,
-      p.orcaBinaryPath,
-      p.orcaEnvironment,
-      p.orcaRepoId,
-      p.orcaRepoName,
-      p.orcaRepoPath,
       p.workflowYaml,
       p.claudeAccountId,
       p.claudeAccountLabel,
@@ -155,17 +187,6 @@ function isProject(value: unknown): value is ProjectConfig {
 
 function optional(value?: string) {
   return value?.trim() || undefined;
-}
-
-function workspaceOptions(input: ProjectInput): Partial<ProjectInput> {
-  if (input.repositoryPath?.trim()) return {};
-  return {
-    orcaMode: input.orcaMode === 'local-environment' ? input.orcaMode : 'remote-ssh',
-    orcaEnvironment: optional(input.orcaEnvironment),
-    orcaRepoId: optional(input.orcaRepoId),
-    orcaRepoName: optional(input.orcaRepoName),
-    orcaRepoPath: optional(input.orcaRepoPath),
-  };
 }
 
 function assignedAccounts(input: ProjectInput) {
@@ -188,9 +209,7 @@ function validateShared(input: ProjectInput, repositoryPath: string | undefined)
     if (!validSharedProfile(input.sharedRelay))
       throw new Error('Check your shared Git name, email, editor and time zone.');
     if (!validSharedPath({ ...input, repositoryPath })) {
-      throw new Error(
-        'Shared mode needs a repository path or a selected remote Orca project in Workspaces.'
-      );
+      throw new Error('Shared mode needs a repository path in Workspaces.');
     }
   }
 }
@@ -218,8 +237,6 @@ function sanitizeInput(input: ProjectInput): ProjectInput {
     useTailscaleSsh: Boolean(input.useTailscaleSsh),
     sharedRelay: input.sharedRelay,
     repositoryPath,
-    orcaBinaryPath: optional(input.orcaBinaryPath),
-    ...workspaceOptions(input),
     gomind: input.gomind?.mcpUrl?.trim()
       ? {
           mcpUrl: input.gomind.mcpUrl.trim().replace(/\/+$/, ''),

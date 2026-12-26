@@ -26,7 +26,7 @@ export interface SharedConnection {
 export interface SharedRepositoryOption {
   path: string;
   name: string;
-  source: 'shared' | 'git' | 'orca';
+  source: 'shared' | 'git';
 }
 
 export type SharedDiscovery =
@@ -128,13 +128,9 @@ export function validMembers(value: unknown): value is string[] {
   );
 }
 
-export function validSharedPath(input: {
-  repositoryPath?: string;
-  orcaRepoPath?: string;
-  orcaMode?: string;
-}) {
-  const root = input.repositoryPath || input.orcaRepoPath;
-  if (typeof root !== 'string' || input.orcaMode === 'local-environment') return false;
+export function validSharedPath(input: { repositoryPath?: string }) {
+  const root = input.repositoryPath;
+  if (typeof root !== 'string') return false;
   const path = root.trim().replace(/\/+$/, '');
   return (
     path.startsWith('/') &&

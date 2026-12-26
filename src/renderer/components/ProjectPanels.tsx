@@ -3,8 +3,9 @@ import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import { ContainerTable } from './ContainerTable';
 import { SharedActivityButton } from './SharedActivity';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
+
 export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) {
-  const { snapshot, setSettings, direct, showContainers } = dashboard;
+  const { snapshot, setSettings, showContainers } = dashboard;
 
   return (
     <>
@@ -45,35 +46,13 @@ export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) 
         </div>
       )}
 
-      {snapshot?.connected && direct && snapshot.gitWorktrees?.error && (
+      {snapshot?.connected && snapshot.gitWorktrees?.error && (
         <div className="banner banner-warn">
           <div className="banner-body">
             <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
             <div>
               <div className="banner-title">Cannot list Git worktrees</div>
               <div className="banner-detail">{snapshot.gitWorktrees.error}</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => setSettings({ project: selectedProject, section: 'workspaces' })}
-          >
-            Edit Workspaces
-          </button>
-        </div>
-      )}
-
-      {snapshot?.connected && !direct && !snapshot.orcaRuntime.running && (
-        <div className="banner banner-warn">
-          <div className="banner-body">
-            <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-            <div>
-              <div className="banner-title">Orca CLI status unavailable</div>
-              <div className="banner-detail">
-                {snapshot.orcaRuntime.error ??
-                  'Check the Orca runtime on the host or enter a Git repository path in Workspaces.'}
-              </div>
             </div>
           </div>
           <button
@@ -108,7 +87,6 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
     activeTab,
     setActiveTab,
     kpis,
-    direct,
     showTerminals,
     showContainers,
     search,
@@ -173,9 +151,7 @@ export function DashboardToolbar({ dashboard }: { dashboard: Dashboard }) {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={
-            direct && !showTerminals
-              ? 'Filter workspaces…'
-              : 'Filter workspaces, terminals, containers...'
+            !showTerminals ? 'Filter workspaces…' : 'Filter workspaces, terminals, containers...'
           }
         />
       </div>
@@ -266,11 +242,7 @@ export function ProjectTerminals({ dashboard, selectedProject }: ProjectViewProp
                             type="button"
                             className="btn btn-icon btn-sm session-remove"
                             aria-label={`Remove ${terminal.title}`}
-                            title={
-                              terminal.source === 'benri'
-                                ? 'Remove from card (keeps log in History)'
-                                : 'Close terminal in Orca'
-                            }
+                            title="Remove from card (keeps log in History)"
                             onClick={() =>
                               setPendingCloseTerminal({
                                 projectId: selectedProject.id,
@@ -328,7 +300,7 @@ export function ProjectContainers({ dashboard, selectedProject }: ProjectViewPro
                     className={`tab-btn ${containerScope === 'project' ? 'active' : ''}`}
                     onClick={() => setContainerScope('project')}
                   >
-                    {selectedProject.orcaRepoName || 'Project'} ({projectContainers.length})
+                    {selectedProject.name} ({projectContainers.length})
                   </button>
                   <button
                     type="button"

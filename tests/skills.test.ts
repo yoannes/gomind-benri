@@ -67,7 +67,6 @@ describe('saved skill choices', () => {
   const catalog = {
     ok: true,
     root: '/demo',
-    provider: 'orca' as const,
     skills: [{ name: 'review', summary: '' }],
     agents: ['codex', 'claude', 'custom'],
     error: null,
@@ -103,10 +102,9 @@ describe('saved skill choices', () => {
     }
   });
 
-  it('only restores Orca agents in an Orca workspace', () => {
+  it('ignores retired runtimes and unsupported agent choices', () => {
     const orca = { name: 'review', agent: 'custom', runtime: 'orca' };
-    expect(parseSkillChoice(orca, project, catalog)).toEqual(orca);
-    expect(parseSkillChoice(orca, project, { ...catalog, provider: 'git' })).toBeNull();
+    expect(parseSkillChoice(orca, project, catalog)).toBeNull();
     expect(parseSkillChoice({ ...orca, runtime: 'benri' }, project, catalog)).toBeNull();
   });
 

@@ -4,7 +4,6 @@ import { skillPrompt, validSkillArguments } from '../../shared/skills';
 import {
   type BenriApi,
   type GomindTaskInfo,
-  type OrcaWorkspaceInfo,
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProviderKind,
@@ -12,6 +11,7 @@ import {
   type SkillSelection,
   type TaskWorkspaceResult,
   type WorkflowConfig,
+  type WorkspaceInfo,
 } from '../../shared/types';
 import { taskWorkspaceNames } from '../../shared/workflow';
 import { readSkillChoice } from '../workspace-preferences';
@@ -29,8 +29,7 @@ import './skill-run.css';
 export interface SkillTarget {
   projectId: string;
   task: GomindTaskInfo;
-  workspace?: OrcaWorkspaceInfo;
-  repoId?: string;
+  workspace?: WorkspaceInfo;
   previous?: SkillSelection;
 }
 
@@ -111,7 +110,6 @@ function selectedSkillAccount(
 
 function loadSkillCatalog(
   project: ProjectConfig,
-  repoId: string | undefined,
   previous: SkillSelection | undefined,
   choiceKey: string,
   callbacks: {
@@ -122,7 +120,7 @@ function loadSkillCatalog(
   }
 ) {
   void Promise.all([
-    window.benri.listProjectSkills(project.id, repoId),
+    window.benri.listProjectSkills(project.id),
     window.benri.listRelayAccounts(project.id).catch(() => null),
   ])
     .then(([result, accountsRes]) => {
@@ -148,31 +146,16 @@ function resolveSkillState(params: {
   name: string;
   agent: string;
   provider: ProviderKind | undefined;
-  runtime: 'benri' | 'orca';
   accountId: string;
   accountOptions: readonly LaunchAccountOption[];
   args: string;
   pending: boolean;
 }) {
-  const {
-    catalog,
-    project,
-    name,
-    agent,
-    provider,
-    runtime,
-    accountId,
-    accountOptions,
-    args,
-    pending,
-  } = params;
+  const { catalog, project, name, agent, provider, accountId, accountOptions, args, pending } =
+    params;
   const skill = catalog?.skills.find((item) => item.name === name);
   const agents = catalog?.agents ?? [];
-  const orca = catalog?.provider === 'orca';
-  const useOrca = !project.sharedRelay && orca && runtime === 'orca' && !accountId;
-  const agentSupported = useOrca
-    ? agents.includes(agent)
-    : Boolean(provider) && agents.includes(agent);
+  const agentSupported = Boolean(provider) && agents.includes(agent);
   const accountValid = isLaunchAccountValid(accountId, accountOptions);
   const ready =
     !pending &&
@@ -187,9 +170,9 @@ function resolveSkillState(params: {
     agent,
     arguments: args,
     accountId: accountId || undefined,
-    runtime: useOrca ? 'orca' : 'benri',
+    runtime: 'benri',
   };
-  return { skill, agents, orca, useOrca, accountValid, ready, selection };
+  return { skill, agents, accountValid, ready, selection };
 }
 
 export function SkillForm({
@@ -201,7 +184,6 @@ export function SkillForm({
   const id = useId();
   const { target, choiceKey, project, config, pending, relayConnected } = launch;
   const { task, workspace, previous } = target;
-  const repoId = workspace?.repoId ?? target.repoId;
   const defaults = config.workspaceCreate.skill;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [initialAccounts, setInitialAccounts] = useState<LaunchAccountsState>({
@@ -214,7 +196,7 @@ export function SkillForm({
   const [choice, setChoice] = useState<Omit<SkillSelection, 'arguments'>>(
     previous ?? { name: defaults.default ?? '', agent: defaults.agent }
   );
-  const { name, agent, runtime = 'benri' } = choice;
+  const { name, agent } = choice;
   const provider = PROVIDER_KINDS.find((kind) => kind === agent);
   const accountOptions = providerAccountOptions(project, provider, accountsState);
   const accountId = selectedSkillAccount(project, provider, choice, accountOptions);
@@ -225,7 +207,7 @@ export function SkillForm({
     const load = () => {
       setCatalog(null);
       setInitialAccounts({ loaded: false, accounts: [] });
-      loadSkillCatalog(project, repoId, previous, choiceKey, {
+      loadSkillCatalog(project, previous, choiceKey, {
         isCancelled: () => cancelled,
         onAccounts: setInitialAccounts,
         onChoice: setChoice,
@@ -237,22 +219,21 @@ export function SkillForm({
     return () => {
       cancelled = true;
     };
-  }, [project, repoId, previous, choiceKey]);
+  }, [project, previous, choiceKey]);
 
-  const { skill, agents, orca, useOrca, accountValid, ready, selection } = resolveSkillState({
+  const { skill, agents, accountValid, ready, selection } = resolveSkillState({
     catalog,
     project,
     name,
     agent,
     provider,
-    runtime,
     accountId,
     accountOptions,
     args,
     pending,
   });
   const missing = catalogProblem(catalog);
-  const offline = workspace && !useOrca && !relayConnected;
+  const offline = !relayConnected;
 
   function renderAgentFields() {
     return (
@@ -265,7 +246,7 @@ export function SkillForm({
             id={`${id}-agent`}
             disabled={pending}
             value={agent}
-            onChange={(event) => setChoice({ name, agent: event.target.value, runtime })}
+            onChange={(event) => setChoice({ name, agent: event.target.value })}
           >
             {!agents.includes(agent) && (
               <option value={agent} disabled>
@@ -287,7 +268,7 @@ export function SkillForm({
             value={accountId}
             onChange={(event) => {
               const accountId = event.target.value;
-              setChoice({ name, agent, accountId, runtime: accountId ? 'benri' : runtime });
+              setChoice({ name, agent, accountId });
             }}
           >
             {project.sharedRelay ? (
@@ -295,7 +276,7 @@ export function SkillForm({
                 <option value="">Select an account in AI providers</option>
               )
             ) : (
-              <option value="">{useOrca ? 'Orca default' : 'Server default'}</option>
+              <option value="">Server default</option>
             )}
             {accountOptions.map((option) => (
               <option key={option.id} value={option.id}>
@@ -320,9 +301,7 @@ export function SkillForm({
       <>
         {skill && (
           <div className="skill-preview">
-            <strong>
-              Prompt preview · {useOrca ? 'Orca session' : 'Benri session (logged & resumable)'}
-            </strong>
+            <strong>Prompt preview · Benri session (logged &amp; resumable)</strong>
             <pre>{skillPrompt(selection)}</pre>
           </div>
         )}
@@ -371,25 +350,6 @@ export function SkillForm({
               {skill?.summary && <p className="skill-summary">{skill.summary}</p>}
             </div>
             {renderAgentFields()}
-            {!project.sharedRelay && orca && !accountId && (
-              <div className="field">
-                <label htmlFor={`${id}-runtime`}>Runtime</label>
-                <select
-                  id={`${id}-runtime`}
-                  disabled={pending}
-                  value={runtime}
-                  onChange={(event) =>
-                    setChoice({
-                      ...choice,
-                      runtime: event.target.value === 'orca' ? 'orca' : 'benri',
-                    })
-                  }
-                >
-                  <option value="benri">Benri (detached, logged &amp; resumable)</option>
-                  <option value="orca">Orca session</option>
-                </select>
-              </div>
-            )}
             <div className="field">
               <label htmlFor={`${id}-args`}>Arguments</label>
               <input
@@ -429,7 +389,6 @@ export function SkillForm({
         <div className="skill-target">
           <GitBranch size={14} />
           <span className="mono">{branch || 'Detached'}</span>
-          {catalog?.provider && <span className="badge badge-gray">{orca ? 'Orca' : 'Git'}</span>}
           <span className="mono" title={workspace?.path || catalog?.root || ''}>
             {workspace?.path || catalog?.root}
           </span>

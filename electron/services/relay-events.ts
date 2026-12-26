@@ -11,19 +11,18 @@ import {
 } from '../../src/shared/autopilot';
 import type {
   AccountLoginEvent,
+  AgentInfo,
   AgentState,
   AgentTranscriptEntry,
   ClaudeUsageLimit,
   InspectorStreamEvent,
   McpServerStatus,
-  OrcaAgentInfo,
-  OrcaTerminalInfo,
   ProviderKind,
   RelayAccountInfo,
+  TerminalInfo,
   TerminalStatus,
 } from '../../src/shared/types';
 import { claudeLimitReset } from './claude-limit-reset';
-import { parseAgentTranscriptJson, parseTerminalScreenJson } from './orca';
 
 import { relayJobs, relayProgress } from './relay-jobs';
 
@@ -117,7 +116,7 @@ function parseAgentAutopilotTag(raw: unknown): AgentAutopilotTag | null {
   return { runId, flowId, stepIndex, attempt, role };
 }
 
-export function relayAgent(raw: Message): OrcaAgentInfo {
+export function relayAgent(raw: Message): AgentInfo {
   return {
     sessionId: stringField(raw.sessionId),
     providerSessionId: stringField(raw.providerSessionId),
@@ -327,7 +326,7 @@ export function relayAutopilotRun(raw: Message): AutopilotRunInfo {
   };
 }
 
-export function relayTerminal(raw: Message): OrcaTerminalInfo {
+export function relayTerminal(raw: Message): TerminalInfo {
   return {
     handle: String(raw.handle ?? ''),
     source: 'benri',
@@ -406,21 +405,6 @@ function terminalDataEvent(msg: Message): InspectorStreamEvent {
   };
 }
 
-function terminalRawEvent(msg: Message): InspectorStreamEvent {
-  const handle = String(msg.handle ?? '');
-  const parsed = parseTerminalScreenJson(handle, String(msg.raw ?? ''));
-  return {
-    subId: String(msg.subId ?? ''),
-    kind: 'terminal',
-    mode: 'screen',
-    reset: true,
-    lines: parsed.lines,
-    terminalStatus: parsed.status,
-    source: parsed.source ? `${parsed.source} (relay diff)` : 'screen (relay diff)',
-    error: parsed.ok ? null : parsed.error,
-  };
-}
-
 function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
   const rawEntries = Array.isArray(msg.entries) ? msg.entries : [];
   const entries: AgentTranscriptEntry[] = rawEntries
@@ -450,21 +434,6 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
   };
 }
 
-function agentRawEvent(msg: Message): InspectorStreamEvent {
-  const sessionId = String(msg.sessionId ?? '');
-  const parsed = parseAgentTranscriptJson(sessionId, String(msg.raw ?? ''));
-  return {
-    subId: String(msg.subId ?? ''),
-    kind: 'agent',
-    reset: true,
-    entries: parsed.entries,
-    agentState: parsed.state,
-    limited: parsed.limited,
-    source: parsed.source ? `${parsed.source} (relay diff)` : 'chat (relay diff)',
-    error: parsed.ok ? null : parsed.error,
-  };
-}
-
 function jobsEvent(msg: Message): InspectorStreamEvent | null {
   if (msg.kind !== 'terminal' && msg.kind !== 'agent') return null;
   return {
@@ -489,8 +458,6 @@ export function relayStreamEvent(msg: Message): InspectorStreamEvent | null {
       return jobsEvent(msg);
     case 'terminal_data':
       return terminalDataEvent(msg);
-    case 'terminal_raw':
-      return terminalRawEvent(msg);
     case 'terminal_error':
       return {
         subId: String(msg.subId ?? ''),
@@ -499,8 +466,6 @@ export function relayStreamEvent(msg: Message): InspectorStreamEvent | null {
       };
     case 'benri_agent_state':
       return benriAgentStateEvent(msg);
-    case 'agent_raw':
-      return agentRawEvent(msg);
     case 'agent_error':
       return {
         subId: String(msg.subId ?? ''),

@@ -8,9 +8,9 @@ import {
   ShieldQuestion,
   X,
 } from 'lucide-react';
-import { useEffect, useEffectEvent, useState } from 'react';
-import type { AgentQuestion, AgentTranscriptEntry, OrcaPendingChat } from '../../shared/types';
-import { type ChatAction, type ChatDraft, queuedReceipts } from './chat-draft';
+import { useState } from 'react';
+import type { AgentQuestion, AgentTranscriptEntry } from '../../shared/types';
+import type { ChatAction, ChatDraft } from './chat-draft';
 import './chat-requests.css';
 
 interface Prompt extends AgentQuestion {
@@ -20,51 +20,13 @@ interface Prompt extends AgentQuestion {
 function prompts(entry: AgentTranscriptEntry): Prompt[] {
   const approval = entry.kind === 'approval';
   if (entry.questions?.length) return entry.questions.map((item) => ({ ...item, approval }));
-  // Orca's CLI joins the questions in a single request with line breaks.
   const text = entry.text?.trim() || (approval ? 'Approval requested' : 'Answer requested');
   const parts = approval ? [text] : text.split(/\r?\n/).filter((line) => line.trim());
   return parts.map((question) => ({ question, approval, options: [] }));
 }
 
-interface PendingChat extends OrcaPendingChat {
-  receipts: Set<string>;
-}
-
-function usePendingChat(
-  projectId: string,
-  sessionId: string | null,
-  text: string,
-  draft: ChatDraft
-) {
-  const [details, setDetails] = useState<PendingChat | null>(null);
-  const receive = useEffectEvent((result: OrcaPendingChat) => {
-    setDetails({ ...result, receipts: queuedReceipts(draft, result.queued) });
-  });
-  useEffect(() => {
-    setDetails(null);
-    if (!sessionId || !text || !window.benri.getPendingChat) return;
-    let stale = false;
-    void window.benri
-      .getPendingChat(projectId, sessionId)
-      .then((result) => {
-        if (!stale && result) receive(result);
-      })
-      .catch(() => {
-        // The stream still has the question text and local receipts.
-      });
-    return () => {
-      stale = true;
-    };
-  }, [projectId, sessionId, text]);
-  // The CLI stream can advance while the optional history read is in flight.
-  return sessionId && details?.questions.map((q) => q.question).join('\n') === text
-    ? details
-    : null;
-}
-
 interface OutboxProps {
   draft: ChatDraft;
-  isBenri: boolean;
   onSteer?: (queueId: string) => void;
   steering?: string;
   busy: boolean;
@@ -72,31 +34,18 @@ interface OutboxProps {
 }
 
 export function ChatRequests({
-  projectId,
-  sessionId,
   entries,
   ...outbox
 }: OutboxProps & {
-  projectId: string;
-  sessionId: string | null;
   entries: AgentTranscriptEntry[];
 }) {
-  const questions = entries.filter((entry) => entry.kind === 'question');
-  const text = questions.map((item) => item.text).join('\n');
-  const details = usePendingChat(projectId, sessionId, text, outbox.draft);
-  const items =
-    details && !questions.some((item) => item.questions?.length)
-      ? [
-          ...details.questions.map((item) => ({ ...item, approval: false })),
-          ...entries.filter((entry) => entry.kind === 'approval').flatMap(prompts),
-        ]
-      : entries.flatMap(prompts);
+  const items = entries.flatMap(prompts);
   return (
     <>
       {items.length > 0 && (
         <RequestCard key={JSON.stringify(items.map((item) => item.question))} items={items} />
       )}
-      <ChatOutbox {...outbox} details={details} />
+      <ChatOutbox {...outbox} />
     </>
   );
 }
@@ -148,44 +97,21 @@ function RequestCard({ items }: { items: Prompt[] }) {
           </ol>
         )}
       </div>
-      <p>
-        {approval ? 'Review this request' : 'Answer this question'} in Orca. Follow-ups here go into
-        the queue.
-      </p>
     </section>
   );
 }
 
-function ChatOutbox({
-  draft,
-  isBenri,
-  onSteer,
-  steering,
-  busy,
-  onDraft,
-  details,
-}: OutboxProps & { details: PendingChat | null }) {
-  const messages = [
-    ...(details?.queued ?? []).map((text, index) => ({
-      id: `queued-${index}`,
-      text,
-      status: 'queued' as const,
-      queueId: undefined,
-      remote: true,
-    })),
-    ...draft.outgoing
-      .filter((item) => !details?.receipts.has(item.id))
-      .map((item) => ({ ...item, remote: false })),
-  ];
+function ChatOutbox({ draft, onSteer, steering, busy, onDraft }: OutboxProps) {
+  const messages = draft.outgoing;
   if (!messages.length) return null;
   const labels = {
     sending: 'Sending…',
-    queued: isBenri ? 'Queued for next turn' : 'Queued in Orca',
-    accepted: isBenri ? 'Sent' : 'Accepted by Orca',
+    queued: 'Queued for next turn',
+    accepted: 'Sent',
   };
   return (
     <section className="chat-outbox" aria-label="Pending messages" aria-live="polite">
-      {messages.map(({ id, text, status, remote, queueId }) => (
+      {messages.map(({ id, text, status, queueId }) => (
         <div key={id}>
           <Clock3 size={13} />
           <strong>{labels[status]}</strong>
@@ -209,7 +135,7 @@ function ChatOutbox({
               )}
             </button>
           )}
-          {!remote && status !== 'sending' && (
+          {status !== 'sending' && (
             <button
               type="button"
               aria-label="Hide receipt"

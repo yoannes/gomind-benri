@@ -32,25 +32,6 @@ function normalized(text: string) {
   return text.replaceAll('\r\n', '\n').trim();
 }
 
-// Match local receipts once when the snapshot arrives. A later send of the
-// same text is a new message and must not replace an earlier queued message.
-export function queuedReceipts(draft: ChatDraft, queued: string[]) {
-  const counts = new Map<string, number>();
-  for (const text of queued) {
-    const key = normalized(text);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return new Set(
-    draft.outgoing.flatMap(({ id, text }) => {
-      const key = normalized(text);
-      const count = counts.get(key);
-      if (!count) return [];
-      counts.set(key, count - 1);
-      return [id];
-    })
-  );
-}
-
 function userCounts(entries: AgentTranscriptEntry[]) {
   const counts = new Map<string, number>();
   for (const entry of entries) {
@@ -62,7 +43,7 @@ function userCounts(entries: AgentTranscriptEntry[]) {
 }
 
 // Steering can deliver identical prompts out of order. Use Benri's queue ID
-// when available and count text echoes for Orca, older workers and early echoes.
+// when available and count text echoes for older workers and early echoes.
 function reconcile(draft: ChatDraft, entries: AgentTranscriptEntry[]): ChatDraft {
   if (!draft.outgoing.length) return draft;
   const delivered = new Set(

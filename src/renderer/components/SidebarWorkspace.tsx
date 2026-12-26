@@ -3,7 +3,6 @@ import {
   Bot,
   CirclePause,
   CornerDownRight,
-  Folder,
   GitBranch,
   Layers,
   LoaderCircle,
@@ -12,12 +11,12 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react';
-import { type AgentState, type OrcaWorkspaceInfo, providerLabel } from '../../shared/types';
+import { type AgentState, providerLabel, type WorkspaceInfo } from '../../shared/types';
 import { type SessionRow, sessionAgent, workspaceSessions } from '../workspace-sessions';
 import { ProviderIcon } from './ProviderIcon';
 
 interface Props {
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   displayName: string;
   parentId?: string;
   parentTitle?: string;
@@ -130,7 +129,7 @@ function sessionCount(sessions: SessionRow[]) {
   return { count, icon, label: `${count} session${count === 1 ? '' : 's'}` };
 }
 
-function resolveAutopilotSidebarStatus(workspace: OrcaWorkspaceInfo) {
+function resolveAutopilotSidebarStatus(workspace: WorkspaceInfo) {
   const run = workspace.autopilot;
   if (!run || run.archived) return null;
   if (run.status === 'failed') {
@@ -147,7 +146,7 @@ function resolveAutopilotSidebarStatus(workspace: OrcaWorkspaceInfo) {
 }
 
 function resolveSidebarStatus(
-  workspace: OrcaWorkspaceInfo,
+  workspace: WorkspaceInfo,
   agents: ReturnType<typeof workspaceAgents>,
   removing: boolean
 ) {
@@ -162,7 +161,7 @@ function resolveSidebarStatus(
   return autopilotStatus;
 }
 
-function AutopilotSidebarBadge({ workspace }: { workspace: OrcaWorkspaceInfo }) {
+function AutopilotSidebarBadge({ workspace }: { workspace: WorkspaceInfo }) {
   const state =
     workspace.autopilot && !workspace.autopilot.archived ? workspace.autopilot.status : null;
   if (!state) return null;
@@ -247,7 +246,7 @@ function SidebarWorkspaceMeta({
   removing: boolean;
   parentId?: string;
   parentLabel: string | null;
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   agents: ReturnType<typeof workspaceAgents>;
   count: number;
   label: string;
@@ -291,12 +290,12 @@ export function SidebarWorkspace({
   const fullName =
     displayName === workspace.name ? displayName : `${displayName} · ${workspace.name}`;
   const repo = workspace.repoName || projectName;
-  const branch = workspace.branch || (workspace.kind === 'git-worktree' ? 'Detached HEAD' : null);
+  const branch = workspace.branch || 'Detached HEAD';
   if (creating && !removing) {
     return (
       <CreatingWorkspaceRow
         displayName={displayName}
-        badge={branch ?? repo}
+        badge={branch}
         fullName={fullName}
         path={workspace.path}
       />
@@ -307,7 +306,6 @@ export function SidebarWorkspace({
   const agents = workspaceAgents(sessions);
   const status = resolveSidebarStatus(workspace, agents, removing);
   const age = activityAge(workspace.lastActivityAt, nowMs);
-  const Icon = workspace.kind === 'folder' ? Folder : GitBranch;
   const parentLabel = parentContext(parentId, parentTitle);
   const description = sidebarDescription({
     removing,
@@ -333,7 +331,7 @@ export function SidebarWorkspace({
       title={[fullName, description, workspace.path].filter(Boolean).join('\n')}
     >
       <span className="sidebar-workspace-heading">
-        <Icon size={14} />
+        <GitBranch size={14} />
         <span className="sidebar-workspace-name">{displayName}</span>
         {root && <span className="sidebar-workspace-root">Root</span>}
         {status ? (
@@ -345,7 +343,7 @@ export function SidebarWorkspace({
         )}
       </span>
       <SidebarWorkspaceMeta
-        badge={branch ?? repo}
+        badge={branch}
         removing={removing}
         parentId={parentId}
         parentLabel={parentLabel}

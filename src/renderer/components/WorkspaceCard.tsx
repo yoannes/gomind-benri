@@ -35,15 +35,15 @@ import {
 import { type Ref, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
 import type {
+  AgentInfo,
   AgentState,
   ContainerInfo,
   GomindTaskComment,
   GomindTaskInfo,
-  OrcaAgentInfo,
-  OrcaTerminalInfo,
-  OrcaWorkspaceInfo,
+  TerminalInfo,
   TerminalStatus,
   WorkflowConfig,
+  WorkspaceInfo,
 } from '../../shared/types';
 import {
   allConfiguredStatuses,
@@ -58,7 +58,7 @@ import { ContainerHealthBadge, TaskPriorityBadge } from './StatusBadge';
 interface Props {
   ref?: Ref<HTMLElement>;
   projectId: string;
-  workspace: OrcaWorkspaceInfo;
+  workspace: WorkspaceInfo;
   containersById: Map<string, ContainerInfo>;
   task?: GomindTaskInfo | null;
   parentTask?: GomindTaskInfo | null;
@@ -67,11 +67,11 @@ interface Props {
   attention?: WorkspaceAttentionInfo;
   isMine?: boolean;
   onInspectSession: (
-    session: OrcaTerminalInfo | OrcaAgentInfo,
+    session: TerminalInfo | AgentInfo,
     workspaceName: string,
     workspaceId: string
   ) => void;
-  onCloseTerminal?: (terminal: OrcaTerminalInfo) => void;
+  onCloseTerminal?: (terminal: TerminalInfo) => void;
   onInspectContainer: (container: ContainerInfo) => void;
   onRunSkill?: () => void;
   onRunAutopilot?: () => void;
@@ -84,7 +84,7 @@ interface Props {
 }
 
 interface SessionProps {
-  session: OrcaAgentInfo | OrcaTerminalInfo;
+  session: AgentInfo | TerminalInfo;
   expanded: boolean;
   onInspect?: () => void;
   onRemove?: () => void;
@@ -139,7 +139,7 @@ function SubtasksBadge({ subtasks }: { subtasks?: GomindTaskInfo[] }) {
   );
 }
 
-function autopilotPillLabel(run: NonNullable<OrcaWorkspaceInfo['autopilot']>): string {
+function autopilotPillLabel(run: NonNullable<WorkspaceInfo['autopilot']>): string {
   if (run.status === 'running') {
     return `Autopilot ${(run.currentStepIndex ?? 0) + 1}/${run.steps.length}`;
   }
@@ -152,7 +152,7 @@ function AutopilotWorkspacePill({
   autopilot,
   onOpen,
 }: {
-  autopilot: OrcaWorkspaceInfo['autopilot'];
+  autopilot: WorkspaceInfo['autopilot'];
   onOpen?: () => void;
 }) {
   if (!autopilot || autopilot.archived || !onOpen) return null;
@@ -234,11 +234,7 @@ function SessionRow({ session, expanded, onInspect, onRemove, removing }: Sessio
                 disabled={removing}
                 onClick={onRemove}
                 aria-label={`Remove ${title}`}
-                title={
-                  session.source === 'benri'
-                    ? 'Remove from card (keeps log in History)'
-                    : 'Close terminal in Orca'
-                }
+                title="Remove from card (keeps log in History)"
               >
                 {removing ? <Loader2 size={12} className="spin" /> : <X size={13} />}
               </button>
@@ -308,7 +304,7 @@ function SessionRow({ session, expanded, onInspect, onRemove, removing }: Sessio
   );
 }
 
-function Details({ expanded, workspace }: { expanded: boolean; workspace: OrcaWorkspaceInfo }) {
+function Details({ expanded, workspace }: { expanded: boolean; workspace: WorkspaceInfo }) {
   return (
     <>
       {expanded && (
@@ -360,7 +356,7 @@ function LaunchActions({
           type="button"
           className="btn btn-sm"
           onClick={onCreateAgent}
-          title="Start a new agent in this workspace (Benri or Orca)"
+          title="Start a new agent in this workspace"
         >
           <Bot size={12} />
           Agent
@@ -371,7 +367,7 @@ function LaunchActions({
           type="button"
           className="btn btn-sm"
           onClick={onCreateTerminal}
-          title="Create a new terminal in this workspace (Benri or Orca)"
+          title="Create a new terminal in this workspace"
         >
           <TerminalIcon size={12} />
           Terminal
@@ -401,7 +397,7 @@ function containerHealth(linkedContainers: ContainerInfo[]) {
   return { containersBadgeClass, healthyContainerCount };
 }
 
-function workspaceClass(workspace: OrcaWorkspaceInfo, attention: Props['attention']) {
+function workspaceClass(workspace: WorkspaceInfo, attention: Props['attention']) {
   const needsAttention =
     attention?.kind === 'needs_input' ||
     workspace.terminals.some((t) => t.agentState === 'blocked' || t.agentState === 'waiting') ||
@@ -629,9 +625,6 @@ export function WorkspaceCard({
   function renderSessions() {
     return (
       <>
-        {!hasSessions && workspace.kind !== 'git-worktree' && (
-          <div className="workspace-empty-terms">No open terminals or agents</div>
-        )}
         {hasSessions && (
           <div className="session-list">
             {agents.map((agent, idx) => (
@@ -895,7 +888,7 @@ export function WorkspaceCard({
                 onClick={onRemoveWorkspace}
                 aria-label={`Remove workspace ${workspace.name}`}
                 title={
-                  isStaleStack ? 'Remove stale workspace and run archive hooks' : 'Remove workspace'
+                  isStaleStack ? 'Remove workspace and keep containers running' : 'Remove workspace'
                 }
               >
                 <Trash2 size={13} />

@@ -12,7 +12,6 @@ import {
 import type { ProjectInput } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
 import { hostCommand } from './host-command';
-import { listOrcaRepos } from './orca';
 import { execLocal, execRemote } from './ssh';
 
 export async function localGitIdentity() {
@@ -44,7 +43,7 @@ function validIdentity(path: unknown) {
 }
 
 // Drafts have no stored ID. Rebuild only the personal SSH connection. Never
-// accept a command, executable, shared profile or local Orca mode from it.
+// accept a command, executable, or shared profile from it.
 export function sharedConnection(value: unknown): ProjectInput | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { connectionType, serverAddress, sshUser, sshPort, sshIdentityFile, useTailscaleSsh } =
@@ -135,24 +134,14 @@ export function parseSharedRegistry(stdout: string) {
 }
 
 async function findRepositories(project: ProjectInput, repos: Map<string, SharedRepositoryOption>) {
-  const [git, orca] = await Promise.all([execRemote(project, scan, 9000), listOrcaRepos(project)]);
-  for (const repo of orca.repos.slice(0, 200)) {
-    const path = rootPath(repo.path);
-    if (!path || repo.kind !== 'git' || repos.has(path)) continue;
-    const name = repo.displayName;
-    repos.set(path, {
-      path,
-      name: name.length <= 200 && !hasControlCharacters(name) ? name : basename(path),
-      source: 'orca',
-    });
-  }
+  const git = await execRemote(project, scan, 9000);
   const paths = git.ok ? git.stdout.split('\0') : [];
   const complete = paths.pop() === '' && paths.at(-1) === 'DONE';
   for (const value of paths.slice(0, 200)) {
     const path = rootPath(value);
     if (path && !repos.has(path)) repos.set(path, { path, name: basename(path), source: 'git' });
   }
-  return !complete || orca.repos.length > 200;
+  return !complete;
 }
 
 export async function discoverSharedProjects(value: unknown): Promise<SharedDiscovery> {
