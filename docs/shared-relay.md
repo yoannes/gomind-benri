@@ -33,7 +33,7 @@ Setup needs no sudo, system service or new Linux account.
 Everyone uses their own existing SSH login. You can use an SSH config alias
 or a Tailscale machine.
 
-1. In **Project settings → Project & server**, select the server and turn on
+1. In **Project settings → Server**, select the server. Open **Project** and turn on
    **Share or join a Linux project**. Benri looks for repositories over SSH.
    If you type or change the connection details, click **Find projects**.
 2. Choose a **Repository**. For the host, Benri lists previously shared
@@ -55,7 +55,8 @@ or a Tailscale machine.
 
 ## Join a project
 
-Choose your SSH connection and enable **Share or join a Linux project**.
+Choose your SSH connection under **Server**. Open **Project** and enable
+**Share or join a Linux project**.
 Select a project under **Available shared projects**. Verify the host login
 and your own Git identity, then click **Join project**. Benri installs a
 bridge under your SSH login and checks access through the host relay. You
@@ -65,6 +66,14 @@ ask the host to open the project and add your Linux username, then refresh.
 Each teammate can sign in under **AI providers** and select their own
 account for agents and Autopilot. Editor and time zone overrides are
 optional under **Team access → Advanced settings**.
+
+## Update an existing project
+
+After changing the connection under **Server**, such as switching from SSH
+to Tailscale, open **Project** and select the shared repository again. Use
+**Find projects** if the list is empty. Click **Save changes** to recheck
+access and update the same project.
+If you're the host, review the member list before confirming **Apply access**.
 
 ## Checkout access
 
@@ -111,7 +120,7 @@ account, a collection or a personal access token.
    shared checkout needs one GitHub.com `origin`, such as
    `git@github.com:team/app.git`, `ssh://git@github.com/team/app.git` or
    `https://github.com/team/app.git`. If Benri reports that the shared
-   relay needs an update, the host can open **Project settings → Relay**
+   relay needs an update, the host can open **Project settings → Server → Relay**
    and choose **Update relay** when jobs are idle.
 2. In **Project settings → GitHub**, check the repository. Choose **Fetch
    only**, **Fetch and push** or **Fetch, push and open pull requests**.

@@ -64,9 +64,9 @@ Open **Settings** next to **Auto-sync** at the bottom of the sidebar. Under **Ap
 > [!IMPORTANT]
 > **Test connection** checks access without installing the relay. By default, **Add project** connects to the server and installs or updates `benri-relay` under `~/.local/share/benri/` on the remote account. Only add a host you have permission to manage. Read the [security notes](SECURITY.md#before-connecting-a-project) first.
 
-To share one worktree and preview with trusted teammates, follow the [shared Linux relay setup](docs/shared-relay.md). Choose your server and enable **Share or join a Linux project**. The host picks the repository, adds teammates by SSH username and clicks **Set up project**. Setup needs no sudo or permission changes. Teammates select the shared project and click **Join project** using their own SSH login and Git identity. **Every member can use the host’s files and credentials, even outside the project.** Use a dedicated development VM with trusted teammates.
+To share one worktree and preview with trusted teammates, follow the [shared Linux relay setup](docs/shared-relay.md). Choose your server, then open **Project** and enable **Share or join a Linux project**. The host picks the repository, adds teammates by SSH username and clicks **Set up project**. Setup needs no sudo or permission changes. Teammates select the shared project and click **Join project** using their own SSH login and Git identity. **Every member can use the host’s files and credentials, even outside the project.** Use a dedicated development VM with trusted teammates.
 
-1. Click **Add Your First Project**. Under **Project & server**, choose **SSH** or **Tailscale** and enter the connection details. You can use an SSH config alias or select a Tailscale peer.
+1. Click **Add Your First Project**. Under **Server**, choose **SSH** or **Tailscale** and enter the connection details. You can use an SSH config alias or select a Tailscale peer.
 2. Under **Workspaces**, enter the absolute path of the checkout on the server.
 3. Click **Test connection** to check the server and Git access. Once the test succeeds, click **Add project**. The dashboard lists linked worktrees on the next refresh.
 

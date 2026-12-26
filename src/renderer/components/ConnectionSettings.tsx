@@ -2,13 +2,12 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
-  FolderGit2,
+  Folder,
   Network,
   RefreshCw,
   Server,
 } from 'lucide-react';
-import { DEFAULT_POLL_INTERVAL_SEC } from '../../shared/types';
-import { SharedRelaySettings } from './SharedRelaySettings';
+import { RelaySettings } from './RelaySettings';
 import { findMatchingSshHost, matchesTailscalePeer } from './tailscale-matching';
 import type { SettingsProps } from './use-project-settings';
 
@@ -282,11 +281,6 @@ function HostFields({ settings }: SettingsProps) {
 export function ConnectionSettings({ settings }: SettingsProps) {
   const {
     section,
-    name,
-    setName,
-    pollIntervalText,
-    setPollIntervalText,
-    pollError,
     isTailscale,
     matchedSshForAddress,
     sshUser,
@@ -297,46 +291,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
     setSection,
   } = settings;
   return (
-    <section data-section="connection" hidden={section !== 'connection'}>
-      <div className="settings-card project-fields">
-        <div className="field">
-          <label htmlFor="project-name">Project name</label>
-          <input
-            id="project-name"
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Defaults to the server address"
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="project-poll">Refresh interval</label>
-          <div className="interval-input">
-            <input
-              id="project-poll"
-              type="text"
-              inputMode="numeric"
-              value={pollIntervalText}
-              onChange={(e) => {
-                const value = e.currentTarget.value;
-                if (/^\d*$/.test(value)) setPollIntervalText(value);
-              }}
-              ref={(input) => input?.setCustomValidity(pollError)}
-              aria-invalid={!!pollError}
-              aria-describedby={pollError ? 'project-poll-error' : 'project-poll-unit'}
-              placeholder={String(DEFAULT_POLL_INTERVAL_SEC)}
-            />
-            <span id="project-poll-unit">seconds</span>
-          </div>
-          {pollError && (
-            <span id="project-poll-error" className="field-hint">
-              {pollError}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <h2>Server connection</h2>
+    <section data-section="server" hidden={section !== 'server'}>
       <HostFields settings={settings} />
 
       <h2>{isTailscale ? 'SSH over Tailscale' : 'SSH settings'}</h2>
@@ -405,10 +360,14 @@ export function ConnectionSettings({ settings }: SettingsProps) {
           <span className="field-hint">Leave fields blank to use your SSH defaults.</span>
         )}
       </div>
-      <SharedRelaySettings settings={settings} />
-      <button className="settings-next" type="button" onClick={() => setSection('workspaces')}>
-        <FolderGit2 size={16} /> Configure Git workspaces <ChevronRight size={15} />
-      </button>
+      {(!settings.initial || settings.needsSetup) && (
+        <button className="settings-next" type="button" onClick={() => setSection('project')}>
+          <Folder size={16} />{' '}
+          {settings.needsSetup ? 'Choose the shared repository' : 'Project details and team access'}
+          <ChevronRight size={15} />
+        </button>
+      )}
+      <RelaySettings settings={settings} />
     </section>
   );
 }

@@ -25,7 +25,7 @@ export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) 
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => setSettings({ project: selectedProject, section: 'connection' })}
+            onClick={() => setSettings({ project: selectedProject, section: 'server' })}
           >
             {selectedProject.sharedRelay ? 'Check shared server' : 'Edit Connection'}
           </button>

@@ -26,7 +26,7 @@ import {
 } from '../../shared/types';
 import { formatTime } from '../format-time';
 import { needsRelayUpdate, relayUpdateLabel, relayUpdateTarget } from '../relay-update';
-import type { SettingsSection } from './ProjectSettings';
+import type { SettingsTarget } from './ProjectSettings';
 import { ProviderIcon } from './ProviderIcon';
 import { ProjectHealthDot } from './StatusBadge';
 import './project-menu.css';
@@ -38,7 +38,7 @@ interface Props {
   autoRefresh: boolean;
   polling: boolean;
   onHistory: () => void;
-  onSettings: (section: SettingsSection) => void;
+  onSettings: (section: SettingsTarget) => void;
   onDelete: () => void;
 }
 
@@ -266,7 +266,7 @@ export function ProjectMenu(props: Props) {
           type="button"
           popoverTarget={id}
           popoverTargetAction="hide"
-          onClick={() => onSettings('connection')}
+          onClick={() => onSettings('project')}
         >
           <Settings size={15} />
           Project settings

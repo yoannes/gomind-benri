@@ -144,7 +144,7 @@ The host verifies the SSH member through the existing local socket. Shared
 commands still run as the host account. Only invite people you trust with
 that account's files and credentials.
 
-On an existing installation, the host can open **Project settings → Relay**
+On an existing installation, the host can open **Project settings → Server → Relay**
 and choose **Update relay** when jobs are idle to upload the bundled binary,
 restart the shared relay listener and save the previous version as
 `relay.previous`. Alternatively, applying team access with the current

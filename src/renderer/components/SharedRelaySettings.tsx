@@ -376,9 +376,9 @@ function GitIdentity({ settings }: SettingsProps) {
 
 function Advanced({ settings }: SettingsProps) {
   const { sharedRelay, setSharedRelay, initial, needsSetup } = settings;
-  const [visited, setVisited] = useState(settings.section === 'connection');
+  const [visited, setVisited] = useState(settings.section === 'project');
   useEffect(() => {
-    if (settings.section === 'connection') setVisited(true);
+    if (settings.section === 'project') setVisited(true);
   }, [settings.section]);
   if (!sharedRelay) return null;
   return (

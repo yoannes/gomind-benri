@@ -434,27 +434,28 @@ function SharedRelayUpdateModal({
 }
 
 export function RelaySettings({ settings }: SettingsProps) {
-  const { section, initial, relay } = settings;
+  const { initial, relay, relayTargetChanged, relayHeading } = settings;
   return (
-    <section data-section="relay" hidden={section !== 'relay'}>
-      <p className="settings-intro">
-        Inspect the live <code>benri-relay</code> daemon running on this project’s server, its
-        version and capabilities, and update it when needed.
-      </p>
-      {!initial ? (
-        <div className="settings-card">
-          <span>Save this project first to connect and inspect its relay.</span>
-        </div>
-      ) : !relay ? (
-        <div className="settings-card">
-          <span>No live relay status is available yet. Check the server connection.</span>
-        </div>
-      ) : (
+    <>
+      <h2 className="relay-heading" ref={relayHeading} tabIndex={-1}>
+        Relay
+      </h2>
+      {relay && initial ? (
         <div className="relay-settings-stack">
           <RelayStatusCard project={initial} relay={relay} />
           <RelayCapabilitiesCard project={initial} relay={relay} />
         </div>
+      ) : (
+        <div className="settings-card">
+          <span className="field-hint">
+            {!initial
+              ? 'Save this project to connect and inspect its relay.'
+              : relayTargetChanged
+                ? 'Save your changes to check the relay for this connection.'
+                : 'No live relay status is available yet. Check the server connection.'}
+          </span>
+        </div>
       )}
-    </section>
+    </>
   );
 }

@@ -195,6 +195,40 @@
   grid-template-columns: minmax(0, 1fr) minmax(160px, 28%);
 }
 
+.project-summary {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.project-summary > svg {
+  color: var(--text-secondary);
+}
+
+.project-summary-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-weight: 550;
+}
+
+.relay-heading {
+  width: fit-content;
+  scroll-margin-top: 24px;
+}
+
+.relay-heading:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 4px;
+  border-radius: 3px;
+}
+
 .ssh-fields {
   display: grid;
   gap: 16px;

@@ -37,8 +37,8 @@ export function ProviderSettings({ settings }: SettingsProps) {
             Add the project first, then return to Settings to connect Claude, Codex, or Antigravity
             on its relay server.
           </p>
-          <button type="button" className="btn" onClick={() => setSection('connection')}>
-            <ArrowLeft size={14} /> Project &amp; server
+          <button type="button" className="btn" onClick={() => setSection('project')}>
+            <ArrowLeft size={14} /> Back to Project
           </button>
         </div>
       ) : !initial.sharedRelay && (!gomindStatus?.connected || relayAccountsRequiresAuth) ? (

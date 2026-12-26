@@ -177,7 +177,11 @@ export function GitHubSettings({ settings }: SettingsProps) {
   const { initial, sharedRelay, changed, section, setSection } = settings;
   if (section !== 'github') return null;
   const ready =
-    initial?.sharedRelay && sharedRelay && !changed('connection') && !changed('workspaces');
+    initial?.sharedRelay &&
+    sharedRelay &&
+    !changed('project') &&
+    !changed('server') &&
+    !changed('workspaces');
   return (
     <section data-section="github">
       <p className="settings-intro">
@@ -192,8 +196,8 @@ export function GitHubSettings({ settings }: SettingsProps) {
             Save the project with a shared Linux relay and a GitHub origin, then reopen GitHub
             settings.
           </p>
-          <button className="btn" type="button" onClick={() => setSection('connection')}>
-            <ArrowLeft size={14} /> Project &amp; server
+          <button className="btn" type="button" onClick={() => setSection('project')}>
+            <ArrowLeft size={14} /> Back to Project
           </button>
         </div>
       )}

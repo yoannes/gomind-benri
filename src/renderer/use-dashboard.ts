@@ -10,7 +10,7 @@ import type {
   WorkspaceGroupBy,
 } from '../shared/types';
 import type { InspectorTarget } from './components/InspectorDrawer';
-import type { SettingsSection } from './components/ProjectSettings';
+import type { SettingsTarget } from './components/ProjectSettings';
 import type { SkillTarget } from './components/SkillRun';
 import { useWorkspaceCreation } from './components/use-workspace-creation';
 import {
@@ -65,7 +65,7 @@ export function useDashboard() {
 
   const [settings, setSettings] = useState<{
     project: ProjectConfig | null;
-    section: SettingsSection;
+    section: SettingsTarget;
   } | null>(null);
   const [inspector, setInspector] = useState<InspectorTarget | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);

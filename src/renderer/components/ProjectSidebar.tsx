@@ -287,7 +287,7 @@ export function ProjectSidebar({ dashboard }: { dashboard: SidebarState }) {
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          onClick={() => setSettings({ project: null, section: 'connection' })}
+          onClick={() => setSettings({ project: null, section: 'server' })}
         >
           <Plus size={13} />
           Add

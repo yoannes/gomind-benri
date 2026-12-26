@@ -2,14 +2,14 @@ import {
   BookOpenCheck,
   Brain,
   FileCode2,
+  Folder,
   FolderGit2,
   GitBranch,
   KeyRound,
-  Radio,
   Server,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { validSharedPath, validSharedProfile } from '../../shared/shared-relay';
 import {
   type ConnectionTestResult,
@@ -28,8 +28,8 @@ import { useProviderAccounts } from './use-provider-accounts';
 import { useServerConnection } from './use-server-connection';
 import { useSharedOnboarding } from './use-shared-onboarding';
 export const sections = [
-  { id: 'connection', label: 'Project & server', icon: Server, group: 'Setup' },
-  { id: 'relay', label: 'Relay', icon: Radio, group: null },
+  { id: 'project', label: 'Project', icon: Folder, group: 'Setup' },
+  { id: 'server', label: 'Server', icon: Server, group: null },
   { id: 'workspaces', label: 'Workspaces', icon: FolderGit2, group: null },
   { id: 'codeRules', label: 'Code Rules', icon: BookOpenCheck, group: null },
   { id: 'providers', label: 'AI providers', icon: KeyRound, group: 'Integrations' },
@@ -38,10 +38,11 @@ export const sections = [
   { id: 'workflow', label: 'Task workflow', icon: FileCode2, group: null },
 ] as const;
 
-export type SettingsSection = (typeof sections)[number]['id'];
+type SettingsSection = (typeof sections)[number]['id'];
+export type SettingsTarget = SettingsSection | 'relay';
 export interface ProjectSettingsProps {
   initial: ProjectConfig | null;
-  initialSection: SettingsSection;
+  initialSection: SettingsTarget;
   relay?: RelayStatus | null;
   onClose: () => void;
   onSave: (input: ProjectInput, existingId?: string, presetId?: string) => Promise<void>;
@@ -128,7 +129,9 @@ export function useProjectSettings({
   } = accounts;
   const workflow = useWorkflowSettings(initial, gomindCollection, assigned);
   const { workflowDrafting, workflowYaml } = workflow;
-  const [section, selectSection] = useState<SettingsSection>(initialSection);
+  const [section, selectSection] = useState<SettingsSection>(
+    initialSection === 'relay' ? 'server' : initialSection
+  );
   const rules = useCodeRules(
     initial,
     section === 'codeRules',
@@ -136,6 +139,7 @@ export function useProjectSettings({
   );
   const form = useRef<HTMLFormElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const relayHeading = useRef<HTMLHeadingElement>(null);
   const [testing, setTesting] = useState(false);
   const testRequest = useRef(0);
   const [testResult, setTestResult] = useState<(ConnectionTestResult & { key: string }) | null>(
@@ -251,22 +255,18 @@ export function useProjectSettings({
     sshPort,
     sshIdentityFile,
     useTailscaleSsh,
-    sharedRelay,
   ];
-  const connectionKey = JSON.stringify([server, repositoryPath]);
+  const connectionKey = JSON.stringify([server, sharedRelay, repositoryPath]);
   const values = {
     github: '',
-    relay: '',
     target: JSON.stringify(connection),
     server: JSON.stringify(server),
-    connection: JSON.stringify([name, pollIntervalText, server]),
+    project: JSON.stringify([name, pollIntervalText, sharedRelay]),
     workspaces: repositoryPath,
     providers: JSON.stringify(PROVIDER_KINDS.map((provider) => assigned[provider].id)),
     workflow: workflowYaml,
   };
   const [original] = useState(values);
-  const serverChanged = !initial || values.server !== original.server;
-  const showRelayNotice = !sharedRelay && serverChanged;
   const changed = (id: SettingsSection) =>
     id === 'codeRules'
       ? rules.dirty
@@ -277,6 +277,10 @@ export function useProjectSettings({
   const needsSetup =
     !!sharedRelay &&
     (!initial?.sharedRelay || values.target !== original.target || changed('workspaces'));
+  // Relay status and update actions belong to the saved server, never a new target in the form.
+  const relayTargetChanged =
+    changed('server') || !!initial?.sharedRelay !== !!sharedRelay || needsSetup;
+  const showRelayNotice = !sharedRelay && (!initial || relayTargetChanged);
   const sharedPathMissing =
     !!sharedRelay && (!validSharedPath({ repositoryPath }) || onboarding.missingGrant);
   const pending = pendingSection(
@@ -285,9 +289,15 @@ export function useProjectSettings({
     workflowDrafting,
     !!rules.busy
   );
+  const showRelay = useCallback(() => {
+    relayHeading.current?.focus({ preventScroll: true });
+    relayHeading.current?.scrollIntoView({ block: 'start' });
+  }, []);
+
   useLayoutEffect(() => {
-    if (!initial) form.current?.querySelector<HTMLInputElement>('#project-name')?.focus();
-  }, [initial]);
+    if (initialSection === 'relay') showRelay();
+    else if (!initial) form.current?.querySelector<HTMLInputElement>('#project-name')?.focus();
+  }, [initial, initialSection, showRelay]);
 
   const setSection = (next: SettingsSection) => {
     if (next === section) return;
@@ -328,12 +338,12 @@ export function useProjectSettings({
   const validateShared = () => {
     if (!sharedRelay) return true;
     if (!validSharedProfile(sharedRelay)) {
-      setSection('connection');
+      setSection('project');
       setFormError('Check your Git name, commit email, editor and time zone.');
       return false;
     }
     if (!sharedPathMissing) return true;
-    setSection('connection');
+    setSection('project');
     setFormError(
       onboarding.joining
         ? 'Select an available shared project.'
@@ -439,7 +449,7 @@ export function useProjectSettings({
     try {
       const input = buildInput();
       if (needsSetup) {
-        setSection('connection');
+        setSection('project');
         const profile = await onboarding.prepare(input);
         if (!profile) return;
         input.sharedRelay = profile;
@@ -478,7 +488,10 @@ export function useProjectSettings({
     pending,
     changed,
     initial,
-    relay,
+    relay: relayTargetChanged ? null : relay,
+    relayTargetChanged,
+    relayHeading,
+    showRelay,
     dirty,
     handleTest,
     testing,

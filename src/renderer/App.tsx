@@ -104,7 +104,7 @@ export function App() {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => setSettings({ project: null, section: 'connection' })}
+              onClick={() => setSettings({ project: null, section: 'server' })}
             >
               <Plus size={15} />
               Add Your First Project
