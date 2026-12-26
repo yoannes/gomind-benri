@@ -30,7 +30,9 @@ const api: BenriApi = {
   githubPublish: (id, workspace, request) =>
     ipcRenderer.invoke('github:publish', id, workspace, request),
   localGitIdentity: () => ipcRenderer.invoke('shared:git-identity'),
-  discoverSharedProjects: (connection) => ipcRenderer.invoke('shared:discover', connection),
+  discoverSharedProjects: (connection, scope, requestId) =>
+    ipcRenderer.invoke('shared:discover', connection, scope, requestId),
+  cancelSharedDiscovery: (requestId) => ipcRenderer.send('shared:cancel-discovery', requestId),
   readSharedTeammates: (requestId, connection, host, repository) =>
     ipcRenderer.invoke('shared:teammates', requestId, connection, host, repository),
   cancelSharedTeammates: (requestId) => ipcRenderer.send('shared:cancel-teammates', requestId),

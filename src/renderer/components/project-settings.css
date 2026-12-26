@@ -122,9 +122,37 @@
   margin-top: 4px;
 }
 
-.settings-notice .btn {
+.settings-notice > .btn {
   align-self: flex-start;
   margin-left: auto;
+}
+
+.connection-result {
+  flex: 1;
+  min-width: 0;
+}
+
+.connection-result > .field-hint {
+  margin-top: 6px;
+}
+
+.project-invitations {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-top: 1px solid var(--green-border);
+  margin: 10px 0 8px;
+  padding-top: 10px;
+}
+
+.project-invitations .field {
+  flex: 1 1 240px;
+}
+
+.project-invitations:where(:has(select)) > .btn {
+  align-self: flex-end;
+  min-height: 36px;
 }
 
 .settings-notice summary {

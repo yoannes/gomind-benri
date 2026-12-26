@@ -20,6 +20,7 @@ import { GitHubSettings } from './GitHubSettings';
 import { GomindSettings } from './GomindSettings';
 import { ProjectDetails, ProjectName } from './ProjectDetails';
 import { ProviderSettings } from './ProviderSettings';
+import { SharedProjectInvitations } from './SharedProjectInvitations';
 import {
   type ProjectSettingsProps,
   type SettingsProps,
@@ -44,9 +45,8 @@ function SettingsNotice({ settings }: SettingsProps) {
     formError,
     setFormError,
     testResult,
-    connectionKey,
     serverAddress,
-    setTestResult,
+    dismissTest,
   } = settings;
   function renderPending() {
     return (
@@ -96,18 +96,33 @@ function SettingsNotice({ settings }: SettingsProps) {
           </button>
         </div>
       ) : (
-        testResult?.key === connectionKey && (
+        testResult && (
           <div
             className={`settings-notice test-result ${testResult.ok ? 'ok' : 'fail'}`}
             role="status"
           >
             {testResult.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
-            <div>
+            <div className="connection-result">
               <strong>
                 {testResult.ok
                   ? `Connected to ${testResult.hostname || serverAddress} in ${testResult.latencyMs} ms`
                   : testResult.error || 'Connection failed'}
               </strong>
+              {testResult.invitations && (
+                <SharedProjectInvitations
+                  result={testResult.invitations}
+                  disabled={settings.saving}
+                  onReview={(discovery, path) => {
+                    settings.onboarding.reviewInvitation(discovery, path);
+                    setSection('project');
+                    requestAnimationFrame(() =>
+                      settings.form.current
+                        ?.querySelector<HTMLInputElement>('#shared-git-name')
+                        ?.focus()
+                    );
+                  }}
+                />
+              )}
               {testResult.details.length > 0 && (
                 <details>
                   <summary>Connection details</summary>
@@ -121,7 +136,7 @@ function SettingsNotice({ settings }: SettingsProps) {
               className="btn btn-sm btn-icon"
               type="button"
               aria-label="Dismiss result"
-              onClick={() => setTestResult(null)}
+              onClick={dismissTest}
             >
               <X size={14} />
             </button>

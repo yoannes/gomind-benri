@@ -174,8 +174,12 @@ export async function readSharedTeammates(
   return result.ok ? parseSharedTeammates(result.stdout, host, repository) : null;
 }
 
-async function findRepositories(project: ProjectInput, repos: Map<string, SharedRepositoryOption>) {
-  const git = await execRemote(project, scan, 9000);
+async function findRepositories(
+  project: ProjectInput,
+  repos: Map<string, SharedRepositoryOption>,
+  signal: AbortSignal
+) {
+  const git = await execRemote(project, scan, 9000, signal);
   const paths = git.ok ? git.stdout.split('\0') : [];
   const complete = paths.pop() === '' && paths.at(-1) === 'DONE';
   for (const value of paths.slice(0, 200)) {
@@ -235,18 +239,24 @@ export function describeSharedDiscoveryFailure(
   return 'Could not read shared projects. Check your SSH connection and server setup.';
 }
 
-export async function discoverSharedProjects(value: unknown): Promise<SharedDiscovery> {
+export async function discoverSharedProjects(
+  value: unknown,
+  scope: 'shared' | 'all',
+  signal: AbortSignal
+): Promise<SharedDiscovery> {
   const project = sharedConnection(value);
   if (!project)
     return { ok: false, error: 'Check your SSH host, personal username, port and key path.' };
   try {
-    const result = await execRemote(project, hostCommand({}), 10000);
+    const result = await execRemote(project, hostCommand({}), 10000, signal);
     const list = result.ok && parseSharedRegistry(result.stdout);
     if (!list) return { ok: false, error: describeSharedDiscoveryFailure(result, project) };
     const repos = new Map<string, SharedRepositoryOption>();
     for (const path of list.paths)
       repos.set(path, { path, name: basename(path), source: 'shared' });
-    const partial = list.canManage && (await findRepositories(project, repos));
+    // Testing a connection only reads grants. Folder scans require explicit team setup.
+    const partial =
+      scope === 'all' && list.canManage && (await findRepositories(project, repos, signal));
     return {
       ok: true,
       login: list.login,

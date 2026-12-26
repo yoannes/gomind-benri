@@ -12,7 +12,6 @@ import type React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { validSharedPath, validSharedProfile } from '../../shared/shared-relay';
 import {
-  type ConnectionTestResult,
   PROVIDER_KINDS,
   type ProjectConfig,
   type ProjectInput,
@@ -23,6 +22,7 @@ import {
 } from '../../shared/types';
 import { useProjectFields } from './project-settings-fields';
 import { useCodeRules } from './use-code-rules';
+import { useConnectionTest } from './use-connection-test';
 import { DEFAULT_GOMIND_URL, useGomindSettings, useWorkflowSettings } from './use-gomind-settings';
 import { useProviderAccounts } from './use-provider-accounts';
 import { useServerConnection } from './use-server-connection';
@@ -59,19 +59,6 @@ function pendingSection(
   return rules ? 'codeRules' : null;
 }
 
-function failedConnectionTest(key: string, err: unknown): ConnectionTestResult & { key: string } {
-  return {
-    key,
-    ok: false,
-    latencyMs: 0,
-    hostname: null,
-    os: null,
-    containerRuntime: null,
-    error: err instanceof Error ? err.message : String(err),
-    details: [],
-  };
-}
-
 function sshConnection({
   connectionType,
   serverAddress,
@@ -101,7 +88,7 @@ export function useProjectSettings({
   const { connectionType, serverAddress, sshUser, sshPort, useTailscaleSsh, sshIdentityFile } =
     serverFields;
   const fields = useProjectFields(initial);
-  const { name, setName, pollIntervalText, repositoryPath } = fields;
+  const { name, pollIntervalText, repositoryPath } = fields;
   const connection = sshConnection(serverFields);
   const onboarding = useSharedOnboarding(initial, fields, connection);
   const { sharedRelay, setSharedRelay } = onboarding;
@@ -140,11 +127,6 @@ export function useProjectSettings({
   const form = useRef<HTMLFormElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const relayHeading = useRef<HTMLHeadingElement>(null);
-  const [testing, setTesting] = useState(false);
-  const testRequest = useRef(0);
-  const [testResult, setTestResult] = useState<(ConnectionTestResult & { key: string }) | null>(
-    null
-  );
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -193,7 +175,7 @@ export function useProjectSettings({
   function selectHost(defaultName: string) {
     setFormError(null);
     if (sharedRelay) onboarding.discover();
-    if (!name.trim()) setName(defaultName);
+    fields.suggestName(defaultName);
   }
 
   function handleSelectSshHost(host: SshConfigHost) {
@@ -256,7 +238,9 @@ export function useProjectSettings({
     sshIdentityFile,
     useTailscaleSsh,
   ];
-  const connectionKey = JSON.stringify([server, sharedRelay, repositoryPath]);
+  const { test, testing, testResult, dismissTest } = useConnectionTest(
+    JSON.stringify([server, sharedRelay, repositoryPath])
+  );
   const values = {
     github: '',
     target: JSON.stringify(connection),
@@ -395,19 +379,10 @@ export function useProjectSettings({
   const handleTest = async () => {
     const valid = needsSetup ? validateConnection() : validate();
     if (!valid) return;
-    const id = ++testRequest.current;
-    const testedKey = connectionKey;
     setFormError(null);
-    setTesting(true);
-    setTestResult(null);
-    try {
-      const result = await window.benri.testConnection(buildTestInput());
-      if (testRequest.current === id) setTestResult({ ...result, key: testedKey });
-    } catch (err) {
-      if (testRequest.current === id) setTestResult(failedConnectionTest(testedKey, err));
-    } finally {
-      if (testRequest.current === id) setTesting(false);
-    }
+    const ok = await test(buildTestInput(), !initial && !sharedRelay ? connection : undefined);
+    if (ok && !initial && needsSetup && !onboarding.discovery?.ok && !onboarding.searching)
+      onboarding.discover();
   };
 
   function validateWorkspace() {
@@ -498,8 +473,7 @@ export function useProjectSettings({
     showRelayNotice,
     formError,
     testResult,
-    connectionKey,
-    setTestResult,
+    dismissTest,
     scroll,
     selectedSection,
     accountsBusy,

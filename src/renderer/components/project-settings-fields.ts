@@ -11,15 +11,18 @@ function parsePollInterval(text: string) {
 }
 
 export function useProjectFields(initial: ProjectConfig | null) {
-  const [name, setName] = useState(initial?.name ?? '');
+  const [name, setName] = useState({ value: initial?.name ?? '', suggested: false });
   const [repositoryPath, setRepositoryPath] = useState(initial?.repositoryPath ?? '');
   const [pollIntervalText, setPollIntervalText] = useState(
     String(initial?.pollIntervalSec ?? DEFAULT_POLL_INTERVAL_SEC)
   );
 
   return {
-    name,
-    setName,
+    name: name.value,
+    setName: (value: string) => setName({ value, suggested: false }),
+    suggestName: (value: string) => {
+      if (name.suggested || !name.value.trim()) setName({ value, suggested: true });
+    },
     ...parsePollInterval(pollIntervalText),
     pollIntervalText,
     setPollIntervalText,

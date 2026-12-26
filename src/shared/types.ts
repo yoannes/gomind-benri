@@ -937,7 +937,12 @@ export interface BenriApi {
   githubFetch: (id: string, attempt: string) => Promise<GitHubResult>;
   githubPublish: (id: string, workspaceId: string, request: GitHubPublish) => Promise<GitHubResult>;
   localGitIdentity: () => Promise<Pick<SharedProfile, 'gitName' | 'gitEmail'> | null>;
-  discoverSharedProjects: (connection: SharedConnection) => Promise<SharedDiscovery>;
+  discoverSharedProjects: (
+    connection: SharedConnection,
+    scope: 'shared' | 'all',
+    requestId: string
+  ) => Promise<SharedDiscovery>;
+  cancelSharedDiscovery: (requestId: string) => void;
   // Only the host can read the list. An empty list means host-only, null means unavailable.
   readSharedTeammates: (
     requestId: string,

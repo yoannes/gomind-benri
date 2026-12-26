@@ -23,15 +23,15 @@ export function useSharedOnboarding(
   const [requested, setRequested] = useState(false);
   const [manual, setManual] = useState(false);
   const [failure, setFailure] = useState<Extract<SharedSetupResult, { ok: false }> | null>(null);
-  const request = useRef(0);
+  const request = useRef<string | null>(null);
   const connectionKey = JSON.stringify(connection);
   const enabled = !!sharedRelay;
   const { setRepositoryPath } = fields;
   const previous = useRef(connectionKey);
 
   useLayoutEffect(() => {
-    request.current++;
-    setDiscovery(null);
+    // An invitation selected from a connection test already has a verified list.
+    if (!enabled || connectionKey !== previous.current) setDiscovery(null);
     setFailure(null);
     setSearching(false);
     setManual(false);
@@ -41,7 +41,8 @@ export function useSharedOnboarding(
     }
     previous.current = connectionKey;
     return () => {
-      request.current++;
+      if (request.current) window.benri.cancelSharedDiscovery(request.current);
+      request.current = null;
     };
   }, [connectionKey, enabled, setRepositoryPath]);
 
@@ -66,11 +67,12 @@ export function useSharedOnboarding(
 
   const search = useEffectEvent(async () => {
     if (!enabled || !connection.serverAddress) return;
-    const id = ++request.current;
+    const id = crypto.randomUUID();
+    request.current = id;
     setSearching(true);
     setFailure(null);
     try {
-      const result = await window.benri.discoverSharedProjects(connection);
+      const result = await window.benri.discoverSharedProjects(connection, 'all', id);
       if (request.current === id) setDiscovery({ ...result, connection });
     } catch {
       if (request.current === id)
@@ -80,7 +82,10 @@ export function useSharedOnboarding(
           error: 'Could not check this SSH server. Try again.',
         });
     } finally {
-      if (request.current === id) setSearching(false);
+      if (request.current === id) {
+        request.current = null;
+        setSearching(false);
+      }
     }
   });
   useEffect(() => {
@@ -105,15 +110,9 @@ export function useSharedOnboarding(
     !joining &&
     (manual || (!selected && (!!root || (!!discovery && !options.length) || !!failure)));
 
-  function choose(path: string) {
-    const repo = options.find((option) => option.path === path);
-    if (
-      repo &&
-      (!fields.name.trim() ||
-        fields.name === connection.serverAddress ||
-        fields.name === selected?.name)
-    )
-      fields.setName(repo.name);
+  function choose(path: string, repositories = options) {
+    const repo = repositories.find((option) => option.path === path);
+    if (repo) fields.suggestName(repo.name);
     setManual(!repo);
     setRepositoryPath(path);
     setInvites(null);
@@ -127,15 +126,24 @@ export function useSharedOnboarding(
     }
   }
 
-  function toggle(on: boolean) {
+  function toggle(on: boolean, invitation?: Extract<SharedDiscovery, { ok: true }>) {
     setSharedRelay(
       on
         ? (initial?.sharedRelay ?? { gitName: '', gitEmail: '', editor: '', timezone: '' })
         : undefined
     );
-    if (on && !initial?.sharedRelay) {
+    if (invitation) {
+      setDiscovery({ ...invitation, connection });
+    } else if (on && !initial?.sharedRelay) {
       setRequested(true);
     }
+  }
+
+  function reviewInvitation(result: Extract<SharedDiscovery, { ok: true }>, path: string) {
+    if (initial || enabled || result.canManage) return;
+    if (!result.repositories.some((repo) => repo.source === 'shared' && repo.path === path)) return;
+    toggle(true, result);
+    choose(path, result.repositories);
   }
 
   async function prepare(input: ProjectInput) {
@@ -181,6 +189,7 @@ export function useSharedOnboarding(
     showPath,
     setManual,
     choose,
+    reviewInvitation,
     toggle,
     prepare,
     failure,

@@ -57,13 +57,20 @@ or a Tailscale machine.
 
 ## Join a project
 
-Choose your SSH connection under **Server**. Open **Project** and enable
-**Share or join a Linux project**.
-Select a project under **Available shared projects**. Verify the host login
-and your own Git identity, then click **Join project**. Benri installs a
-bridge under your SSH login and checks access through the host relay. You
-do not need direct filesystem access to the checkout. If the list is empty,
-ask the host to open the project and add your Linux username, then refresh.
+1. Add a project and choose **SSH** or **Tailscale** under **Server**.
+   Enter your own Linux login and click **Test connection**. After a successful
+   Linux connection, Benri checks which projects the host has shared with your
+   login. This check installs nothing.
+2. If several projects appear, select the one you want. Click **Review & join**.
+   Benri opens **Project** with **Team access** enabled and the repository
+   selected. You do not need to enter a path.
+3. Verify the host login, your Git name and commit email, then click **Join project**.
+   Benri rechecks your access and installs a bridge under your SSH login.
+   You do not need direct filesystem access to the checkout.
+
+If your project is missing, ask the host to open it in Benri and add your
+Linux username, then test again. You can also open **Project**, enable
+**Share or join a Linux project** and use **Find projects** or **Refresh**.
 
 Each teammate can sign in under **AI providers** and select their own
 account for agents and Autopilot. Editor and time zone overrides are

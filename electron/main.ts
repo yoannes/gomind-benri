@@ -104,6 +104,7 @@ let codeRules: CodeRulesService;
 // The main window has a single foreground workspace overview.
 let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
 let teammateRead: { id: string; controller: AbortController } | null = null;
+let discoveryRead: { id: string; controller: AbortController } | null = null;
 const relayUpdates = new Map<string, AbortController>();
 // Closing the last macOS window suspends polling without changing this preference.
 let autoRefreshEnabled = true;
@@ -181,6 +182,7 @@ function openMainWindow(): void {
   mainWindow.on('closed', () => {
     gitRead?.controller.abort();
     teammateRead?.controller.abort();
+    discoveryRead?.controller.abort();
     for (const controller of relayUpdates.values()) controller.abort();
     relayUpdates.clear();
     taskChat.clear();
@@ -544,16 +546,37 @@ async function sharedTeammates(
   }
 }
 
+async function sharedDiscovery(
+  event: Electron.IpcMainInvokeEvent,
+  connection: unknown,
+  scope: unknown,
+  id: unknown
+) {
+  const unavailable = { ok: false, error: 'Could not check for shared projects.' };
+  if (!isAuthorizedFrame(event) || typeof id !== 'string' || !id || id.length > 64)
+    return unavailable;
+  if (scope !== 'shared' && scope !== 'all') return unavailable;
+  discoveryRead?.controller.abort();
+  const controller = new AbortController();
+  discoveryRead = { id, controller };
+  try {
+    const result = await discoverSharedProjects(connection, scope, controller.signal);
+    return !controller.signal.aborted && isAuthorizedFrame(event) ? result : unavailable;
+  } finally {
+    if (discoveryRead?.controller === controller) discoveryRead = null;
+  }
+}
+
 function registerSharedHandlers() {
   const busy = new Set<string>();
   const unavailable = { ok: false, error: 'Save a shared project before checking this server.' };
   ipcMain.handle('shared:git-identity', (event) =>
     isAuthorizedFrame(event) ? localGitIdentity() : null
   );
-  ipcMain.handle('shared:discover', async (event, connection: unknown) => {
-    if (!isAuthorizedFrame(event)) return unavailable;
-    const result = await discoverSharedProjects(connection);
-    return isAuthorizedFrame(event) ? result : unavailable;
+  ipcMain.handle('shared:discover', sharedDiscovery);
+  ipcMain.on('shared:cancel-discovery', (event, id: unknown) => {
+    if (isAuthorizedFrame(event) && discoveryRead && discoveryRead.id === id)
+      discoveryRead.controller.abort();
   });
   ipcMain.handle('shared:teammates', sharedTeammates);
   ipcMain.on('shared:cancel-teammates', (event, id: unknown) => {
