@@ -3,7 +3,7 @@
 use crate::protocol::{home_dir, is_executable, run_cmd_limited};
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -169,6 +169,35 @@ fn tool_state(cmd: &mut Command, original: &Command, home: &Path) {
     }
 }
 
+fn unix_socket_path(path: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(path).ok()?;
+    let meta = fs::symlink_metadata(&resolved).ok()?;
+    meta.file_type().is_socket().then_some(resolved)
+}
+
+fn docker_host_path(original: &Command) -> Option<PathBuf> {
+    let env_host = original
+        .get_envs()
+        .find_map(|(k, v)| (k == "DOCKER_HOST").then_some(v))
+        .flatten()
+        .and_then(|v| v.to_str())
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DOCKER_HOST").ok())?;
+    let path = env_host.strip_prefix("unix://")?;
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn docker_socket(original: &Command) -> Option<PathBuf> {
+    if let Some(path) = docker_host_path(original) {
+        if let Some(sock) = unix_socket_path(&path) {
+            return Some(sock);
+        }
+    }
+    ["/run/docker.sock", "/var/run/docker.sock"]
+        .into_iter()
+        .find_map(|candidate| unix_socket_path(Path::new(candidate)))
+}
+
 fn linux_command(
     original: &Command,
     workspace: Option<&Path>,
@@ -197,6 +226,11 @@ fn linux_command(
     if let Ok(resolver) = fs::canonicalize("/etc/resolv.conf") {
         if resolver.starts_with("/run") {
             mount(&mut cmd, "--ro-bind", &resolver);
+        }
+    }
+    if workspace.is_some() {
+        if let Some(sock) = docker_socket(original) {
+            mount(&mut cmd, "--bind", &sock);
         }
     }
     cmd.env("TMPDIR", "/tmp");
@@ -313,6 +347,29 @@ mod tests {
         fs::remove_file(&file).unwrap();
         symlink(root.join("alias"), &file).unwrap();
         assert!(writable_checkout(&mut cmd, &root).is_err());
-        fs::remove_dir_all(root).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn docker_socket_only_accepts_unix_socket_paths() {
+        let dir = std::env::temp_dir().join(format!("benri-docker-sock-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let regular = dir.join("docker.sock");
+        fs::write(&regular, "not a socket").unwrap();
+        assert!(unix_socket_path(&regular).is_none());
+        assert!(unix_socket_path(&dir).is_none());
+
+        let mut unix_cmd = Command::new("example");
+        unix_cmd.env("DOCKER_HOST", "unix:///run/user/1000/docker.sock");
+        assert_eq!(
+            docker_host_path(&unix_cmd),
+            Some(PathBuf::from("/run/user/1000/docker.sock"))
+        );
+
+        let mut tcp_cmd = Command::new("example");
+        tcp_cmd.env("DOCKER_HOST", "tcp://127.0.0.1:2375");
+        assert_eq!(docker_host_path(&tcp_cmd), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
