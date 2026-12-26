@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from '@e2e-dev/electron';
@@ -25,18 +25,8 @@ test('remembers removal options only after success and only in the same project'
       });
     const next = path.join(ssh.remoteHome, 'repos', 'next');
     git('worktree', 'add', '-b', 'feat/next', next);
-    writeFileSync(path.join(repo.worktreePath, 'unsaved.txt'), 'Keep until confirmed');
-    // Show the hooks option but leave Git in charge of these unregistered worktrees.
-    writeFileSync(path.join(repo.repoPath, 'orca.yaml'), '{}');
-    for (const bin of ['orca', 'orca-ide']) {
-      writeFileSync(
-        path.join(ssh.localBinDir, bin),
-        `#!/bin/sh
-echo '{"ok":true,"result":{"repos":[]}}'
-`,
-        { mode: 0o700 }
-      );
-    }
+    const unsaved = path.join(repo.worktreePath, 'unsaved.txt');
+    writeFileSync(unsaved, 'Keep until confirmed');
     await electron.launch({ env: { BENRI_MAC_DEV_BUNDLE: '1', HOME: home } });
     async function saveProject(name: string) {
       await screen.getByLabel('Project name').fill(name);
@@ -57,11 +47,10 @@ echo '{"ok":true,"result":{"repos":[]}}'
     const remove = screen.getByRole('button', 'Remove workspace demo-app-feature');
     const removeNext = screen.getByRole('button', 'Remove workspace next');
     const dialog = screen.getByRole('dialog', 'Remove workspace?');
-    const hooks = dialog.getByRole('checkbox', /^Run archive hooks/);
     const branch = dialog.getByRole('checkbox', /^Delete local branch/);
     const force = dialog.getByRole('checkbox', /^Force remove/);
     async function expectOptions(saved: boolean) {
-      await expect(hooks).toBeChecked({ checked: !saved });
+      await expect(dialog.getByRole('checkbox')).toHaveCount(2);
       await expect(branch).toBeChecked({ checked: saved });
       await expect(force).toBeChecked({ checked: saved });
     }
@@ -70,18 +59,17 @@ echo '{"ok":true,"result":{"repos":[]}}'
     await expect(remove).toBeVisible({ timeout: 20_000 });
     await remove.tap();
     await expectOptions(false);
-    await hooks.tap();
     await branch.tap();
     await dialog.getByRole('button', 'Remove workspace').tap();
     await expect(dialog).toHaveCount(0);
     await expect(screen.getByRole('alert')).toContainText(/modified|untracked|dirty/i, {
       timeout: 15_000,
     });
-    expect(existsSync(path.join(repo.worktreePath, 'unsaved.txt'))).toBe(true);
+    expect(readFileSync(unsaved, 'utf8')).toBe('Keep until confirmed');
+    expect(git('branch', '--list', 'feat/e2e-demo')).toContain('feat/e2e-demo');
     await remove.tap();
     await expectOptions(false);
 
-    await hooks.tap();
     await branch.tap();
     await force.tap();
     await dialog.getByRole('button', 'Force remove workspace').tap();

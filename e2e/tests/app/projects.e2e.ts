@@ -15,7 +15,7 @@ test('validates missing repo path, creates a project, and persists across restar
       env: { BENRI_MAC_DEV_BUNDLE: '1', HOME: fakeHome },
     });
 
-    // APP-001 (sad): saving without a repository path or Orca jumps to Workspaces with an alert
+    // APP-001 (sad): a missing path sends the user to Workspaces without saving.
     await expect(screen.getByText('Monitor Your Software Factory')).toBeVisible();
     await screen.getByRole('button', 'Add Your First Project').tap();
     await screen.getByLabel('Project name').fill('E2E Project');
@@ -23,15 +23,17 @@ test('validates missing repo path, creates a project, and persists across restar
     await screen.getByLabel('Port').fill('65500');
     await screen.getByRole('button', 'Add project').tap();
     await expect(screen.getByRole('alert')).toContainText(
-      'Enter the absolute repository path on the server or choose Orca projects.'
+      'Enter the absolute repository path on the server.'
     );
+    await expect(screen.getByRole('button', 'Workspaces')).toHaveAttribute('aria-current', 'page');
+    const projectsFile = path.join(electron.userDataDir, 'projects.json');
+    expect(existsSync(projectsFile)).toBe(false);
 
     // APP-001 (happy): supply repo path, save, and verify projects.json on disk
     await screen.getByLabel('Git repository on the server').fill('/tmp/fake-repo');
     await screen.getByRole('button', 'Add project').tap();
     await expect(screen.getByRole('button', /^E2E Project\b/)).toBeVisible();
 
-    const projectsFile = path.join(electron.userDataDir, 'projects.json');
     expect(existsSync(projectsFile)).toBe(true);
     const saved = JSON.parse(readFileSync(projectsFile, 'utf8')) as Array<{
       name: string;
