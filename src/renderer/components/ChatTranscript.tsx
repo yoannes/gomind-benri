@@ -2,71 +2,24 @@
 
 import {
   Check,
-  ChevronDown,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleStop,
   Copy,
+  FoldVertical,
+  ListTree,
   LoaderCircle,
   Terminal,
+  UnfoldVertical,
   Wrench,
 } from 'lucide-react';
-import { memo, useMemo, useState } from 'react';
+import { memo, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { AgentTranscriptEntry } from '../../shared/types';
 import { ChatText } from './ChatText';
+import { type ChatTool, type ChatTurn, chatTurns } from './chat-activity';
 import { type MessageSegment, splitMessageSegments } from './chat-markdown';
-
-type Tool = { key: string; name: string; state: string };
-type Block = { key: string } & (
-  | { type: 'tools'; items: Tool[] }
-  | { type: 'message'; role: string; text: string }
-);
-
-function messageRole(entry: AgentTranscriptEntry) {
-  if (entry.kind === 'question' || entry.kind === 'approval') return entry.kind;
-  return entry.role || 'assistant';
-}
-
-// Active requests stay next to the composer. Their running tool trace adds
-// no information until Orca resolves the request.
-function historyEntries(entries: AgentTranscriptEntry[]) {
-  const waiting = entries.some((entry) => entry.kind === 'question' && entry.pending);
-  return entries.filter((entry) => {
-    if (entry.pending) return false;
-    return !(
-      waiting &&
-      entry.kind === 'tool' &&
-      entry.state === 'running' &&
-      entry.name === 'ask_question'
-    );
-  });
-}
-
-function groupEntries(entries: AgentTranscriptEntry[]) {
-  const blocks: Block[] = [];
-  // Orca returns a rolling window without stable message IDs. Anchor traces to
-  // the preceding message so an open group doesn't move to an unrelated turn.
-  const seen = new Map<string, number>();
-  const nextKey = (prefix: string) => {
-    const occurrence = seen.get(prefix) ?? 0;
-    seen.set(prefix, occurrence + 1);
-    return `${prefix}:${occurrence}`;
-  };
-  for (const entry of historyEntries(entries)) {
-    if (entry.kind === 'tool') {
-      const name = entry.name || 'tool';
-      const tool = { key: nextKey(`tool:${name}`), name, state: entry.state || 'completed' };
-      const previous = blocks.at(-1);
-      if (previous?.type === 'tools') previous.items.push(tool);
-      else blocks.push({ key: `tools-${previous?.key ?? 'start'}`, type: 'tools', items: [tool] });
-    } else if (entry.text) {
-      const role = messageRole(entry);
-      const prefix = `${role}:${entry.text.slice(0, 80)}`;
-      blocks.push({ key: nextKey(prefix), type: 'message', role, text: entry.text });
-    }
-  }
-  return blocks;
-}
 
 export function CopyButton({ text, label }: { text: string; label: string }) {
   const [feedback, setFeedback] = useState('');
@@ -127,20 +80,32 @@ function UserBubble({ text }: { text: string }) {
   );
 }
 
-const Message = memo(function Message({ role, text }: { role: string; text: string }) {
-  const mine = role === 'user';
+const Message = memo(function Message({
+  sender,
+  text,
+  update,
+}: {
+  sender: string;
+  text: string;
+  update?: boolean;
+}) {
+  const mine = sender === 'user';
   return (
-    <article className={mine ? 'chat-mine' : 'chat-reply'} aria-label={mine ? 'You' : role}>
-      {role === 'question' || role === 'approval' ? (
+    <article
+      className={mine ? 'chat-mine' : 'chat-reply'}
+      data-update={update || undefined}
+      aria-label={mine ? 'You' : sender}
+    >
+      {sender === 'question' || sender === 'approval' ? (
         <div className="chat-past-request">
-          <small>{role === 'question' ? 'Question' : 'Approval request'}</small>
+          <small>{sender === 'question' ? 'Question' : 'Approval request'}</small>
           <ChatText text={text} />
         </div>
       ) : mine ? (
         <UserBubble text={text} />
       ) : (
         <div className="chat-markdown">
-          {role !== 'assistant' && <small>{role}</small>}
+          {sender !== 'assistant' && <small>{sender}</small>}
           <ChatText text={text} markdown />
         </div>
       )}
@@ -156,10 +121,47 @@ function toolStatus(state: string) {
   return { icon: state === 'interrupted' ? CircleStop : CircleCheck, className: '' };
 }
 
-function ToolTrace({ items, live }: { items: Tool[]; live: boolean }) {
+function ToolCounts({ items }: { items: ChatTool[] }) {
   const failures = items.filter(({ state }) => state === 'failed' || state === 'error').length;
   const running = items.filter(({ state }) => state === 'running').length;
   const interrupted = items.filter(({ state }) => state === 'interrupted').length;
+  return (
+    <>
+      {failures > 0 && <span className="chat-failed">{failures} failed</span>}
+      {running > 0 && <span className="chat-running">{running} running</span>}
+      {interrupted > 0 && <span>{interrupted} interrupted</span>}
+    </>
+  );
+}
+
+function ToolList({ items, live }: { items: ChatTool[]; live: boolean }) {
+  return (
+    <ol className="chat-tools">
+      {items.map(({ key, name, state }) => {
+        const { icon: Status, className } = toolStatus(state);
+        return (
+          <li key={key} className={className}>
+            <Status size={13} className={state === 'running' && live ? 'spin' : undefined} />
+            <code>{name}</code>
+            <span>{state}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function ToolTrace({
+  items,
+  live,
+  open,
+  onToggle,
+}: {
+  items: ChatTool[];
+  live: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const shell = items.every(({ name }) => name === 'shell');
   const Icon = shell ? Terminal : Wrench;
   const label =
@@ -169,48 +171,173 @@ function ToolTrace({ items, live }: { items: Tool[]; live: boolean }) {
         : items[0].name
       : `${items.length} ${shell ? 'shell commands' : 'tool calls'}`;
   return (
-    <details className="chat-trace">
-      <summary>
+    <div className="chat-trace">
+      <button type="button" className="chat-disclosure" aria-expanded={open} onClick={onToggle}>
+        <ChevronRight size={13} />
         <Icon size={14} />
         <span>{label}</span>
-        {failures > 0 && <span className="chat-failed">{failures} failed</span>}
-        {running > 0 && <span className="chat-running">{running} running</span>}
-        {interrupted > 0 && <span>{interrupted} interrupted</span>}
-        <ChevronDown size={13} />
-      </summary>
-      <ol>
-        {items.map(({ key, name, state }) => {
-          const { icon: Status, className } = toolStatus(state);
+        <ToolCounts items={items} />
+      </button>
+      {open && <ToolList items={items} live={live} />}
+    </div>
+  );
+}
+
+function ActivityMenu({
+  canExpand,
+  canCollapse,
+  onChange,
+}: {
+  canExpand: boolean;
+  canCollapse: boolean;
+  onChange: (open: boolean) => void;
+}) {
+  const id = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  function choose(open: boolean) {
+    // Close before the selected action becomes disabled and loses focus.
+    menu.current?.hidePopover();
+    onChange(open);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="chat-icon"
+        popoverTarget={id}
+        aria-label="Agent activity menu"
+        title="Agent activity menu"
+      >
+        <ListTree size={15} />
+      </button>
+      <div className="chat-activity-menu" popover="auto" id={id} ref={menu}>
+        <button type="button" disabled={!canExpand} onClick={() => choose(true)}>
+          <UnfoldVertical size={14} /> Expand all
+        </button>
+        <button type="button" disabled={!canCollapse} onClick={() => choose(false)}>
+          <FoldVertical size={14} /> Collapse all
+        </button>
+      </div>
+    </>
+  );
+}
+
+function TranscriptTurn({
+  turn,
+  live,
+  expanded,
+  onToggle,
+}: {
+  turn: ChatTurn;
+  live: boolean;
+  expanded: ReadonlySet<string>;
+  onToggle: (key: string, openKeys?: string[]) => void;
+}) {
+  const { key, prompt, blocks, tools, updates, nested, keys } = turn;
+  const open = expanded.has(key);
+  return (
+    <>
+      {prompt && <Message sender="user" text={prompt} />}
+      {keys.length > 0 && (
+        <button
+          type="button"
+          className="chat-disclosure chat-activity"
+          aria-expanded={open}
+          onClick={() => onToggle(key, nested ? undefined : keys)}
+        >
+          <ChevronRight size={14} />
+          <strong>Agent activity</strong>
+          {updates > 0 && (
+            <span>
+              {updates} {updates === 1 ? 'update' : 'updates'}
+            </span>
+          )}
+          {tools.length > 0 && (
+            <span className={updates ? 'chat-call-count' : undefined}>
+              {tools.length} {tools.length === 1 ? 'tool call' : 'tool calls'}
+            </span>
+          )}
+          <ToolCounts items={tools} />
+        </button>
+      )}
+      {blocks.map((block) => {
+        if (!open && block.type !== 'message') return null;
+        if (block.type !== 'tools') {
           return (
-            <li key={key} className={className}>
-              <Status size={13} className={state === 'running' && live ? 'spin' : undefined} />
-              <code>{name}</code>
-              <span>{state}</span>
-            </li>
+            <Message
+              key={block.key}
+              sender={block.role}
+              text={block.text}
+              update={block.type === 'update'}
+            />
           );
-        })}
-      </ol>
-    </details>
+        }
+        return nested ? (
+          <ToolTrace
+            key={block.key}
+            items={block.items}
+            live={live}
+            open={expanded.has(block.key)}
+            onToggle={() => onToggle(block.key)}
+          />
+        ) : (
+          <ToolList key={block.key} items={block.items} live={live} />
+        );
+      })}
+    </>
   );
 }
 
 export const ChatTranscript = memo(function ChatTranscript({
   entries,
   live,
+  actionsHost,
+  onInspect,
 }: {
   entries: AgentTranscriptEntry[];
   live: boolean;
+  actionsHost: HTMLElement | null;
+  onInspect: () => void;
 }) {
-  const blocks = useMemo(() => groupEntries(entries), [entries]);
+  const turns = useMemo(() => chatTurns(entries), [entries]);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const keys = turns.flatMap((turn) => turn.keys);
+
+  function toggle(key: string, openKeys = [key]) {
+    const next = new Set(keys.filter((item) => expanded.has(item)));
+    if (!next.delete(key)) {
+      onInspect();
+      for (const item of openKeys) next.add(item);
+    }
+    setExpanded(next);
+  }
+
   return (
-    <div className="chat-log" role="log" aria-live="polite" aria-label="Conversation">
-      {blocks.map((block) =>
-        block.type === 'message' ? (
-          <Message key={block.key} role={block.role} text={block.text} />
-        ) : (
-          <ToolTrace key={block.key} items={block.items} live={live} />
-        )
-      )}
-    </div>
+    <>
+      {actionsHost &&
+        keys.length > 0 &&
+        createPortal(
+          <ActivityMenu
+            canExpand={keys.some((key) => !expanded.has(key))}
+            canCollapse={turns.some((turn) => expanded.has(turn.key))}
+            onChange={(open) => {
+              if (open) onInspect();
+              setExpanded(new Set(open ? keys : []));
+            }}
+          />,
+          actionsHost
+        )}
+      <div className="chat-log" role="log" aria-live="polite" aria-label="Conversation">
+        {turns.map((turn) => (
+          <TranscriptTurn
+            key={turn.key}
+            turn={turn}
+            live={live}
+            expanded={expanded}
+            onToggle={toggle}
+          />
+        ))}
+      </div>
+    </>
   );
 });

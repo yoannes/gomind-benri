@@ -28,6 +28,7 @@ import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
 import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';
 import { McpPanel, type McpPanelHandle } from './McpPanel';
 import { useAgentTurn } from './use-agent-turn';
+import { useChatScroll } from './use-chat-scroll';
 import './agent-chat.css';
 
 interface Props {
@@ -122,11 +123,9 @@ export function AgentChat({
   onDraft,
   active,
 }: Props) {
-  const list = useRef<HTMLElement>(null);
+  const { list, trackPosition, inspectActivity, showJump, jumpToLatest } = useChatScroll(active);
   const input = useRef<ChatComposerHandle>(null);
   const mcpPanel = useRef<McpPanelHandle>(null);
-  const following = useRef(true);
-  const [showJump, setShowJump] = useState(false);
   const [sendNow, setSendNow] = useState(false);
   const { sessionId } = agent;
   const turn = useAgentTurn(projectId, sessionId, turnId);
@@ -164,28 +163,6 @@ export function AgentChat({
   useEffect(() => {
     if (!working) setSendNow(false);
   }, [working]);
-
-  useLayoutEffect(() => {
-    const el = list.current;
-    if (!active || !el) return;
-    const follow = () => {
-      if (following.current) el.scrollTop = el.scrollHeight;
-    };
-    follow();
-    // Resizing the composer or window should keep the last reply in view.
-    const observer = new ResizeObserver(follow);
-    observer.observe(el);
-    for (const child of el.children) observer.observe(child);
-    return () => observer.disconnect();
-  }, [active]);
-
-  const jumpToLatest = () => {
-    following.current = true;
-    setShowJump(false);
-    const el = list.current;
-    if (!active || !el) return;
-    el.scrollTop = el.scrollHeight;
-  };
 
   const submit = async () => {
     if (!ready || !sessionId) return;
@@ -431,10 +408,7 @@ export function AgentChat({
           className="chat-scroll"
           ref={list}
           aria-label="Message history"
-          onScroll={({ currentTarget: el }) => {
-            following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-            setShowJump(!following.current);
-          }}
+          onScroll={trackPosition}
         >
           {limited && (
             <div className="chat-limited">Showing the latest {history.length} entries</div>
@@ -449,7 +423,12 @@ export function AgentChat({
                 : 'No messages yet'}
             </div>
           )}
-          <ChatTranscript entries={history} live={live && !error} />
+          <ChatTranscript
+            entries={history}
+            live={live && !error}
+            actionsHost={actionsHost}
+            onInspect={inspectActivity}
+          />
           {working && !waitingForRetry && live && !loading && !error && !mcp?.mcpTurn && (
             <div className="chat-progress" role="status">
               <LoaderCircle size={14} className="spin" />

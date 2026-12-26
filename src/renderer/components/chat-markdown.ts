@@ -41,7 +41,7 @@ function serializeInline(nodes: JSONContent[] | undefined): string {
     if (node.type === 'hardBreak') out += '\n';
     else if (node.type === 'text' && node.text) out += applyMarks(node.text, node.marks);
   }
-  return out;
+  return out.replace(/[ \t]+(?=\n|$)/g, '').replace(/\n{3,}/g, '\n\n');
 }
 
 function serializeCodeBlock(node: JSONContent): string {
@@ -102,27 +102,20 @@ function serializeBlock(node: JSONContent): string {
   }
 }
 
-function isEmptyParagraph(node: JSONContent): boolean {
-  if (node.type !== 'paragraph') return false;
-  if (!node.content?.length) return true;
-  return node.content.every(
-    (child) => child.type === 'text' && (!child.text || child.text.length === 0)
-  );
-}
-
 function serializeBlocks(nodes: JSONContent[], paragraphGap = '\n'): string {
-  let end = nodes.length;
-  while (end > 1 && isEmptyParagraph(nodes[end - 1])) end--;
-  const visible = nodes.slice(0, end);
-  if (!visible.length) return '';
-
-  let out = serializeBlock(visible[0]);
-  for (let i = 1; i < visible.length; i++) {
-    const prev = visible[i - 1];
-    const curr = visible[i];
-    const separator =
-      prev.type === 'paragraph' && curr.type === 'paragraph' ? paragraphGap : '\n\n';
-    out += `${separator}${serializeBlock(curr)}`;
+  let out = '';
+  let previousWasParagraph = false;
+  for (const node of nodes) {
+    const paragraph = node.type === 'paragraph';
+    const block = serializeBlock(node);
+    // Empty paragraphs share the same blank line as a Markdown block boundary.
+    if (paragraph && !block.trim()) {
+      previousWasParagraph = false;
+      continue;
+    }
+    if (out) out += previousWasParagraph && paragraph ? paragraphGap : '\n\n';
+    out += block;
+    previousWasParagraph = paragraph;
   }
   return out;
 }

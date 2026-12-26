@@ -6,6 +6,7 @@ import { ProjectChatService } from '../electron/services/project-chat-tools';
 import { relayStreamEvent } from '../electron/services/relay-events';
 import { mergeSessions } from '../electron/services/session-merge';
 import * as ssh from '../electron/services/ssh';
+import { chatTurns } from '../src/renderer/components/chat-activity';
 import { emptyDraft, updateDraft } from '../src/renderer/components/chat-draft';
 import {
   quoteTextToNode,
@@ -164,6 +165,66 @@ describe('Orca chat replies', () => {
     expect((await sendAgentMessage(project, request)).ok).toBe(false);
     expect((await sendAgentMessage(project, request)).ok).toBe(false);
     expect(local).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('Agent activity in the transcript', () => {
+  const prompt = { kind: 'message', role: 'user', text: 'Review this' };
+  const reply = (text: string) => ({ kind: 'message', role: 'assistant', text });
+  const tool = (state: string) => ({ kind: 'tool', name: 'shell', state });
+
+  it('keeps the latest text per prompt visible as tools run and follow-ups arrive', () => {
+    const live = [prompt, reply('Checking'), tool('failed'), tool('running')];
+    const [running] = chatTurns(live);
+    expect(running.updates).toBe(0);
+    expect(running.blocks.map((block) => block.type)).toEqual(['message', 'tools']);
+    const [first, next] = chatTurns([
+      ...live,
+      reply('Fixed'),
+      prompt,
+      reply('Reviewing again'),
+      tool('interrupted'),
+    ]);
+    expect(first.key).toBe(running.key);
+    expect(next.key).not.toBe(first.key);
+    expect(first.updates).toBe(1);
+    expect(first.blocks.map((block) => block.type)).toEqual(['update', 'tools', 'message']);
+    expect(first.tools.map((item) => item.state)).toEqual(['failed', 'running']);
+    expect(next.blocks.map((block) => block.type)).toEqual(['message', 'tools']);
+    expect(next.tools.map((item) => item.state)).toEqual(['interrupted']);
+  });
+
+  it('preserves notices, resolved requests and the latest response in partial history', () => {
+    const entries = [
+      tool('completed'),
+      reply('Checking'),
+      { kind: 'approval', text: 'Allow changes?' },
+      { kind: 'question', text: 'Which branch?' },
+      { ...reply('Access needed'), state: 'blocked' },
+      { kind: 'message', role: 'system', text: 'Denied' },
+      reply('Cannot continue'),
+      reply('   '),
+      { kind: 'tool', name: 'ask_question', state: 'running' },
+      { kind: 'question', text: 'Retry?', pending: true },
+    ];
+    const [turn] = chatTurns(entries);
+    expect(turn.tools).toHaveLength(1);
+    expect(turn.updates).toBe(1);
+    expect(turn.blocks.flatMap((block) => (block.type === 'message' ? [block.text] : []))).toEqual([
+      'Allow changes?',
+      'Which branch?',
+      'Access needed',
+      'Denied',
+      'Cannot continue',
+    ]);
+  });
+
+  it('does not add activity for a plain answer or merge adjacent prompts', () => {
+    expect(chatTurns([])).toEqual([]);
+    const turns = chatTurns([prompt, prompt, reply('Done')]);
+    expect(turns.map((turn) => turn.keys)).toEqual([[], []]);
+    expect(turns[0].blocks).toHaveLength(0);
+    expect(turns[1].blocks).toHaveLength(1);
   });
 });
 
@@ -327,6 +388,47 @@ describe('rich chat markdown & drafts', () => {
       ].join('\n')
     );
     expect(serializeChatDoc({ type: 'doc', content: [{ type: 'paragraph' }] })).toBe('');
+  });
+
+  it('collapses extra blank lines and empty paragraphs around lists and blocks', () => {
+    const doc = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph' },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Intro line:   ' }] },
+        { type: 'paragraph' },
+        { type: 'paragraph', content: [{ type: 'text', text: '   ' }] },
+        {
+          type: 'orderedList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first' }] }],
+            },
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'second' }] }],
+            },
+          ],
+        },
+        { type: 'paragraph' },
+        { type: 'paragraph' },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Next' },
+            { type: 'hardBreak' },
+            { type: 'hardBreak' },
+            { type: 'hardBreak' },
+            { type: 'text', text: 'question?' },
+          ],
+        },
+        { type: 'paragraph' },
+      ],
+    };
+    expect(serializeChatDoc(doc)).toBe(
+      ['Intro line:', '', '1. first', '2. second', '', 'Next', '', 'question?'].join('\n')
+    );
   });
 
   it('splits quoted segments anywhere in a user message and converts plain text to docs', () => {
