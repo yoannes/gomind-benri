@@ -5,7 +5,6 @@ mod cli;
 mod docker;
 mod host_tools;
 mod mcp_server;
-mod orca;
 mod prompt_jobs;
 mod protocol;
 mod pty;
@@ -17,10 +16,8 @@ mod usage;
 
 use crate::accounts::AccountManager;
 use crate::docker::{start_logs_stream, DockerState};
-use crate::orca::{start_agent_sub, start_terminal_sub, TerminalControl};
 use crate::protocol::{
-    detect_orca_binary, get_hostname, os_name, running_binary_sha256, send, unix_ts_secs,
-    RELAY_VERSION, SHUTDOWN,
+    get_hostname, os_name, running_binary_sha256, send, unix_ts_secs, RELAY_VERSION, SHUTDOWN,
 };
 use crate::sessions::{
     handle_agent_send, handle_agent_start, handle_agent_steer, handle_agent_stop,
@@ -34,6 +31,33 @@ use std::io;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+// Input is bound to the subscribed terminal, never to a second caller-supplied handle.
+struct TerminalControl {
+    handle: String,
+    reader: std::thread::Thread,
+}
+
+impl TerminalControl {
+    fn write(&self, req_id: String, input: &Value) {
+        let handle = self.handle.clone();
+        let reader = self.reader.clone();
+        let input = input.clone();
+        std::thread::spawn(
+            move || match sessions::send_benri_terminal_input(&handle, &input) {
+                Ok(receipt) => {
+                    reader.unpark();
+                    send(&json!({
+                        "type": "rpc_result", "reqId": req_id, "ok": true, "result": receipt,
+                    }));
+                }
+                Err(error) => send(&json!({
+                    "type": "rpc_result", "reqId": req_id, "ok": false, "error": error,
+                })),
+            },
+        );
+    }
+}
 
 struct SubHandle {
     stop: Arc<AtomicBool>,
@@ -286,7 +310,6 @@ fn run(mcp_only: bool) {
         "hostname": get_hostname(),
         "os": os_name(),
         "containerRuntime": docker.runtime_name(),
-        "orcaBinary": detect_orca_binary(""),
     }));
 
     let stdin = io::stdin();
@@ -375,43 +398,29 @@ fn run(mcp_only: bool) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("screen")
                     .to_string();
-                let binary_path = msg
-                    .get("orcaBinaryPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let interval_ms = msg
-                    .get("intervalMs")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(800);
                 if let Some(old) = subs.remove(&sub_id) {
                     old.cancel();
                 }
                 let stop = Arc::new(AtomicBool::new(false));
-                let terminal = if is_benri_terminal_handle(&handle) {
-                    cli::jobs::subscribe(
-                        sub_id.clone(),
-                        handle.clone(),
-                        str_field(&msg, "ownerUserId"),
-                        Arc::clone(&stop),
+                if !is_benri_terminal_handle(&handle) {
+                    send(
+                        &json!({"type":"terminal_error","subId":sub_id,"error":"Unknown terminal handle."}),
                     );
-                    let reader = start_benri_terminal_sub(
-                        sub_id.clone(),
-                        handle.clone(),
-                        mode,
-                        Arc::clone(&stop),
-                    );
-                    TerminalControl::benri(handle, reader)
-                } else {
-                    start_terminal_sub(
-                        sub_id.clone(),
-                        handle,
-                        mode,
-                        binary_path,
-                        interval_ms,
-                        Arc::clone(&stop),
-                    )
-                };
+                    continue;
+                }
+                cli::jobs::subscribe(
+                    sub_id.clone(),
+                    handle.clone(),
+                    str_field(&msg, "ownerUserId"),
+                    Arc::clone(&stop),
+                );
+                let reader = start_benri_terminal_sub(
+                    sub_id.clone(),
+                    handle.clone(),
+                    mode,
+                    Arc::clone(&stop),
+                );
+                let terminal = TerminalControl { handle, reader };
                 subs.insert(
                     sub_id,
                     SubHandle {
@@ -444,17 +453,14 @@ fn run(mcp_only: bool) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let binary_path = msg
-                    .get("orcaBinaryPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let interval_ms = msg
-                    .get("intervalMs")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1000);
                 if let Some(old) = subs.remove(&sub_id) {
                     old.cancel();
+                }
+                if !is_benri_agent_id(&session_id) {
+                    send(
+                        &json!({"type":"agent_error","subId":sub_id,"error":"Unknown agent session."}),
+                    );
+                    continue;
                 }
                 let owner_user_id = msg
                     .get("ownerUserId")
@@ -470,17 +476,13 @@ fn run(mcp_only: bool) {
                         terminal: None,
                     },
                 );
-                if is_benri_agent_id(&session_id) {
-                    cli::jobs::subscribe(
-                        sub_id.clone(),
-                        session_id.clone(),
-                        owner_user_id.clone(),
-                        Arc::clone(&stop),
-                    );
-                    start_benri_agent_sub(sub_id, session_id, owner_user_id, stop);
-                } else {
-                    start_agent_sub(sub_id, session_id, binary_path, interval_ms, stop);
-                }
+                cli::jobs::subscribe(
+                    sub_id.clone(),
+                    session_id.clone(),
+                    owner_user_id.clone(),
+                    Arc::clone(&stop),
+                );
+                start_benri_agent_sub(sub_id, session_id, owner_user_id, stop);
             }
             "unsubscribe" => {
                 let sub_id = msg.get("subId").and_then(|v| v.as_str()).unwrap_or("");

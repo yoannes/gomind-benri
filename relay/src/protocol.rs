@@ -137,7 +137,6 @@ pub fn augmented_path() -> String {
         home.join(".local/bin").to_string_lossy().into_owned(),
         home.join(".bun/bin").to_string_lossy().into_owned(),
         home.join(".npm-global/bin").to_string_lossy().into_owned(),
-        "/Applications/Orca.app/Contents/Resources/bin".to_string(),
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
         "/usr/bin".to_string(),
@@ -188,28 +187,6 @@ pub fn detect_container_runtime() -> Option<String> {
         }
     }
     None
-}
-
-pub fn detect_orca_binary(custom: &str) -> Option<String> {
-    let trimmed = custom.trim();
-    if !trimmed.is_empty() {
-        return Some(trimmed.to_string());
-    }
-    if let Ok(env_cmd) = env::var("ORCA_CLI_COMMAND") {
-        let c = env_cmd.trim();
-        if !c.is_empty() && which(c).is_some() {
-            return Some(c.to_string());
-        }
-    }
-    if cfg!(target_os = "linux") {
-        // Never fall back to bare `orca` on Linux (GNOME screen reader)
-        which("orca-ide")
-    } else {
-        which("orca").or_else(|| {
-            let app_bin = Path::new("/Applications/Orca.app/Contents/Resources/bin/orca");
-            is_executable(app_bin).then(|| app_bin.to_string_lossy().into_owned())
-        })
-    }
 }
 
 pub fn run_cmd(

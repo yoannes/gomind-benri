@@ -11,7 +11,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "list_workspaces",
-            "description": "List all Git/Orca workspaces in this Benri project (with id, name, branch, path, isMainWorktree, linked GoMind task, PR URL, and active session counts), plus GoMind tasks that do not have a workspace yet.",
+            "description": "List all Git workspaces in this Benri project (with id, name, branch, path, isMainWorktree, linked GoMind task, PR URL, and active session counts), plus GoMind tasks that do not have a workspace yet.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -25,7 +25,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "create_workspace",
-            "description": "Create a new workspace (Git or Orca worktree) in this Benri project. Supply either taskId (for an existing GoMind task, using benri.yaml branch/path rules) or branch (for a standalone custom branch).",
+            "description": "Create a new workspace (Git worktree) in this Benri project. Supply either taskId (for an existing GoMind task, using benri.yaml branch/path rules) or branch (for a standalone custom branch).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -3,23 +3,14 @@ use super::{
     autopilot_root, is_run_read_only_for, norm_path, read_plan, read_reconciled_run_meta,
     AutopilotDependencyTarget, AutopilotPlanStep, AutopilotRunMeta,
 };
-use crate::protocol::{detect_orca_binary, run_cmd};
 use crate::sessions::{
     is_session_read_only_for, list_agent_metas_for_worktree, validate_worktree_path, SessionMeta,
 };
-use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
 const MAX_DEPS_PER_STEP: usize = 20;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OrcaAgentSample {
-    pub worktree_path: String,
-    pub agent_type: String,
-    pub state: String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetOutcome {
@@ -198,77 +189,6 @@ pub fn check_dependency_cycles(
     Ok(())
 }
 
-fn normalize_orca_state(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "working" | "running" | "active" | "busy" | "in_progress" => "working",
-        "waiting" | "needs_input" | "awaiting_input" | "prompt" => "waiting",
-        "blocked" | "error" | "failed" => "blocked",
-        "done" | "completed" | "finished" | "idle" | "exited" => "done",
-        _ => "unknown",
-    }
-}
-
-pub fn parse_orca_agent_list(raw: &str) -> Vec<OrcaAgentSample> {
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
-    let result = val.get("result").unwrap_or(&val);
-    let arr = result
-        .as_array()
-        .or_else(|| result.get("agents").and_then(Value::as_array))
-        .or_else(|| result.get("items").and_then(Value::as_array));
-    let Some(items) = arr else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let path = obj
-            .get("worktreePath")
-            .or_else(|| obj.get("path"))
-            .or_else(|| obj.get("cwd"))
-            .and_then(Value::as_str)
-            .map(norm_path)
-            .unwrap_or_default();
-        if path.is_empty() {
-            continue;
-        }
-        let state_raw = obj
-            .get("agentWait")
-            .and_then(|w| w.get("state"))
-            .or_else(|| obj.get("state"))
-            .or_else(|| obj.get("status"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let agent_type = obj
-            .get("agentType")
-            .or_else(|| obj.get("agent"))
-            .or_else(|| obj.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or("Orca agent")
-            .to_string();
-        out.push(OrcaAgentSample {
-            worktree_path: path,
-            agent_type,
-            state: normalize_orca_state(state_raw).to_string(),
-        });
-    }
-    out
-}
-
-pub fn probe_orca_agents() -> Vec<OrcaAgentSample> {
-    let Some(bin) = detect_orca_binary("") else {
-        return Vec::new();
-    };
-    let (code, stdout, _) = run_cmd(&bin, &["agent", "list", "--json"], 6, None);
-    if code != 0 || stdout.trim().is_empty() {
-        return Vec::new();
-    }
-    parse_orca_agent_list(&stdout)
-}
-
 fn list_autopilot_runs_for_worktree(
     worktree_path: &str,
     self_run_id: &str,
@@ -338,7 +258,6 @@ fn evaluate_active_work(
     ws_name: &str,
     runs: &[AutopilotRunMeta],
     agents: &[SessionMeta],
-    orca_agents: &[OrcaAgentSample],
     caller_owner_user_id: &str,
 ) -> Option<TargetOutcome> {
     if let Some(run) = runs.iter().find(|r| r.status == "running") {
@@ -360,21 +279,6 @@ fn evaluate_active_work(
             agent.provider.as_deref().unwrap_or("agent")
         )));
     }
-    if let Some(orca) = orca_agents
-        .iter()
-        .find(|a| matches!(a.state.as_str(), "waiting" | "blocked"))
-    {
-        return Some(TargetOutcome::Blocked(format!(
-            "{ws_name}: {} needs input",
-            orca.agent_type
-        )));
-    }
-    if let Some(orca) = orca_agents.iter().find(|a| a.state == "working") {
-        return Some(TargetOutcome::Busy(format!(
-            "{ws_name}: {} working",
-            orca.agent_type
-        )));
-    }
     None
 }
 
@@ -382,13 +286,10 @@ pub fn evaluate_target_snapshot(
     ws_name: &str,
     runs: &[AutopilotRunMeta],
     agents: &[SessionMeta],
-    orca_agents: &[OrcaAgentSample],
     wait_started_at: f64,
     caller_owner_user_id: &str,
 ) -> TargetOutcome {
-    if let Some(active) =
-        evaluate_active_work(ws_name, runs, agents, orca_agents, caller_owner_user_id)
-    {
+    if let Some(active) = evaluate_active_work(ws_name, runs, agents, caller_owner_user_id) {
         return active;
     }
 
@@ -445,7 +346,6 @@ pub fn evaluate_dependencies(
     self_run_id: &str,
     wait_started_at: f64,
     caller_owner_user_id: &str,
-    orca_agents: &[OrcaAgentSample],
 ) -> DependencyEval {
     if targets.is_empty() {
         return DependencyEval::AllReady("No upstream workspace dependency selected.".to_string());
@@ -464,17 +364,10 @@ pub fn evaluate_dependencies(
         let target_norm = norm_path(&target.worktree_path);
         let runs = list_autopilot_runs_for_worktree(&target_norm, self_run_id);
         let agents = list_agent_metas_for_worktree(&target_norm);
-        let matching_orca: Vec<OrcaAgentSample> = orca_agents
-            .iter()
-            .filter(|a| a.worktree_path == target_norm)
-            .cloned()
-            .collect();
-
         match evaluate_target_snapshot(
             &target.workspace_name,
             &runs,
             &agents,
-            &matching_orca,
             wait_started_at,
             caller_owner_user_id,
         ) {
@@ -567,36 +460,29 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_upstream_agent_states_and_orca_json() {
+    fn evaluates_upstream_agent_states() {
         let working = vec![make_agent("claude", "working", None, 100.0)];
         assert!(matches!(
-            evaluate_target_snapshot("go-86", &[], &working, &[], 95.0, "alice"),
+            evaluate_target_snapshot("go-86", &[], &working, 95.0, "alice"),
             TargetOutcome::Busy(_)
         ));
 
         let waiting = vec![make_agent("codex", "waiting", None, 100.0)];
         assert!(matches!(
-            evaluate_target_snapshot("go-86", &[], &waiting, &[], 95.0, "alice"),
+            evaluate_target_snapshot("go-86", &[], &waiting, 95.0, "alice"),
             TargetOutcome::Blocked(_)
         ));
 
         let failed = vec![make_agent("claude", "exited", Some(1), 100.0)];
         assert!(matches!(
-            evaluate_target_snapshot("go-86", &[], &failed, &[], 95.0, "alice"),
+            evaluate_target_snapshot("go-86", &[], &failed, 95.0, "alice"),
             TargetOutcome::Failed(_)
         ));
 
         let done = vec![make_agent("claude", "done", Some(0), 100.0)];
         assert_eq!(
-            evaluate_target_snapshot("go-86", &[], &done, &[], 95.0, "alice"),
+            evaluate_target_snapshot("go-86", &[], &done, 95.0, "alice"),
             TargetOutcome::Ready
         );
-
-        let parsed = parse_orca_agent_list(
-            r#"{"ok":true,"result":{"agents":[{"worktreePath":"/repo/go-86/","agentType":"claude","agentWait":{"state":"working"}}]}}"#,
-        );
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].worktree_path, "/repo/go-86");
-        assert_eq!(parsed[0].state, "working");
     }
 }

@@ -2837,7 +2837,7 @@ mod tests {
         assert!(is_benri_agent_id("benri-agent-0123abcd"));
         assert!(is_benri_terminal_handle("benri-term-99ff0011"));
         assert!(!is_benri_agent_id("benri-agent-../etc"));
-        assert!(!is_benri_agent_id("orca_session_123"));
+        assert!(!is_benri_agent_id("external_session_123"));
         assert!(!is_benri_terminal_handle("benri-term-"));
         assert!(!is_benri_terminal_handle("term-1"));
     }

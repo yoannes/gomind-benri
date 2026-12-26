@@ -1,4 +1,4 @@
-use super::depend::{evaluate_dependencies, probe_orca_agents, DependencyEval, OrcaAgentSample};
+use super::depend::{evaluate_dependencies, DependencyEval};
 use super::preflight::{prepare_flow_skills, read_skill_summary, verify_worktree_belongs_to_repo};
 use super::recheck::Recheck;
 use super::rounds;
@@ -234,8 +234,6 @@ fn execute_depend_on_step(ctx: &WorkerCtx<'_>, step: &AutopilotPlanStep, step_id
     }
 
     let mut last_state: Option<(bool, String)> = None;
-    let mut cached_orca: Vec<OrcaAgentSample> = Vec::new();
-    let mut last_orca_probe: Option<Instant> = None;
 
     loop {
         if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
@@ -244,16 +242,11 @@ fn execute_depend_on_step(ctx: &WorkerCtx<'_>, step: &AutopilotPlanStep, step_id
         if should_skip_wait(ctx.dir, step_idx) {
             return mark_step_bypassed(ctx, step_idx, "Wait skipped by user.".to_string());
         }
-        if last_orca_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(4)) {
-            cached_orca = probe_orca_agents();
-            last_orca_probe = Some(Instant::now());
-        }
         match evaluate_dependencies(
             &step.depends_on,
             &ctx.plan.run_id,
             started_at,
             &ctx.plan.owner_user_id,
-            &cached_orca,
         ) {
             DependencyEval::AllReady(summary) => return mark_step_passed(ctx, step_idx, summary),
             DependencyEval::Failed(reason) => {
