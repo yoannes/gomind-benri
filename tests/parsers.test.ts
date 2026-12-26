@@ -36,6 +36,7 @@ import { checkoutAcl } from '../electron/services/shared-checkout-acl';
 import {
   describeSharedDiscoveryFailure,
   parseSharedRegistry,
+  parseSharedTeammates,
   sharedConnection,
 } from '../electron/services/shared-discovery';
 import { sharedRelayCommand, sharedRelayFailure } from '../electron/services/shared-relay-start';
@@ -56,6 +57,7 @@ import {
   matchesTailscalePeer,
   tailscaleSshDefaults,
 } from '../src/renderer/components/tailscale-matching';
+import { teammateNames } from '../src/renderer/components/teammate-draft';
 import { githubStatus, validPublish } from '../src/shared/github';
 import { validSharedProfile } from '../src/shared/shared-relay';
 
@@ -218,6 +220,44 @@ describe('shared setup boundaries', () => {
     ])
       expect(parseSharedRegistry(JSON.stringify({ ...record, ...invalid }))).toBeNull();
   });
+  it('combines badges and pending usernames without inviting the host or existing grants', () => {
+    const draft = { names: ['alice', 'bob'], text: 'bob, owner, carol\tdave  alice,' };
+    expect(teammateNames(draft, 'owner')).toEqual(['alice', 'bob', 'carol', 'dave']);
+    expect(teammateNames(draft, 'owner', ['bob', 'dave'])).toEqual(['alice', 'carol']);
+    expect(teammateNames({ names: [], text: ' , ' }, 'owner')).toEqual([]);
+    expect(teammateNames({ names: [], text: 'bad!' }, 'owner')).toEqual(['bad!']);
+  });
+
+  it('only returns teammates from a verified host grant for the selected repository', () => {
+    const path = "/srv/a team's project";
+    const record = {
+      login: host.login,
+      host,
+      paths: [path],
+      ready: true,
+      arch: 'x86_64',
+      members: ['1001 owner', '1002 teammate', '1003 reviewer'],
+      requested: [],
+    };
+    const read = (changes: Partial<typeof record>) =>
+      parseSharedTeammates(JSON.stringify({ ...record, ...changes }), host, path);
+    expect(read({})).toEqual(['teammate', 'reviewer']);
+    expect(read({ ready: false, members: ['1001 owner'] })).toEqual([]);
+    expect(read({ members: ['1001 owner', '1002 teammate', '1002 teammate'] })).toEqual([
+      'teammate',
+    ]);
+    for (const mismatch of [
+      { login: 'teammate' },
+      { host: { ...host, uid: 2001 }, members: ['2001 owner', '1002 teammate'] },
+      { host: { ...host, login: 'other' }, login: 'other', members: ['1001 other'] },
+      { paths: [`${path}-other`] },
+      { members: ['1002 teammate'] },
+      { members: ['1001 owner', '0 root'] },
+      { members: ['1001 owner', '1002 invalid name'] },
+    ])
+      expect(read(mismatch)).toBeNull();
+  });
+
   it('accepts one answer per complete sudo prompt and ignores late replies', () => {
     const terminal = new SetupTerminal('member@demo.invalid', 'BENRI_SUDO_nonce');
     terminal.receive('[sudo] Password:\r\nBENRI_SUDO_other\nBENRI_SU');

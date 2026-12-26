@@ -6,8 +6,10 @@ import type {
 } from '../../shared/shared-relay';
 import type { ProjectConfig, ProjectInput } from '../../shared/types';
 import type { useProjectFields } from './project-settings-fields';
+import { type TeammateDraft, teammateNames } from './teammate-draft';
 
 type Fields = ReturnType<typeof useProjectFields>;
+type Discovery = SharedDiscovery & { connection: SharedConnection };
 
 export function useSharedOnboarding(
   initial: ProjectConfig | null,
@@ -15,8 +17,8 @@ export function useSharedOnboarding(
   connection: SharedConnection
 ) {
   const [sharedRelay, setSharedRelay] = useState(initial?.sharedRelay);
-  const [teammates, setTeammates] = useState('');
-  const [discovery, setDiscovery] = useState<SharedDiscovery | null>(null);
+  const [invites, setInvites] = useState<{ scope: string; draft: TeammateDraft } | null>(null);
+  const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [searching, setSearching] = useState(false);
   const [requested, setRequested] = useState(false);
   const [manual, setManual] = useState(false);
@@ -33,7 +35,7 @@ export function useSharedOnboarding(
     setFailure(null);
     setSearching(false);
     setManual(false);
-    setTeammates('');
+    setInvites(null);
     if (enabled && connectionKey !== previous.current) {
       setRepositoryPath('');
     }
@@ -69,10 +71,14 @@ export function useSharedOnboarding(
     setFailure(null);
     try {
       const result = await window.benri.discoverSharedProjects(connection);
-      if (request.current === id) setDiscovery(result);
+      if (request.current === id) setDiscovery({ ...result, connection });
     } catch {
       if (request.current === id)
-        setDiscovery({ ok: false, error: 'Could not check this SSH server. Try again.' });
+        setDiscovery({
+          ok: false,
+          connection,
+          error: 'Could not check this SSH server. Try again.',
+        });
     } finally {
       if (request.current === id) setSearching(false);
     }
@@ -87,6 +93,13 @@ export function useSharedOnboarding(
   const options = discovery?.ok ? discovery.repositories : [];
   const selected = options.find((option) => option.path === root);
   const joining = !!discovery?.ok && !discovery.canManage;
+  const scope =
+    discovery?.ok && discovery.canManage
+      ? JSON.stringify([discovery.host.uid, discovery.host.login, root])
+      : '';
+  // Setup merges new invitations with the current grants on the server. Never replay a
+  // previously displayed list, which could restore access revoked by another desktop.
+  const teammates = invites?.scope === scope ? invites.draft : { names: [], text: '' };
   const noAccess = joining && !options.length;
   const showPath =
     !joining &&
@@ -103,7 +116,7 @@ export function useSharedOnboarding(
       fields.setName(repo.name);
     setManual(!repo);
     setRepositoryPath(path);
-    setTeammates('');
+    setInvites(null);
     setFailure(null);
   }
 
@@ -137,13 +150,13 @@ export function useSharedOnboarding(
       connection,
       profile,
       repository: input.repositoryPath || '',
-      teammates: joining ? [] : [...new Set(teammates.split(/[,\s]+/).filter(Boolean))],
+      teammates: joining ? [] : teammateNames(teammates, discovery.host.login),
       action: joining ? 'join' : 'setup',
     });
     if (result.ok) return profile;
     setFailure(result);
-    const target = result.code === 'members' ? 'shared-members' : 'shared-error';
-    requestAnimationFrame(() => document.getElementById(target)?.focus());
+    if (result.code !== 'members')
+      requestAnimationFrame(() => document.getElementById('shared-error')?.focus());
     return null;
   }
 
@@ -151,7 +164,10 @@ export function useSharedOnboarding(
     sharedRelay,
     setSharedRelay,
     teammates,
-    setTeammates,
+    setTeammates: (draft: TeammateDraft) => {
+      setInvites({ scope, draft });
+      setFailure(null);
+    },
     discovery,
     options,
     selected,

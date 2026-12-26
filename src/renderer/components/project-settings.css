@@ -411,7 +411,6 @@
   display: grid;
   gap: inherit;
   grid-template-columns: minmax(0, 1fr);
-  scroll-margin-block: 24px;
 }
 
 .shared-access .field-heading {
@@ -451,6 +450,73 @@ fieldset.settings-content {
   flex-shrink: 0;
 }
 
+.shared-teammates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-hover);
+  border-radius: 7px;
+}
+
+.shared-teammates:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.shared-teammates:has([aria-invalid="true"]) {
+  border-color: var(--red);
+}
+
+.shared-existing-members {
+  display: contents;
+}
+
+.shared-existing-members .badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.shared-existing-members .badge:has(button) {
+  padding: 1px 2px 1px 9px;
+  gap: 3px;
+}
+
+.shared-remove-teammate {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.shared-remove-teammate:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.shared-remove-teammate:enabled:hover {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.field .shared-teammates input[type="text"] {
+  flex: 1 1 150px;
+  min-height: 22px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+}
+
 .shared-advanced {
   border-top: 1px solid var(--border);
   padding-top: 14px;
@@ -469,8 +535,7 @@ fieldset.settings-content {
   outline-offset: 2px;
 }
 
-.shared-advanced .shared-profile,
-.shared-advanced .shared-access {
+.shared-advanced .shared-profile {
   margin-top: 16px;
   gap: 16px;
 }

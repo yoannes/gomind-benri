@@ -3,6 +3,7 @@ import { hasControlCharacters } from '../../src/shared/control-characters';
 import {
   type SharedConnection,
   type SharedDiscovery,
+  type SharedHost,
   type SharedRepositoryOption,
   validMembers,
   validSharedHost,
@@ -131,6 +132,46 @@ export function parseSharedRegistry(stdout: string) {
   } catch {
     return null;
   }
+}
+
+export function parseSharedTeammates(stdout: string, host: SharedHost, repository: string) {
+  const registry = parseSharedRegistry(stdout);
+  if (
+    !registry?.canManage ||
+    registry.host.uid !== host.uid ||
+    registry.host.login !== host.login ||
+    !registry.paths.includes(repository) ||
+    !registry.members.includes(`${host.uid} ${host.login}`)
+  )
+    return null;
+
+  const teammates = new Set<string>();
+  for (const row of registry.members) {
+    const [uid, login] = row.split(' ');
+    if (Number(uid) !== host.uid && login !== host.login) teammates.add(login);
+  }
+  return [...teammates];
+}
+
+export async function readSharedTeammates(
+  connection: unknown,
+  host: unknown,
+  repository: unknown,
+  signal: AbortSignal
+) {
+  const project = sharedConnection(connection);
+  if (
+    !project ||
+    !validSharedHost(host) ||
+    typeof repository !== 'string' ||
+    rootPath(repository) !== repository
+  )
+    return null;
+
+  // Use the personal login and the registry's read-only lookup, even if the relay is offline.
+  const command = hostCommand({ host, login: host.login, repository });
+  const result = await execRemote(project, command, 10000, signal);
+  return result.ok ? parseSharedTeammates(result.stdout, host, repository) : null;
 }
 
 async function findRepositories(project: ProjectInput, repos: Map<string, SharedRepositoryOption>) {

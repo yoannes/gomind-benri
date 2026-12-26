@@ -41,8 +41,10 @@ or a Tailscale machine.
    `/srv`, `/opt` and top-level volumes' `git` folders. If a repository is
    missing, use **Enter path**. These choices set the checkout path under
    **Workspaces**.
-3. Add teammates' Linux usernames, separated by commas. You can leave this
-   empty. Benri includes your SSH login automatically. Review the suggested
+3. When you select an existing shared project as its host, Benri fills in
+   **Teammates** with the SSH usernames that already have access. To invite
+   others, enter their Linux usernames separated by commas. Benri includes
+   your SSH login automatically. Review the suggested
    Git name and commit email from your desktop's global Git configuration.
    Fill them in if needed. You can change them for this project.
 4. Click **Set up project**. Check the host login, checkout and member list.
@@ -188,9 +190,15 @@ before removing a saved project, as removing it leaves the grant in place.
 
 ## Manage access
 
-The host can open **Team access → Advanced settings**, check the server
-and use **Apply access** to replace the project’s member list. Removing
-someone closes their Benri connections for this project and stops managed
+When the host reopens **Project settings → Project**, Benri loads
+the current **Teammates** list under **Team access**. Use **Check server** to
+retry if the list cannot load. The host's own login is always included.
+Each teammate appears as a badge. Type an SSH username and press Enter, or
+paste a comma-separated list. Click the **×** on a badge to remove a teammate.
+Click **Apply access** and review the new list before confirming. This updates
+access separately from **Save changes**.
+
+Removing someone closes their Benri connections for this project and stops managed
 workers. Other project grants remain in effect. Removing a desktop project
 alone does not revoke access. Review credentials and any changes to the
 host account separately when someone leaves the team.

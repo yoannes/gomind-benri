@@ -31,6 +31,9 @@ const api: BenriApi = {
     ipcRenderer.invoke('github:publish', id, workspace, request),
   localGitIdentity: () => ipcRenderer.invoke('shared:git-identity'),
   discoverSharedProjects: (connection) => ipcRenderer.invoke('shared:discover', connection),
+  readSharedTeammates: (requestId, connection, host, repository) =>
+    ipcRenderer.invoke('shared:teammates', requestId, connection, host, repository),
+  cancelSharedTeammates: (requestId) => ipcRenderer.send('shared:cancel-teammates', requestId),
   prepareSharedProject: (request) => ipcRenderer.invoke('shared:prepare', request),
   repairSharedCheckout: (id) => ipcRenderer.invoke('shared:repair-checkout', id),
   inspectSharedRelay: (id) => ipcRenderer.invoke('shared:inspect', id),

@@ -71,7 +71,11 @@ import { isRelayMessageId } from './services/relay-events';
 import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
 import { normPath } from './services/session-merge';
 import { type ConfirmCheckout, repairSharedCheckout } from './services/shared-checkout';
-import { discoverSharedProjects, localGitIdentity } from './services/shared-discovery';
+import {
+  discoverSharedProjects,
+  localGitIdentity,
+  readSharedTeammates,
+} from './services/shared-discovery';
 import { prepareSharedProject } from './services/shared-onboarding';
 import { type ConfirmSetup, cleanupPersonalRelay, sharedSetup } from './services/shared-setup';
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
@@ -99,6 +103,7 @@ let projectChats: ProjectChatService;
 let codeRules: CodeRulesService;
 // The main window has a single foreground workspace overview.
 let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
+let teammateRead: { id: string; controller: AbortController } | null = null;
 const relayUpdates = new Map<string, AbortController>();
 // Closing the last macOS window suspends polling without changing this preference.
 let autoRefreshEnabled = true;
@@ -175,6 +180,7 @@ function openMainWindow(): void {
 
   mainWindow.on('closed', () => {
     gitRead?.controller.abort();
+    teammateRead?.controller.abort();
     for (const controller of relayUpdates.values()) controller.abort();
     relayUpdates.clear();
     taskChat.clear();
@@ -517,6 +523,27 @@ async function configureShared(project: ProjectConfig, current: () => boolean, m
   return withPersonalUsage(project, await repairSharedCheckout(project, current, confirmCheckout));
 }
 
+async function sharedTeammates(
+  event: Electron.IpcMainInvokeEvent,
+  id: unknown,
+  connection: unknown,
+  host: unknown,
+  repository: unknown
+) {
+  if (!isAuthorizedFrame(event) || typeof id !== 'string' || !id || id.length > 64) return null;
+  teammateRead?.controller.abort();
+  const controller = new AbortController();
+  teammateRead = { id, controller };
+  try {
+    const names = await readSharedTeammates(connection, host, repository, controller.signal);
+    return !controller.signal.aborted && isAuthorizedFrame(event) ? names : null;
+  } catch {
+    return null;
+  } finally {
+    if (teammateRead?.controller === controller) teammateRead = null;
+  }
+}
+
 function registerSharedHandlers() {
   const busy = new Set<string>();
   const unavailable = { ok: false, error: 'Save a shared project before checking this server.' };
@@ -527,6 +554,11 @@ function registerSharedHandlers() {
     if (!isAuthorizedFrame(event)) return unavailable;
     const result = await discoverSharedProjects(connection);
     return isAuthorizedFrame(event) ? result : unavailable;
+  });
+  ipcMain.handle('shared:teammates', sharedTeammates);
+  ipcMain.on('shared:cancel-teammates', (event, id: unknown) => {
+    if (isAuthorizedFrame(event) && teammateRead && teammateRead.id === id)
+      teammateRead.controller.abort();
   });
   let preparing = false;
   ipcMain.handle('shared:prepare', async (event, request: unknown) => {

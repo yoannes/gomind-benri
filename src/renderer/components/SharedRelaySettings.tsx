@@ -1,13 +1,15 @@
 import { RefreshCw, Trash2, Users } from 'lucide-react';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import type { SharedServer, SharedSetupResult } from '../../shared/shared-relay';
+import { SharedTeammates } from './SharedTeammates';
+import { TeammateInput } from './TeammateInput';
+import { type TeammateDraft, teammateNames } from './teammate-draft';
 import type { SettingsProps } from './use-project-settings';
 
-function serverStatus(server: SharedServer | null, operation: Operation | null) {
+function serverStatus(server: SharedServer | null, operation: Operation | null, edited: boolean) {
   if (operation === 'repair') return 'Checking checkout access…';
-  if (operation === 'inspect') return 'Checking the server over SSH…';
-  if (operation === 'configure') return 'Checking access and waiting for setup to finish…';
-  if (!server) return 'Check the server before setup.';
+  if (operation === 'inspect' || !server) return 'Checking team access over SSH…';
+  if (operation === 'configure') return 'Checking access…';
   if (!server.installed) return 'No shared relay installed.';
   if (!server.ready) return 'Shared relay is not running.';
   if (server.admin && !server.permitted)
@@ -16,6 +18,11 @@ function serverStatus(server: SharedServer | null, operation: Operation | null) 
     return 'Ask the Benri server administrator to grant your SSH user access to this project.';
   if (!server.checkoutReady)
     return 'Check that the account running the relay can write to the checkout and Git metadata.';
+  if (!server.admin)
+    return server.host
+      ? `Only the project host (${server.host.login}) can view and edit teammates.`
+      : 'Only the server administrator can view and edit teammates.';
+  if (edited) return 'Use Apply access to save teammate changes separately.';
   return 'Shared relay running · Project access granted';
 }
 
@@ -34,8 +41,12 @@ type Operation = 'inspect' | 'configure' | 'cleanup' | 'repair';
 
 function setupLabel(server: SharedServer, operation: Operation | null) {
   if (operation === 'configure') return 'Working…';
-  if (!server.installed) return 'Set up project';
+  if (!server.installed) return 'Set up shared relay';
   return server.ready ? 'Apply access' : 'Repair shared server';
+}
+
+function sameTeammates(current: string[], saved: string[]) {
+  return current.length === saved.length && current.every((name) => saved.includes(name));
 }
 
 function ServerAccess({ projectId }: { projectId: string }) {
@@ -44,10 +55,15 @@ function ServerAccess({ projectId }: { projectId: string }) {
   const [memberError, setMemberError] = useState('');
   const [operation, setOperation] = useState<Operation | null>(null);
   const pending = operation !== null;
-  const [draft, setDraft] = useState<string | null>(null);
-  const members = draft ?? server?.members.filter((user) => user !== server.login).join(', ') ?? '';
-  const access = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<TeammateDraft | null>(null);
+  const savedMembers = server?.members.filter((user) => user !== server.login) ?? [];
+  const selection = draft ?? { names: savedMembers, text: '' };
+  const members = server ? teammateNames(selection, server.login) : [];
+
+  function editTeammates(next: TeammateDraft) {
+    setDraft(!next.text && sameTeammates(next.names, savedMembers) ? null : next);
+    setMemberError('');
+  }
 
   function receive(result: SharedSetupResult, action: 'inspect' | 'configure') {
     if (result.ok) {
@@ -57,7 +73,7 @@ function ServerAccess({ projectId }: { projectId: string }) {
     }
     if (action === 'inspect' || result.code === 'recheck' || result.code === 'checkout')
       setServer(null);
-    if (result.code === 'members') setMemberError(result.error);
+    if (action === 'configure' && result.code === 'members') setMemberError(result.error);
     else setError(result.error);
   }
 
@@ -73,14 +89,6 @@ function ServerAccess({ projectId }: { projectId: string }) {
     });
     return () => cancelAnimationFrame(frame);
   }, []);
-
-  useEffect(() => {
-    const details = access.current?.closest('details');
-    if (details && (error || (server && !server.checkoutReady))) details.open = true;
-    if (memberError) input.current?.focus({ preventScroll: true });
-    if (details?.open && (server || error || memberError))
-      access.current?.scrollIntoView({ block: 'nearest' });
-  }, [server, error, memberError]);
 
   async function cleanup() {
     const result = await window.benri.cleanupPersonalRelay(projectId);
@@ -108,9 +116,7 @@ function ServerAccess({ projectId }: { projectId: string }) {
       }
       const result =
         action === 'configure'
-          ? await window.benri.configureSharedRelay(projectId, [
-              ...new Set(members.split(/[,\s]+/).filter(Boolean)),
-            ])
+          ? await window.benri.configureSharedRelay(projectId, members)
           : await window.benri.inspectSharedRelay(projectId);
       receive(result, action);
     } catch {
@@ -120,59 +126,55 @@ function ServerAccess({ projectId }: { projectId: string }) {
     }
   }
   return (
-    <div className="shared-access" ref={access}>
-      <div className="field-heading">
-        <span role="status" className="field-hint">
-          {serverStatus(server, operation)}
-        </span>
-        <button
-          className="btn btn-sm"
-          type="button"
-          disabled={pending}
-          onClick={() => void check('inspect')}
-        >
-          <RefreshCw size={13} className={operation === 'inspect' ? 'spin' : ''} /> Check server
-        </button>
-      </div>
-      {server && (!server.installed || server.admin) && (
-        <>
-          <div className="field">
-            <label htmlFor="shared-members">Other SSH users for this project</label>
-            <input
-              ref={input}
-              id="shared-members"
-              type="text"
-              value={members}
-              aria-invalid={!!memberError}
-              aria-describedby={memberError ? 'shared-members-error' : 'shared-members-hint'}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setMemberError('');
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter') return;
-                e.preventDefault();
-                void check('configure');
-              }}
+    <div className="shared-access">
+      <div className="field">
+        <div className="field-heading">
+          {server?.admin ? (
+            <label htmlFor="shared-members">Teammates</label>
+          ) : (
+            <span className="field-label">Teammates</span>
+          )}
+          <button
+            className="settings-link"
+            type="button"
+            disabled={pending}
+            onClick={() => void check('inspect')}
+          >
+            <RefreshCw size={13} className={operation === 'inspect' ? 'spin' : ''} /> Check server
+          </button>
+        </div>
+        {server?.admin && (
+          <>
+            <TeammateInput
+              login={server.login}
+              draft={selection}
+              errorId={memberError ? 'shared-members-error' : undefined}
+              onChange={editTeammates}
               disabled={pending}
-              placeholder="Optional, separate Linux usernames with commas"
             />
             <span className="field-hint" id="shared-members-hint">
-              Your SSH login <strong>{server.login}</strong> is included automatically as
-              administrator. Add only teammates with existing Linux accounts.
+              Press Enter or use commas to add usernames. Your login <strong>{server.login}</strong>{' '}
+              is always included.
             </span>
             {memberError && (
               <span id="shared-members-error" role="alert" className="test-result fail">
                 {memberError}
               </span>
             )}
-          </div>
-          <div className="field-heading">
-            <span className="field-hint">
-              {server.host
-                ? `All members can run commands as ${server.host.login}.`
-                : 'Existing system service. Changes may require sudo.'}
+          </>
+        )}
+        <div className="field-heading">
+          {error ? (
+            <span role="alert" className="test-result fail">
+              {error}
             </span>
+          ) : (
+            <span role="status" className="field-hint">
+              {serverStatus(server, operation, !sameTeammates(members, savedMembers))}
+              {server?.admin && !server.host && ' Changes may require sudo.'}
+            </span>
+          )}
+          {server?.admin && (
             <button
               type="button"
               className="btn btn-primary"
@@ -182,9 +184,9 @@ function ServerAccess({ projectId }: { projectId: string }) {
               <Users size={14} />
               {setupLabel(server, operation)}
             </button>
-          </div>
-        </>
-      )}
+          )}
+        </div>
+      </div>
       {!server?.host &&
         server?.admin &&
         server.ready &&
@@ -217,24 +219,21 @@ function ServerAccess({ projectId }: { projectId: string }) {
           )}
         </div>
       )}
-      {error && (
-        <span role="alert" className="test-result fail">
-          {error}
-        </span>
-      )}
     </div>
   );
 }
 
 type Onboarding = SettingsProps['settings']['onboarding'];
 
-function repositoryHint({ discovery, options, joining }: Onboarding) {
+function repositoryHint({ discovery, options, joining, selected }: Onboarding) {
   if (!discovery) return 'Choose a server and find projects over SSH.';
   if (!discovery.ok) return discovery.error;
   if (!discovery.canManage && !options.length)
     return 'Ask the administrator to add your SSH login, then refresh.';
   if (joining) return `Hosted by ${discovery.host.login}. Join with your own SSH login.`;
   if (discovery.partial) return 'Some folders could not be searched. You can enter a path.';
+  if (selected?.source === 'shared')
+    return 'This repository is already shared. Benri will check access before saving.';
   if (!options.length) return 'No repositories found. Enter a full checkout path.';
   return 'Choose an existing checkout to share with your team.';
 }
@@ -375,11 +374,7 @@ function GitIdentity({ settings }: SettingsProps) {
 }
 
 function Advanced({ settings }: SettingsProps) {
-  const { sharedRelay, setSharedRelay, initial, needsSetup } = settings;
-  const [visited, setVisited] = useState(settings.section === 'project');
-  useEffect(() => {
-    if (settings.section === 'project') setVisited(true);
-  }, [settings.section]);
+  const { sharedRelay, setSharedRelay } = settings;
   if (!sharedRelay) return null;
   return (
     <details className="shared-advanced">
@@ -408,36 +403,27 @@ function Advanced({ settings }: SettingsProps) {
           />
         </div>
       </div>
-      {visited && initial?.sharedRelay && !needsSetup && (
-        <ServerAccess key={initial.id} projectId={initial.id} />
-      )}
     </details>
   );
 }
 
 function Setup({ settings }: SettingsProps) {
   const { onboarding, saving } = settings;
-  const { joining, discovery, searching, teammates, setTeammates, failure } = onboarding;
+  const { joining, discovery, searching, selected, failure } = onboarding;
+  const sharedPath = selected?.source === 'shared' ? selected.path : undefined;
   return (
     <>
       <SharedRepository settings={settings} />
       {discovery?.ok && !joining && !searching && (
-        <div className="field">
-          <label htmlFor="shared-members">Teammates</label>
-          <input
-            type="text"
-            id="shared-members"
-            value={teammates}
-            placeholder="Optional, separate SSH usernames with commas"
-            aria-invalid={failure?.code === 'members'}
-            aria-describedby={failure?.code === 'members' ? 'shared-error' : 'shared-members-hint'}
-            onChange={(event) => setTeammates(event.target.value)}
-          />
-          <span className="field-hint" id="shared-members-hint">
-            Your SSH login <strong>{discovery.login}</strong> will host this project. Add existing
-            Linux users you trust.
-          </span>
-        </div>
+        <SharedTeammates
+          key={sharedPath}
+          connection={discovery.connection}
+          host={discovery.host}
+          repository={sharedPath}
+          invitations={onboarding.teammates}
+          onChange={onboarding.setTeammates}
+          invalid={failure?.code === 'members'}
+        />
       )}
       {saving && (
         <span role="status" className="field-hint">
@@ -454,7 +440,11 @@ function Setup({ settings }: SettingsProps) {
 }
 
 export function SharedRelaySettings({ settings }: SettingsProps) {
-  const { sharedRelay, needsSetup, onboarding, initial } = settings;
+  const { sharedRelay, needsSetup, onboarding, initial, section } = settings;
+  const [visited, setVisited] = useState(section === 'project');
+  useEffect(() => {
+    if (section === 'project') setVisited(true);
+  }, [section]);
   return (
     <>
       <h2>Team access</h2>
@@ -479,7 +469,8 @@ export function SharedRelaySettings({ settings }: SettingsProps) {
             {needsSetup ? (
               <Setup settings={settings} />
             ) : (
-              <span className="field-hint">Shared repository · {initial?.repositoryPath}</span>
+              visited &&
+              initial?.sharedRelay && <ServerAccess key={initial.id} projectId={initial.id} />
             )}
             <GitIdentity settings={settings} />
             <span className="field-hint">

@@ -21,6 +21,7 @@ import type {
   SharedActivity,
   SharedConnection,
   SharedDiscovery,
+  SharedHost,
   SharedProfile,
   SharedProjectRequest,
   SharedSetupResult,
@@ -937,6 +938,14 @@ export interface BenriApi {
   githubPublish: (id: string, workspaceId: string, request: GitHubPublish) => Promise<GitHubResult>;
   localGitIdentity: () => Promise<Pick<SharedProfile, 'gitName' | 'gitEmail'> | null>;
   discoverSharedProjects: (connection: SharedConnection) => Promise<SharedDiscovery>;
+  // Only the host can read the list. An empty list means host-only, null means unavailable.
+  readSharedTeammates: (
+    requestId: string,
+    connection: SharedConnection,
+    host: SharedHost,
+    repository: string
+  ) => Promise<string[] | null>;
+  cancelSharedTeammates: (requestId: string) => void;
   prepareSharedProject: (request: SharedProjectRequest) => Promise<SharedSetupResult>;
   repairSharedCheckout: (projectId: string) => Promise<SharedSetupResult>;
   inspectSharedRelay: (projectId: string) => Promise<SharedSetupResult>;
