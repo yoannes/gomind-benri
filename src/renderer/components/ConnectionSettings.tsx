@@ -8,8 +8,8 @@ import {
   Server,
 } from 'lucide-react';
 import { DEFAULT_POLL_INTERVAL_SEC } from '../../shared/types';
-import { findMatchingSshHost } from './project-settings-fields';
 import { SharedRelaySettings } from './SharedRelaySettings';
+import { findMatchingSshHost, matchesTailscalePeer } from './tailscale-matching';
 import type { SettingsProps } from './use-project-settings';
 
 function TailscalePeers({ settings }: SettingsProps) {
@@ -21,6 +21,7 @@ function TailscalePeers({ settings }: SettingsProps) {
     peersError,
     remotePeers,
     peersLoading,
+    scanning,
     selfPeer,
     sshHosts,
     serverAddress,
@@ -76,7 +77,8 @@ function TailscalePeers({ settings }: SettingsProps) {
                     key={peer.id}
                     type="button"
                     className="peer-btn"
-                    aria-pressed={preferredAddr === serverAddress}
+                    disabled={scanning}
+                    aria-pressed={matchesTailscalePeer(peer, serverAddress)}
                     onClick={() => handleSelectTailscalePeer(peer)}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -115,6 +117,7 @@ function HostPicker({ settings }: SettingsProps) {
     scanning,
     loadTailscalePeers,
     loadSshHosts,
+    sshHostsError,
     sshHosts,
     serverAddress,
     handleSelectSshHost,
@@ -138,7 +141,11 @@ function HostPicker({ settings }: SettingsProps) {
         </button>
       </div>
       {!isTailscale && !sshHosts.length && !scanning && (
-        <span className="field-hint">No SSH hosts found.</span>
+        <span className="field-hint">
+          {sshHostsError
+            ? 'Could not read SSH settings. Try scanning again.'
+            : 'No SSH hosts found.'}
+        </span>
       )}
       {!isTailscale && sshHosts.length > 0 && (
         <div className="field">
@@ -173,16 +180,36 @@ function HostPicker({ settings }: SettingsProps) {
   );
 }
 
+function TailscaleAddressWarning({ settings }: SettingsProps) {
+  const { nonTailscaleAddress, matchedSshForAddress, showPeers, setShowPeers } = settings;
+  if (!nonTailscaleAddress) return null;
+  return (
+    <div id="tailscale-address-warning" className="address-warning" role="status">
+      <AlertTriangle size={14} className="address-warning-icon" aria-hidden="true" />
+      <span>
+        {matchedSshForAddress
+          ? `"${matchedSshForAddress.alias}" is an SSH config alias, not a Tailscale address. Select a Tailscale machine below or enter a *.ts.net or 100.x.x.x address.`
+          : 'This does not look like a Tailscale address. Select a Tailscale machine below or enter a *.ts.net or 100.x.x.x address.'}
+      </span>
+      {!showPeers && (
+        <button type="button" className="settings-link" onClick={() => setShowPeers(true)}>
+          Show machines
+        </button>
+      )}
+    </div>
+  );
+}
+
 function HostFields({ settings }: SettingsProps) {
   const {
     isTailscale,
-    setConnectionType,
-    setAutoFillNote,
+    nonTailscaleAddress,
+    handleSelectConnectionType,
+    updateConnection,
     showPeers,
     setShowPeers,
     hostCount,
     serverAddress,
-    setServerAddress,
     autoFillNote,
     matchedSshForAddress,
   } = settings;
@@ -192,20 +219,14 @@ function HostFields({ settings }: SettingsProps) {
         <button
           type="button"
           aria-pressed={!isTailscale}
-          onClick={() => {
-            setConnectionType('ssh');
-            setAutoFillNote(null);
-          }}
+          onClick={() => handleSelectConnectionType('ssh')}
         >
           <Server size={16} /> SSH
         </button>
         <button
           type="button"
           aria-pressed={isTailscale}
-          onClick={() => {
-            setConnectionType('tailscale');
-            setAutoFillNote(null);
-          }}
+          onClick={() => handleSelectConnectionType('tailscale')}
         >
           <Network size={16} /> Tailscale
         </button>
@@ -229,16 +250,15 @@ function HostFields({ settings }: SettingsProps) {
           id="project-address"
           type="text"
           value={serverAddress}
-          onChange={(e) => {
-            setServerAddress(e.target.value);
-            setAutoFillNote(null);
-          }}
+          aria-describedby={nonTailscaleAddress ? 'tailscale-address-warning' : undefined}
+          onChange={(e) => updateConnection({ serverAddress: e.target.value })}
           placeholder={
             isTailscale ? 'server.tailnet.ts.net or 100.x.x.x' : 'SSH alias, hostname or IP address'
           }
           required
           pattern=".*\S.*"
         />
+        <TailscaleAddressWarning settings={settings} />
         {autoFillNote ? (
           <span className="field-hint" role="status">
             {autoFillNote}
@@ -270,13 +290,10 @@ export function ConnectionSettings({ settings }: SettingsProps) {
     isTailscale,
     matchedSshForAddress,
     sshUser,
-    setSshUser,
+    updateConnection,
     sshPort,
-    setSshPort,
     useTailscaleSsh,
     sshIdentityFile,
-    setSshIdentityFile,
-    setUseTailscaleSsh,
     setSection,
   } = settings;
   return (
@@ -322,7 +339,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
       <h2>Server connection</h2>
       <HostFields settings={settings} />
 
-      <h2>SSH settings</h2>
+      <h2>{isTailscale ? 'SSH over Tailscale' : 'SSH settings'}</h2>
       <div className="settings-card">
         <div className="ssh-fields">
           <div className="field">
@@ -331,7 +348,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
               id="project-user"
               type="text"
               value={sshUser}
-              onChange={(e) => setSshUser(e.target.value)}
+              onChange={(e) => updateConnection({ sshUser: e.target.value })}
               placeholder={matchedSshForAddress?.user || 'Default user'}
             />
           </div>
@@ -341,7 +358,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
               id="project-port"
               type="number"
               value={sshPort}
-              onChange={(e) => setSshPort(e.target.value)}
+              onChange={(e) => updateConnection({ sshPort: e.target.value })}
               placeholder={String(matchedSshForAddress?.port ?? 22)}
               min={1}
               max={65535}
@@ -354,7 +371,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
               id="project-key"
               type="text"
               value={sshIdentityFile}
-              onChange={(e) => setSshIdentityFile(e.target.value)}
+              onChange={(e) => updateConnection({ sshIdentityFile: e.target.value })}
               placeholder={matchedSshForAddress?.identityFile ?? '~/.ssh/id_ed25519'}
               disabled={isTailscale && useTailscaleSsh}
             />
@@ -365,8 +382,14 @@ export function ConnectionSettings({ settings }: SettingsProps) {
             <span>
               Use Tailscale SSH
               <span className="field-hint">
-                When enabled, Benri ignores the port and key. Requires{' '}
-                <code>tailscale set --ssh</code> on Linux.
+                {useTailscaleSsh ? (
+                  <>
+                    Benri ignores the port and key. The server must have Tailscale SSH enabled (
+                    <code>tailscale set --ssh</code> on Linux).
+                  </>
+                ) : (
+                  'Leave off for standard SSH over Tailscale. Turn on only if the server has Tailscale SSH enabled.'
+                )}
               </span>
             </span>
             <input
@@ -375,7 +398,7 @@ export function ConnectionSettings({ settings }: SettingsProps) {
               aria-label="Use Tailscale SSH"
               checked={useTailscaleSsh}
               aria-checked={useTailscaleSsh}
-              onChange={(e) => setUseTailscaleSsh(e.target.checked)}
+              onChange={(e) => updateConnection({ useTailscaleSsh: e.target.checked })}
             />
           </label>
         ) : (

@@ -244,6 +244,31 @@
   gap: 10px;
 }
 
+.address-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--amber-border);
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.address-warning-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--amber);
+}
+
+.address-warning .settings-link {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
 .settings-page .peer-btn .cell-sub,
 .settings-page .gomind-auth-info .cell-sub,
 .settings-page input::placeholder {

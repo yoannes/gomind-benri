@@ -132,22 +132,20 @@ function SettingsNotice({ settings }: SettingsProps) {
 
 function submitLabel({ saving, needsSetup, onboarding, initial }: SettingsProps['settings']) {
   if (saving) return needsSetup ? 'Checking access…' : 'Saving…';
+  if (initial) return 'Save changes';
   if (needsSetup) return onboarding.joining ? 'Join project' : 'Set up project';
-  return initial ? 'Save changes' : 'Add project';
+  return 'Add project';
 }
 
 function SettingsActions({ settings }: SettingsProps) {
-  const { dirty, handleTest, needsSetup, testing, showRelayNotice, saving, pending, initial } =
-    settings;
+  const { dirty, handleTest, testing, showRelayNotice, saving, pending, initial } = settings;
   return (
     <div className="topbar-right">
       {dirty && <span className="settings-dirty">Unsaved changes</span>}
-      {!needsSetup && (
-        <button type="button" className="btn" onClick={handleTest} disabled={testing || saving}>
-          {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={15} />}
-          {testing ? 'Testing…' : 'Test connection'}
-        </button>
-      )}
+      <button type="button" className="btn" onClick={handleTest} disabled={testing || saving}>
+        {testing ? <Loader2 size={14} className="spin" /> : <PlugZap size={15} />}
+        {testing ? 'Testing…' : 'Test connection'}
+      </button>
       <button
         type="submit"
         className="btn btn-primary"

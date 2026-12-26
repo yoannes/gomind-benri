@@ -12,7 +12,7 @@ import {
 import type { ProjectInput } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
 import { hostCommand } from './host-command';
-import { execLocal, execRemote } from './ssh';
+import { type ExecResult, execLocal, execRemote } from './ssh';
 
 export async function localGitIdentity() {
   const [name, email] = await Promise.all(
@@ -144,21 +144,64 @@ async function findRepositories(project: ProjectInput, repos: Map<string, Shared
   return !complete;
 }
 
+const SSH_FAILURE_PATTERNS: ReadonlyArray<
+  readonly [RegExp, (project: Pick<ProjectInput, 'connectionType' | 'sshPort'>) => string]
+> = [
+  [/timed out/i, () => 'SSH connection timed out. Check the server address, port and network.'],
+  [
+    /connection refused/i,
+    (project) =>
+      project.sshPort && project.sshPort !== 22
+        ? `SSH connection was refused on port ${project.sshPort}. Check the port or clear it to use port 22.`
+        : 'SSH connection was refused. Check that SSH is running on the server and the port is correct.',
+  ],
+  [
+    /could not resolve hostname|nodename nor servname|name or service not known/i,
+    (project) =>
+      project.connectionType === 'tailscale'
+        ? 'Could not resolve the Tailscale address. Check that Tailscale is connected or try the Tailscale IP.'
+        : 'Could not resolve the server address. Check the hostname or IP address.',
+  ],
+  [
+    /permission denied|too many authentication failures/i,
+    () => 'SSH authentication failed. Check your username, identity key and SSH agent.',
+  ],
+  [
+    /host key verification failed|remote host identification has changed/i,
+    () => 'SSH host key verification failed. Check ~/.ssh/known_hosts for this server.',
+  ],
+  [
+    /no route to host|network is unreachable/i,
+    () => 'Server is unreachable on the network. Check your connection or Tailscale status.',
+  ],
+];
+
+export function describeSharedDiscoveryFailure(
+  result: Pick<ExecResult, 'ok' | 'exitCode' | 'stderr' | 'error'>,
+  project: Pick<ProjectInput, 'connectionType' | 'useTailscaleSsh' | 'sshPort'>
+): string {
+  if (result.exitCode === 64) return 'Choose a Linux server with Python 3 installed.';
+  if (result.exitCode === 77) return 'Use your personal SSH login.';
+  if (result.ok) {
+    return 'Could not read shared projects. Check your SSH connection and server setup.';
+  }
+  if (project.connectionType === 'tailscale' && project.useTailscaleSsh) {
+    return 'Tailscale SSH failed. Check that Tailscale is connected and tailscale set --ssh is enabled on the server, or turn off Use Tailscale SSH.';
+  }
+  const detail = `${result.stderr}\n${result.error ?? ''}`;
+  const matched = SSH_FAILURE_PATTERNS.find(([pattern]) => pattern.test(detail));
+  if (matched) return matched[1](project);
+  return 'Could not read shared projects. Check your SSH connection and server setup.';
+}
+
 export async function discoverSharedProjects(value: unknown): Promise<SharedDiscovery> {
   const project = sharedConnection(value);
   if (!project)
     return { ok: false, error: 'Check your SSH host, personal username, port and key path.' };
   try {
     const result = await execRemote(project, hostCommand({}), 10000);
-    if (result.exitCode === 64)
-      return { ok: false, error: 'Choose a Linux server with Python 3 installed.' };
-    if (result.exitCode === 77) return { ok: false, error: 'Use your personal SSH login.' };
     const list = result.ok && parseSharedRegistry(result.stdout);
-    if (!list)
-      return {
-        ok: false,
-        error: 'Could not read shared projects. Check your SSH connection and server setup.',
-      };
+    if (!list) return { ok: false, error: describeSharedDiscoveryFailure(result, project) };
     const repos = new Map<string, SharedRepositoryOption>();
     for (const path of list.paths)
       repos.set(path, { path, name: basename(path), source: 'shared' });

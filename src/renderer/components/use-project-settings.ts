@@ -9,15 +9,7 @@ import {
   Server,
 } from 'lucide-react';
 import type React from 'react';
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { validSharedPath, validSharedProfile } from '../../shared/shared-relay';
 import {
   type ConnectionTestResult,
@@ -29,10 +21,11 @@ import {
   type SshConfigHost,
   type TailscalePeer,
 } from '../../shared/types';
-import { findMatchingSshHost, useProjectFields } from './project-settings-fields';
+import { useProjectFields } from './project-settings-fields';
 import { useCodeRules } from './use-code-rules';
 import { DEFAULT_GOMIND_URL, useGomindSettings, useWorkflowSettings } from './use-gomind-settings';
 import { useProviderAccounts } from './use-provider-accounts';
+import { useServerConnection } from './use-server-connection';
 import { useSharedOnboarding } from './use-shared-onboarding';
 export const sections = [
   { id: 'connection', label: 'Project & server', icon: Server, group: 'Setup' },
@@ -65,6 +58,19 @@ function pendingSection(
   return rules ? 'codeRules' : null;
 }
 
+function failedConnectionTest(key: string, err: unknown): ConnectionTestResult & { key: string } {
+  return {
+    key,
+    ok: false,
+    latencyMs: 0,
+    hostname: null,
+    os: null,
+    containerRuntime: null,
+    error: err instanceof Error ? err.message : String(err),
+    details: [],
+  };
+}
+
 function sshConnection({
   connectionType,
   serverAddress,
@@ -72,7 +78,7 @@ function sshConnection({
   sshPort,
   sshIdentityFile,
   useTailscaleSsh,
-}: ReturnType<typeof useProjectFields>) {
+}: ReturnType<typeof useServerConnection>) {
   return {
     connectionType,
     serverAddress: serverAddress.trim(),
@@ -90,24 +96,12 @@ export function useProjectSettings({
   onClose,
   onSave,
 }: ProjectSettingsProps) {
+  const serverFields = useServerConnection(initial);
+  const { connectionType, serverAddress, sshUser, sshPort, useTailscaleSsh, sshIdentityFile } =
+    serverFields;
   const fields = useProjectFields(initial);
-  const {
-    connectionType,
-    serverAddress,
-    name,
-    setName,
-    pollIntervalText,
-    setServerAddress,
-    sshUser,
-    setSshUser,
-    sshPort,
-    setSshPort,
-    useTailscaleSsh,
-    sshIdentityFile,
-    setSshIdentityFile,
-    repositoryPath,
-  } = fields;
-  const connection = sshConnection(fields);
+  const { name, setName, pollIntervalText, repositoryPath } = fields;
+  const connection = sshConnection(serverFields);
   const onboarding = useSharedOnboarding(initial, fields, connection);
   const { sharedRelay, setSharedRelay } = onboarding;
   const gomind = useGomindSettings(initial, name, serverAddress);
@@ -142,67 +136,20 @@ export function useProjectSettings({
   );
   const form = useRef<HTMLFormElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  // Auto-detected local SSH config hosts
-  const [sshHosts, setSshHosts] = useState<SshConfigHost[]>([]);
-  const [sshHostsLoading, setSshHostsLoading] = useState(false);
-
-  // Auto-detected Tailscale peers + backend state
-  const [peers, setPeers] = useState<TailscalePeer[]>([]);
-  const [tailscaleState, setTailscaleState] = useState<string | null>(null);
-  const [tailscaleWarnings, setTailscaleWarnings] = useState<string[]>([]);
-  const [peersLoading, setPeersLoading] = useState(false);
-  const [peersError, setPeersError] = useState<string | null>(null);
-  const [showPeers, setShowPeers] = useState(!initial);
-
-  const [autoFillNote, setAutoFillNote] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const testRequest = useRef(0);
   const [testResult, setTestResult] = useState<(ConnectionTestResult & { key: string }) | null>(
     null
   );
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const loadSshHosts = useCallback(async () => {
-    setSshHostsLoading(true);
-    try {
-      const res = await window.benri.listSshConfigHosts();
-      setSshHosts(res.hosts);
-    } catch {
-      setSshHosts([]);
-    } finally {
-      setSshHostsLoading(false);
-    }
-  }, []);
-
-  const loadTailscalePeers = async () => {
-    setPeersLoading(true);
-    setPeersError(null);
-    try {
-      const res = await window.benri.listTailscalePeers();
-      if (res.available) {
-        setPeers(res.peers);
-        setTailscaleState(res.backendState);
-        setTailscaleWarnings(res.healthWarnings);
-      } else {
-        setPeers([]);
-        setTailscaleState(null);
-        setTailscaleWarnings([]);
-        setPeersError(res.error ?? 'Tailscale CLI unavailable');
-      }
-    } catch (err) {
-      setPeersError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPeersLoading(false);
-    }
-  };
-
-  // Auto-scan ~/.ssh/config, load Gomind auth status, and load relay accounts when settings open
+  // Load Gomind auth status and relay accounts when settings open
   useEffect(() => {
     mountedRef.current = true;
     const unsubscribe = window.benri.onGomindStatusUpdate(({ projectId, status }) => {
       if (projectId === projectKeyId) setGomindStatus(status);
     });
-    void loadSshHosts();
     if (initial?.id) {
       void loadRelayAccounts({ force: false });
     }
@@ -232,7 +179,6 @@ export function useProjectSettings({
     initial?.id,
     initial?.gomind?.mcpUrl,
     initial?.gomind?.collection,
-    loadSshHosts,
     loadRelayAccounts,
     mountedRef,
     setGomindCollections,
@@ -240,61 +186,20 @@ export function useProjectSettings({
     setGomindDefaults,
   ]);
 
-  // Scan on selection only. An empty result should wait for a manual refresh.
-  const scanPeers = useEffectEvent(() => {
-    if (!peers.length) void loadTailscalePeers();
-  });
-
-  useEffect(() => {
-    if (connectionType === 'tailscale') scanPeers();
-  }, [connectionType]);
-
-  const remotePeers = useMemo(() => peers.filter((p) => !p.isSelf), [peers]);
-  const selfPeer = useMemo(() => peers.find((p) => p.isSelf) ?? null, [peers]);
-
-  const matchedSshForAddress = useMemo(() => {
-    const addr = serverAddress.trim().toLowerCase();
-    if (!addr) return null;
-    return sshHosts.find((h) => h.alias.toLowerCase() === addr) ?? null;
-  }, [serverAddress, sshHosts]);
-
-  const handleSelectSshHost = (host: SshConfigHost) => {
+  function selectHost(defaultName: string) {
     setFormError(null);
-    setShowPeers(false);
     if (sharedRelay) onboarding.discover();
-    setServerAddress(host.alias);
-    if (!name.trim()) setName(host.alias);
-    // Clear overrides so `ssh <alias>` inherits directly from ~/.ssh/config
-    setSshUser('');
-    setSshPort('');
-    setSshIdentityFile('');
-    const resolved = `${host.user ? `${host.user}@` : ''}${host.hostName}${host.port && host.port !== 22 ? `:${host.port}` : ''}`;
-    setAutoFillNote(`Using ~/.ssh/config entry "${host.alias}" → ${resolved}`);
-  };
+    if (!name.trim()) setName(defaultName);
+  }
 
-  const handleSelectTailscalePeer = (peer: TailscalePeer) => {
-    const preferredAddr = peer.dnsName || peer.ips[0] || peer.hostName;
-    setFormError(null);
-    setShowPeers(false);
-    if (sharedRelay) onboarding.discover();
-    setServerAddress(preferredAddr);
-    if (!name.trim()) setName(peer.hostName);
+  function handleSelectSshHost(host: SshConfigHost) {
+    serverFields.selectSshHost(host);
+    selectHost(host.alias);
+  }
 
-    const matched = findMatchingSshHost(peer, sshHosts);
-    if (matched) {
-      applySshDefaults(matched);
-    } else {
-      setAutoFillNote(null);
-    }
-  };
-  function applySshDefaults(matched: SshConfigHost) {
-    if (matched.user) setSshUser(matched.user);
-    if (matched.port && matched.port !== 22) setSshPort(String(matched.port));
-    else setSshPort('');
-    if (matched.identityFile) setSshIdentityFile(matched.identityFile);
-    setAutoFillNote(
-      `Auto-filled SSH settings from ~/.ssh/config "${matched.alias}" (${matched.user ?? 'default user'}${matched.port && matched.port !== 22 ? `, port ${matched.port}` : ''})`
-    );
+  function handleSelectTailscalePeer(peer: TailscalePeer) {
+    serverFields.selectTailscalePeer(peer);
+    selectHost(peer.hostName);
   }
 
   function accountFields() {
@@ -441,9 +346,7 @@ export function useProjectSettings({
     return false;
   };
 
-  const validate = () => {
-    const invalid = form.current?.querySelector<HTMLInputElement>('input:invalid');
-    if (!invalid) return validateShared();
+  const reportInvalidInput = (invalid: HTMLInputElement) => {
     const panel = invalid.closest<HTMLElement>('[data-section]');
     if (panel) setSection(panel.dataset.section as SettingsSection);
     const label = invalid.labels?.[0]?.textContent;
@@ -453,30 +356,47 @@ export function useProjectSettings({
         : `${label} — ${invalid.validationMessage}`
     );
     requestAnimationFrame(() => invalid.focus());
+  };
+
+  const validate = () => {
+    const invalid = form.current?.querySelector<HTMLInputElement>('input:invalid');
+    if (!invalid) return validateShared();
+    reportInvalidInput(invalid);
     return false;
   };
 
+  const validateConnection = () => {
+    const invalid = form.current?.querySelector<HTMLInputElement>(
+      '#project-address:invalid, #project-port:invalid'
+    );
+    if (!invalid) return true;
+    reportInvalidInput(invalid);
+    return false;
+  };
+
+  const buildTestInput = (): ProjectInput => {
+    const input = buildInput();
+    if (!needsSetup) return input;
+    const repo = repositoryPath.trim();
+    const testRepository = !onboarding.joining && repo.startsWith('/') ? repo : '';
+    return { ...input, sharedRelay: undefined, repositoryPath: testRepository };
+  };
+
   const handleTest = async () => {
-    if (!validate()) return;
+    const valid = needsSetup ? validateConnection() : validate();
+    if (!valid) return;
+    const id = ++testRequest.current;
+    const testedKey = connectionKey;
     setFormError(null);
     setTesting(true);
     setTestResult(null);
     try {
-      const result = await window.benri.testConnection(buildInput());
-      setTestResult({ ...result, key: connectionKey });
+      const result = await window.benri.testConnection(buildTestInput());
+      if (testRequest.current === id) setTestResult({ ...result, key: testedKey });
     } catch (err) {
-      setTestResult({
-        key: connectionKey,
-        ok: false,
-        latencyMs: 0,
-        hostname: null,
-        os: null,
-        containerRuntime: null,
-        error: err instanceof Error ? err.message : String(err),
-        details: [],
-      });
+      if (testRequest.current === id) setTestResult(failedConnectionTest(testedKey, err));
     } finally {
-      setTesting(false);
+      if (testRequest.current === id) setTesting(false);
     }
   };
 
@@ -533,16 +453,12 @@ export function useProjectSettings({
     }
   };
 
-  const tailscaleStopped = Boolean(tailscaleState && tailscaleState !== 'Running');
-
   const accountsBusy = relayAccountsLoading || deletingAccount || !!login || saving;
 
-  const isTailscale = connectionType === 'tailscale';
-  const scanning = isTailscale ? peersLoading : sshHostsLoading;
-  const hostCount = isTailscale ? remotePeers.length : sshHosts.length;
   const selectedSection = sections.find((item) => item.id === section) ?? sections[0];
   return {
     ...fields,
+    ...serverFields,
     sharedRelay,
     setSharedRelay,
     onboarding,
@@ -574,25 +490,7 @@ export function useProjectSettings({
     scroll,
     selectedSection,
     accountsBusy,
-    isTailscale,
-    setAutoFillNote,
-    showPeers,
-    setShowPeers,
-    hostCount,
-    autoFillNote,
-    matchedSshForAddress,
-    scanning,
-    loadTailscalePeers,
-    loadSshHosts,
-    sshHosts,
     handleSelectSshHost,
-    tailscaleStopped,
-    tailscaleState,
-    tailscaleWarnings,
-    peersError,
-    remotePeers,
-    peersLoading,
-    selfPeer,
     handleSelectTailscalePeer,
   };
 }

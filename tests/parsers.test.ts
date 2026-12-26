@@ -33,7 +33,11 @@ import {
   traversalProbe,
 } from '../electron/services/shared-checkout';
 import { checkoutAcl } from '../electron/services/shared-checkout-acl';
-import { parseSharedRegistry, sharedConnection } from '../electron/services/shared-discovery';
+import {
+  describeSharedDiscoveryFailure,
+  parseSharedRegistry,
+  sharedConnection,
+} from '../electron/services/shared-discovery';
 import { parseSetupFailure } from '../electron/services/shared-setup';
 import { SetupTerminal } from '../electron/services/shared-terminal';
 import { buildSshInvocation, getAugmentedEnv, sharedBridge } from '../electron/services/ssh';
@@ -45,6 +49,12 @@ import {
   correlateContainersToWorkspaces,
   resolveProjectContainerIds,
 } from '../electron/services/workspace-containers';
+import {
+  findMatchingTailscalePeer,
+  isTailscaleAddress,
+  matchesTailscalePeer,
+  tailscaleSshDefaults,
+} from '../src/renderer/components/tailscale-matching';
 import { githubStatus, validPublish } from '../src/shared/github';
 import { validSharedProfile } from '../src/shared/shared-relay';
 
@@ -519,6 +529,202 @@ describe('parseTailscaleStatusJson', () => {
         new SyntaxError('Unexpected end of JSON input')
       )
     ).toBe('Failed to parse tailscale status: Unexpected end of JSON input');
+  });
+
+  it('only inherits a custom SSH port when the matched config targets the Tailscale peer', () => {
+    const peer = {
+      id: 'p1',
+      hostName: 'box-home',
+      dnsName: 'box-home.tail.ts.net',
+      ips: ['100.64.0.10'],
+      os: 'linux',
+      online: true,
+      active: false,
+      isSelf: false,
+    };
+
+    const wanMatch = tailscaleSshDefaults(peer, {
+      alias: 'home',
+      hostName: 'home.example.test',
+      user: 'alex',
+      port: 3456,
+      identityFile: '~/.ssh/home_ed25519',
+    });
+    expect(wanMatch).toEqual({
+      user: 'alex',
+      port: '',
+      identityFile: '~/.ssh/home_ed25519',
+      note: 'Auto-filled SSH settings from ~/.ssh/config "home" (alex)',
+    });
+
+    const tailscaleIpMatch = tailscaleSshDefaults(peer, {
+      alias: 'home-ts',
+      hostName: '100.64.0.10',
+      user: 'alex',
+      port: 2222,
+      identityFile: '~/.ssh/home_ed25519',
+    });
+    expect(tailscaleIpMatch).toEqual({
+      user: 'alex',
+      port: '2222',
+      identityFile: '~/.ssh/home_ed25519',
+      note: 'Auto-filled SSH settings from ~/.ssh/config "home-ts" (alex, port 2222)',
+    });
+
+    const magicDnsMatch = tailscaleSshDefaults(peer, {
+      alias: 'home-dns',
+      hostName: 'box-home.tail.ts.net.',
+      user: null,
+      port: 2222,
+      identityFile: null,
+    });
+    expect(magicDnsMatch.port).toBe('2222');
+    expect(magicDnsMatch.note).toBe(
+      'Auto-filled SSH settings from ~/.ssh/config "home-dns" (default user, port 2222)'
+    );
+  });
+
+  it('resolves an SSH alias only to a unique remote machine with a matching name or address', () => {
+    const host = {
+      alias: 'studio',
+      hostName: 'gateway.example.test',
+      user: 'alex',
+      port: 4567,
+      identityFile: null,
+    };
+    const peer = {
+      id: 'one',
+      hostName: 'lab-studio',
+      dnsName: 'lab-studio.tail.ts.net',
+      ips: ['100.64.0.10'],
+      os: 'linux',
+      online: true,
+      active: false,
+      isSelf: false,
+    };
+    const other = {
+      ...peer,
+      id: 'two',
+      hostName: 'dev-studio',
+      dnsName: 'dev-studio.tail.ts.net',
+      ips: ['100.64.0.11'],
+      online: false,
+    };
+    const match = (peers: (typeof peer)[], target = host.hostName) =>
+      findMatchingTailscalePeer(' Studio ', [{ ...host, hostName: target }], peers);
+
+    expect(match([peer, { ...other, isSelf: true }])).toEqual({ peer, host });
+    expect(match([peer, other])).toBeNull();
+    expect(match([other, peer], 'LAB-STUDIO.tail.ts.net.')?.peer).toEqual(peer);
+    expect(match([peer, other], '100.64.0.11')?.peer).toEqual(other);
+    expect(match([peer], '100.64.0.12')).toBeNull();
+    expect(match([{ ...peer, hostName: 'studious' }])).toBeNull();
+    expect(match([{ ...peer, isSelf: true }])).toBeNull();
+    expect(findMatchingTailscalePeer('studio', [], [peer])).toBeNull();
+    expect(findMatchingTailscalePeer('lab-studio', [], [peer])?.peer).toEqual(peer);
+    expect(findMatchingTailscalePeer('', [host], [peer])).toBeNull();
+  });
+
+  it('distinguishes Tailscale addresses and peers from plain SSH aliases or external hosts', () => {
+    const peers = [
+      {
+        id: 'p1',
+        hostName: 'box-home',
+        dnsName: 'box-home.tail.ts.net',
+        ips: ['100.64.0.10', 'fd7a:115c:a1e0::10'],
+        os: 'linux',
+        online: true,
+        active: false,
+        isSelf: false,
+      },
+    ];
+
+    expect(isTailscaleAddress('box-home.tail.ts.net', [])).toBe(true);
+    expect(isTailscaleAddress('100.64.0.10', [])).toBe(true);
+    expect(isTailscaleAddress('100.127.255.1', [])).toBe(true);
+    expect(isTailscaleAddress('fd7a:115c:a1e0::10', [])).toBe(true);
+    expect(isTailscaleAddress('box-home', peers)).toBe(true);
+
+    expect(isTailscaleAddress('', peers)).toBe(false);
+    expect(isTailscaleAddress('home', peers)).toBe(false);
+    expect(isTailscaleAddress('100.63.0.1', peers)).toBe(false);
+    expect(isTailscaleAddress('100.128.0.1', peers)).toBe(false);
+    expect(isTailscaleAddress('192.168.1.20', peers)).toBe(false);
+
+    expect(matchesTailscalePeer(peers[0], 'box-home.tail.ts.net.')).toBe(true);
+    expect(matchesTailscalePeer(peers[0], '100.64.0.10')).toBe(true);
+    expect(matchesTailscalePeer(peers[0], 'box-home')).toBe(true);
+    expect(matchesTailscalePeer(peers[0], 'home')).toBe(false);
+  });
+
+  it('translates shared discovery SSH failures into safe, actionable messages', () => {
+    const base = { ok: false, exitCode: 255, stderr: '', error: null };
+    const cases = [
+      {
+        result: { ...base, exitCode: 64 },
+        project: { connectionType: 'ssh' as const },
+        expected: 'Choose a Linux server with Python 3 installed.',
+      },
+      {
+        result: { ...base, exitCode: 77 },
+        project: { connectionType: 'ssh' as const },
+        expected: 'Use your personal SSH login.',
+      },
+      {
+        result: {
+          ...base,
+          stderr: 'ssh: connect to host secret-host.ts.net port 3456: Connection refused',
+        },
+        project: { connectionType: 'tailscale' as const, sshPort: 3456 },
+        expected:
+          'SSH connection was refused on port 3456. Check the port or clear it to use port 22.',
+      },
+      {
+        result: { ...base, stderr: 'ssh: connect to host box.ts.net port 22: Connection refused' },
+        project: { connectionType: 'tailscale' as const },
+        expected:
+          'SSH connection was refused. Check that SSH is running on the server and the port is correct.',
+      },
+      {
+        result: { ...base, error: 'Command timed out after 10000ms' },
+        project: { connectionType: 'ssh' as const },
+        expected: 'SSH connection timed out. Check the server address, port and network.',
+      },
+      {
+        result: { ...base, stderr: 'ssh: Could not resolve hostname secret-box.ts.net' },
+        project: { connectionType: 'tailscale' as const },
+        expected:
+          'Could not resolve the Tailscale address. Check that Tailscale is connected or try the Tailscale IP.',
+      },
+      {
+        result: { ...base, stderr: 'Permission denied (publickey).' },
+        project: { connectionType: 'ssh' as const },
+        expected: 'SSH authentication failed. Check your username, identity key and SSH agent.',
+      },
+      {
+        result: { ...base, stderr: 'Host key verification failed.' },
+        project: { connectionType: 'ssh' as const },
+        expected: 'SSH host key verification failed. Check ~/.ssh/known_hosts for this server.',
+      },
+      {
+        result: { ...base, stderr: 'tailscale ssh failed' },
+        project: { connectionType: 'tailscale' as const, useTailscaleSsh: true },
+        expected:
+          'Tailscale SSH failed. Check that Tailscale is connected and tailscale set --ssh is enabled on the server, or turn off Use Tailscale SSH.',
+      },
+      {
+        result: { ok: true, exitCode: 0, stderr: '', error: null },
+        project: { connectionType: 'ssh' as const },
+        expected: 'Could not read shared projects. Check your SSH connection and server setup.',
+      },
+    ];
+
+    for (const c of cases) {
+      const message = describeSharedDiscoveryFailure(c.result, c.project);
+      expect(message).toBe(c.expected);
+      expect(message).not.toContain('secret-host');
+      expect(message).not.toContain('secret-box');
+    }
   });
 });
 
