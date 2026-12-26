@@ -16,7 +16,8 @@ const binaries = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const commands = {
   claude: 'claude --print --output-format text "$prompt"',
   codex: 'codex exec --sandbox workspace-write "$prompt"',
-  antigravity: 'agy --print="$prompt" --output-format text',
+  antigravity:
+    'if [ -n "$BENRI_ANTIGRAVITY_APP_DATA_DIR" ]; then exec agy --app_data_dir "$BENRI_ANTIGRAVITY_APP_DATA_DIR" --print="$prompt" --output-format text; else exec agy --print="$prompt" --output-format text; fi',
 };
 
 export function isCliAgent(agent: string): agent is ProviderKind {
@@ -58,6 +59,24 @@ export async function verifyAgentAccount(
   return record;
 }
 
+const safeAccountSegment = /^[A-Za-z0-9_-]{1,96}$/;
+
+function antigravityAccountScript(ownerUserId: string, accountId: string, dir: string): string {
+  if (!safeAccountSegment.test(ownerUserId) || !safeAccountSegment.test(accountId)) {
+    throw new Error(
+      'The selected Antigravity account is unavailable. Sign in again in AI providers.'
+    );
+  }
+  const rel = `benri/${ownerUserId}/${accountId}`;
+  const parent = `benri/${ownerUserId}`;
+  return `unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL
+mkdir -p "$HOME/.gemini/${parent}"
+chmod 700 "$HOME/.gemini/benri" "$HOME/.gemini/${parent}" 2>/dev/null || true
+if [ -e "$HOME/.gemini/${rel}" ] && [ ! -L "$HOME/.gemini/${rel}" ]; then echo "Antigravity account link path is occupied." >&2; exit 1; fi
+ln -sfn ${dir} "$HOME/.gemini/${rel}"
+export BENRI_ANTIGRAVITY_APP_DATA_DIR=${shellQuote(rel)} JETSKI_APP_DATA_DIR=${dir} ANTIGRAVITY_GEMINI_DIR=${dir} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`;
+}
+
 // Resolve private directories from the current owner's relay roster. Never accept
 // an environment variable, config path or binary name from the renderer.
 export async function accountEnvironment(
@@ -78,8 +97,7 @@ export async function accountEnvironment(
 export CLAUDE_CONFIG_DIR=${dir}`,
     codex: `unset OPENAI_API_KEY CODEX_API_KEY
 export CODEX_HOME=${dir}`,
-    antigravity: `unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL
-export JETSKI_APP_DATA_DIR=${dir} ANTIGRAVITY_GEMINI_DIR=${dir} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
+    antigravity: antigravityAccountScript(record.ownerUserId, record.id, dir),
   };
   return `test -d ${dir} || { echo "Account directory missing on the server." >&2; exit 1; }
 ${settings[agent]}`;
@@ -109,7 +127,7 @@ command -v ${binaries[skill.agent]} >/dev/null || { echo "Install ${binaries[ski
 test -f ${shellQuote(`.agents/skills/${skill.name}/SKILL.md`)} || { echo "Skill disappeared from the workspace." >&2; exit 1; }
 prompt=${shellQuote(prompt)}
 printf 'BENRI_SKILL_START\\n'
-exec ${commands[skill.agent]}`;
+${skill.agent === 'antigravity' ? commands.antigravity : `exec ${commands[skill.agent]}`}`;
   const { bin, args } = await buildPersistentSshInvocation(project, script);
   const session: OrcaAgentInfo = {
     kind: 'cli',

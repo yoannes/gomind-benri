@@ -349,6 +349,21 @@ fn execute_spec(spec: PromptJobSpec, gomind_mcp: Option<GomindMcpConfig>) -> Pro
     let work_dir = (!spec.cwd.is_empty())
         .then(|| PathBuf::from(&spec.cwd))
         .filter(|p| p.is_dir());
+    let mut env_overrides = AccountManager::build_provider_env(&spec.provider, &account_dir);
+    let antigravity_app_data_dir = if spec.provider == "antigravity" {
+        match crate::accounts::ensure_antigravity_app_data_dir(&account_dir) {
+            Ok(rel) => {
+                env_overrides.insert(
+                    crate::accounts::ANTIGRAVITY_APP_DATA_ENV.into(),
+                    Some(rel.clone()),
+                );
+                Some(rel)
+            }
+            Err(err) => return fail(err),
+        }
+    } else {
+        None
+    };
     let (mut cmd, tmp_out_file) = build_prompt_command(&PromptLaunch {
         bin_path: &spec.bin_path,
         provider: &spec.provider,
@@ -357,9 +372,9 @@ fn execute_spec(spec: PromptJobSpec, gomind_mcp: Option<GomindMcpConfig>) -> Pro
         prompt: &spec.prompt,
         rules: false,
         account_dir: &account_dir,
+        antigravity_app_data_dir: antigravity_app_data_dir.as_deref(),
         gomind_mcp: gomind_mcp.as_ref(),
     });
-    let env_overrides = AccountManager::build_provider_env(&spec.provider, &account_dir);
     crate::sessions::apply_account_env(&mut cmd, &env_overrides);
     let mut cmd = match crate::sandbox::protect(cmd, None) {
         Ok(cmd) => cmd,

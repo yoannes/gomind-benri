@@ -76,6 +76,125 @@ fn fallback_label(provider: &str, id: &str) -> String {
     )
 }
 
+pub(crate) const ANTIGRAVITY_APP_DATA_ENV: &str = "BENRI_ANTIGRAVITY_APP_DATA_DIR";
+
+fn is_safe_account_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 96
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Relative path under `$HOME/.gemini/` that `agy --app_data_dir` accepts for an isolated account.
+pub(crate) fn antigravity_app_data_rel(cdir: &Path) -> Option<String> {
+    let id = cdir.file_name()?.to_str()?;
+    let provider_dir = cdir.parent()?;
+    if provider_dir.file_name()?.to_str()? != "antigravity" {
+        return None;
+    }
+    let accounts_dir = provider_dir.parent()?;
+    if accounts_dir.file_name()?.to_str()? != "accounts" {
+        return None;
+    }
+    let owner = accounts_dir.parent()?.file_name()?.to_str()?;
+    if !is_safe_account_segment(owner) || !is_safe_account_segment(id) {
+        return None;
+    }
+    Some(format!("benri/{owner}/{id}"))
+}
+
+fn ensure_antigravity_app_data_link_in(gemini_dir: &Path, cdir: &Path) -> Result<String, String> {
+    let rel = antigravity_app_data_rel(cdir)
+        .ok_or_else(|| "Invalid Antigravity account directory.".to_string())?;
+    let link = gemini_dir.join(&rel);
+    let parent = link
+        .parent()
+        .ok_or_else(|| "Invalid Antigravity link path.".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Cannot prepare Antigravity directory: {e}"))?;
+    let _ = fs::set_permissions(gemini_dir.join("benri"), fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    match fs::symlink_metadata(&link) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if fs::read_link(&link).ok().as_deref() == Some(cdir) {
+                return Ok(rel);
+            }
+            fs::remove_file(&link)
+                .map_err(|e| format!("Cannot update Antigravity account link: {e}"))?;
+        }
+        Ok(_) => {
+            return Err("Antigravity account link path is occupied by a non-symlink.".to_string());
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!("Cannot inspect Antigravity account link: {err}"));
+        }
+    }
+    match std::os::unix::fs::symlink(cdir, &link) {
+        Ok(()) => Ok(rel),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::read_link(&link).ok().as_deref() == Some(cdir) =>
+        {
+            Ok(rel)
+        }
+        Err(err) => Err(format!("Cannot link Antigravity account directory: {err}")),
+    }
+}
+
+pub(crate) fn ensure_antigravity_app_data_dir(cdir: &Path) -> Result<String, String> {
+    ensure_antigravity_app_data_link_in(&home_dir().join(".gemini"), cdir)
+}
+
+fn remove_antigravity_app_data_link_in(gemini_dir: &Path, cdir: &Path) {
+    let Some(rel) = antigravity_app_data_rel(cdir) else {
+        return;
+    };
+    let link = gemini_dir.join(rel);
+    if fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = fs::remove_file(&link);
+    }
+}
+
+fn remove_antigravity_app_data_dir(cdir: &Path) {
+    remove_antigravity_app_data_link_in(&home_dir().join(".gemini"), cdir);
+}
+
+fn build_login_argv(
+    provider: &str,
+    bin_path: &str,
+    resolved_mode: &str,
+    cdir: &Path,
+) -> Result<Vec<String>, String> {
+    if provider == "claude" {
+        Ok(vec![
+            bin_path.to_owned(),
+            "auth".into(),
+            "login".into(),
+            if resolved_mode == "console" {
+                "--console".into()
+            } else {
+                "--claudeai".into()
+            },
+        ])
+    } else if provider == "antigravity" {
+        let app_data_dir = ensure_antigravity_app_data_dir(cdir)?;
+        Ok(vec![
+            bin_path.to_owned(),
+            "--app_data_dir".into(),
+            app_data_dir,
+            "login".into(),
+            "--no-browser".into(),
+        ])
+    } else {
+        Ok(vec![
+            bin_path.to_owned(),
+            "login".into(),
+            "--device-auth".into(),
+        ])
+    }
+}
+
 // `agy login --status` prints "Signed in as name@example.com (Google OAuth)."
 fn antigravity_status_email(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
@@ -437,7 +556,12 @@ impl AccountManager {
         {
             return Err("Sign in again with your selected AI provider account.".into());
         }
-        Ok(Self::build_provider_env(&rec.provider, &cdir))
+        let mut env = Self::build_provider_env(&rec.provider, &cdir);
+        if rec.provider == "antigravity" {
+            let app_data_dir = ensure_antigravity_app_data_dir(&cdir)?;
+            env.insert(ANTIGRAVITY_APP_DATA_ENV.into(), Some(app_data_dir));
+        }
+        Ok(env)
     }
 
     pub(crate) fn build_provider_env(
@@ -537,8 +661,26 @@ impl AccountManager {
         status
     }
 
-    fn inspect_antigravity(bin_path: &str, env: &HashMap<String, Option<String>>) -> AccountStatus {
-        let (rc, out, err) = run_cmd(bin_path, &["login", "--status"], 8, Some(env));
+    fn inspect_antigravity(
+        bin_path: &str,
+        cdir: &Path,
+        env: &HashMap<String, Option<String>>,
+    ) -> AccountStatus {
+        let app_data_dir = match ensure_antigravity_app_data_dir(cdir) {
+            Ok(rel) => rel,
+            Err(err) => {
+                return AccountStatus {
+                    status_text: err,
+                    ..AccountStatus::default()
+                };
+            }
+        };
+        let (rc, out, err) = run_cmd(
+            bin_path,
+            &["--app_data_dir", &app_data_dir, "login", "--status"],
+            8,
+            Some(env),
+        );
         let combined = format!("{}\n{}", out, err);
         let summary = combined
             .lines()
@@ -634,7 +776,7 @@ impl AccountManager {
                 let env = Self::build_provider_env(&rec.provider, &cdir);
                 match rec.provider.as_str() {
                     "claude" => Self::inspect_claude(&bin, &env),
-                    "antigravity" => Self::inspect_antigravity(&bin, &env),
+                    "antigravity" => Self::inspect_antigravity(&bin, &cdir, &env),
                     _ => Self::inspect_codex(&bin, &env),
                 }
             }
@@ -844,6 +986,9 @@ impl AccountManager {
                             let _ = run_cmd(&bin, &["auth", "logout"], 6, Some(&env));
                         }
                     }
+                    if rec.provider == "antigravity" {
+                        remove_antigravity_app_data_dir(&cdir);
+                    }
                     // agy logout has no directory flag and can clear the
                     // machine keychain login. This directory is the only
                     // credential file for the Benri account.
@@ -883,6 +1028,7 @@ pub(crate) struct PromptLaunch<'a> {
     pub(crate) prompt: &'a str,
     pub(crate) rules: bool,
     pub(crate) account_dir: &'a Path,
+    pub(crate) antigravity_app_data_dir: Option<&'a str>,
     pub(crate) gomind_mcp: Option<&'a GomindMcpConfig>,
 }
 
@@ -991,6 +1137,9 @@ pub(crate) fn build_prompt_command(launch: &PromptLaunch<'_>) -> (Command, Optio
             apply_claude_mcp(&mut cmd, mcp);
         }
     } else if launch.provider == "antigravity" {
+        if let Some(app_data_dir) = launch.antigravity_app_data_dir {
+            cmd.args(["--app_data_dir", app_data_dir]);
+        }
         let print_timeout = format!("{}s", launch.timeout_sec.clamp(15, 240));
         cmd.args([
             "--sandbox",
@@ -1194,7 +1343,21 @@ impl AccountManager {
                 }
             };
 
-            let env_overrides = Self::build_provider_env(&rec.provider, &cdir);
+            let mut env_overrides = Self::build_provider_env(&rec.provider, &cdir);
+            let antigravity_app_data_dir = if rec.provider == "antigravity" {
+                match ensure_antigravity_app_data_dir(&cdir) {
+                    Ok(rel) => {
+                        env_overrides.insert(ANTIGRAVITY_APP_DATA_ENV.into(), Some(rel.clone()));
+                        Some(rel)
+                    }
+                    Err(error) => {
+                        send(&json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":error}));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             if !cwd.trim().is_empty() {
                 if let Err(error) = crate::shared::check_workspace(std::path::Path::new(cwd.trim()))
                 {
@@ -1225,6 +1388,7 @@ impl AccountManager {
                 prompt: &prompt,
                 rules,
                 account_dir: &cdir,
+                antigravity_app_data_dir: antigravity_app_data_dir.as_deref(),
                 gomind_mcp: gomind_mcp.as_ref(),
             });
             crate::sessions::apply_account_env(&mut cmd, &env_overrides);
@@ -1555,21 +1719,20 @@ impl AccountManager {
         }
         let _ = fs::set_permissions(&cdir, fs::Permissions::from_mode(0o700));
 
-        let argv: Vec<String> = if provider == "claude" {
-            vec![
-                bin_path.clone(),
-                "auth".into(),
-                "login".into(),
-                if resolved_mode == "console" {
-                    "--console".into()
-                } else {
-                    "--claudeai".into()
-                },
-            ]
-        } else if provider == "antigravity" {
-            vec![bin_path.clone(), "login".into(), "--no-browser".into()]
-        } else {
-            vec![bin_path.clone(), "login".into(), "--device-auth".into()]
+        let argv = match build_login_argv(&provider, &bin_path, &resolved_mode, &cdir) {
+            Ok(argv) => argv,
+            Err(e) => {
+                send(&json!({
+                    "type": "account_login_event",
+                    "loginId": login_id,
+                    "ownerUserId": safe_owner,
+                    "accountId": record.id,
+                    "provider": provider,
+                    "event": "error",
+                    "error": e,
+                }));
+                return;
+            }
         };
 
         let env_overrides = Self::build_provider_env(&provider, &cdir);
@@ -1936,6 +2099,7 @@ mod tests {
                     prompt: "private",
                     rules,
                     account_dir: Path::new("/profile"),
+                    antigravity_app_data_dir: None,
                     gomind_mcp: None,
                 });
                 let args = cmd
@@ -2040,6 +2204,83 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_app_data_rel_validates_account_paths_and_prompt_args() {
+        let dir_a =
+            AccountManager::account_dir("user_a", "antigravity", "antigravity-aaaa1").unwrap();
+        let dir_b =
+            AccountManager::account_dir("user_a", "antigravity", "antigravity-bbbb2").unwrap();
+        assert_eq!(
+            antigravity_app_data_rel(&dir_a).as_deref(),
+            Some("benri/user_a/antigravity-aaaa1")
+        );
+        assert_eq!(
+            antigravity_app_data_rel(&dir_b).as_deref(),
+            Some("benri/user_a/antigravity-bbbb2")
+        );
+        for invalid in [
+            "/tmp/not-an-account",
+            "/users/u/accounts/claude/claude-1",
+            "/users/../accounts/antigravity/a",
+        ] {
+            assert!(antigravity_app_data_rel(Path::new(invalid)).is_none());
+        }
+
+        let (cmd, _) = build_prompt_command(&PromptLaunch {
+            bin_path: "agy",
+            provider: "antigravity",
+            work_dir: None,
+            timeout_sec: 30,
+            prompt: "hello",
+            rules: false,
+            account_dir: &dir_b,
+            antigravity_app_data_dir: Some("benri/user_a/antigravity-bbbb2"),
+            gomind_mcp: None,
+        });
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.first().map(String::as_str), Some("--app_data_dir"));
+        assert_eq!(
+            args.get(1).map(String::as_str),
+            Some("benri/user_a/antigravity-bbbb2")
+        );
+    }
+
+    #[test]
+    fn isolates_antigravity_accounts_via_relative_app_data_dir_symlinks() {
+        let base = std::env::temp_dir().join(format!("benri-agy-link-{}", random_hex(6)));
+        let gemini = base.join(".gemini");
+        let acc_a = base.join("users/user_a/accounts/antigravity/antigravity-aaaa1");
+        let acc_b = base.join("users/user_a/accounts/antigravity/antigravity-bbbb2");
+        let blocked = base.join("users/user_a/accounts/antigravity/antigravity-block");
+        fs::create_dir_all(&acc_a).unwrap();
+        fs::create_dir_all(&acc_b).unwrap();
+        fs::create_dir_all(&blocked).unwrap();
+
+        let rel_a = ensure_antigravity_app_data_link_in(&gemini, &acc_a).unwrap();
+        let rel_b = ensure_antigravity_app_data_link_in(&gemini, &acc_b).unwrap();
+        assert_eq!(rel_a, "benri/user_a/antigravity-aaaa1");
+        assert_eq!(rel_b, "benri/user_a/antigravity-bbbb2");
+        assert_eq!(fs::read_link(gemini.join(&rel_a)).unwrap(), acc_a);
+        assert_eq!(fs::read_link(gemini.join(&rel_b)).unwrap(), acc_b);
+        assert_eq!(
+            ensure_antigravity_app_data_link_in(&gemini, &acc_a).unwrap(),
+            rel_a
+        );
+
+        fs::create_dir_all(gemini.join("benri/user_a/antigravity-block")).unwrap();
+        assert!(ensure_antigravity_app_data_link_in(&gemini, &blocked).is_err());
+
+        remove_antigravity_app_data_link_in(&gemini, &acc_a);
+        assert!(fs::symlink_metadata(gemini.join(&rel_a)).is_err());
+        assert!(acc_a.is_dir());
+        assert_eq!(fs::read_link(gemini.join(&rel_b)).unwrap(), acc_b);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn sanitizes_owner_user_ids_and_rejects_traversal() {
         assert_eq!(
             sanitize_owner_id("  01JABCDEF1234567890_user-1  ").unwrap(),
@@ -2101,6 +2342,7 @@ mod tests {
             prompt: "hi",
             rules: false,
             account_dir: Path::new("/tmp"),
+            antigravity_app_data_dir: None,
             gomind_mcp: Some(&mcp),
         });
         let claude_args: Vec<String> = claude_cmd
@@ -2126,6 +2368,7 @@ mod tests {
             prompt: "hi",
             rules: false,
             account_dir: Path::new("/tmp"),
+            antigravity_app_data_dir: None,
             gomind_mcp: Some(&mcp),
         });
         let codex_args: Vec<String> = codex_cmd

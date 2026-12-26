@@ -595,6 +595,24 @@ pub fn run_worker(kind: &str, dir_arg: &str) {
     }
 }
 
+fn apply_antigravity_app_data_arg(
+    cmd: &mut Command,
+    env: &HashMap<String, Option<String>>,
+) -> Result<(), String> {
+    if let Some(Some(rel)) = env.get(crate::accounts::ANTIGRAVITY_APP_DATA_ENV) {
+        if rel.is_empty() || rel.starts_with('/') || rel.contains("..") {
+            return Err("Invalid Antigravity account directory.".to_string());
+        }
+        cmd.args(["--app_data_dir", rel]);
+        return Ok(());
+    }
+    if let Some(Some(dir)) = env.get("JETSKI_APP_DATA_DIR") {
+        let rel = crate::accounts::ensure_antigravity_app_data_dir(Path::new(dir))?;
+        cmd.args(["--app_data_dir", &rel]);
+    }
+    Ok(())
+}
+
 fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<bool, String> {
     match spec.provider.as_str() {
         "claude" => {
@@ -620,6 +638,7 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
             Ok(true)
         }
         "antigravity" => {
+            apply_antigravity_app_data_arg(cmd, &spec.env_overrides)?;
             cmd.args([
                 "--sandbox",
                 "--disable-slash-commands",
@@ -742,6 +761,7 @@ fn configure_work_command(
             Ok(true)
         }
         "antigravity" => {
+            apply_antigravity_app_data_arg(cmd, &spec.env_overrides)?;
             cmd.args([
                 "--output-format",
                 "stream-json",

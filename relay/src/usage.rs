@@ -115,7 +115,14 @@ pub(crate) fn fetch_usage(
             parse_codex_usage(&result)
         }
         "antigravity" => {
-            let (status, stdout, _) = run_cmd(bin, &["usage", "--json"], 12, Some(env));
+            let app_data_dir = crate::accounts::ensure_antigravity_app_data_dir(account_directory)
+                .map_err(|_| "Antigravity account directory is unavailable.")?;
+            let (status, stdout, _) = run_cmd(
+                bin,
+                &["--app_data_dir", &app_data_dir, "usage", "--json"],
+                12,
+                Some(env),
+            );
             if status != 0 {
                 return Err("Antigravity could not read this account’s quota.");
             }
