@@ -22,6 +22,7 @@ import {
   mergeSessions,
   normPath,
 } from './session-merge';
+import { sharedRelayFailure } from './shared-relay-start';
 import { execRemote } from './ssh';
 import {
   correlateContainersToWorkspaces,
@@ -154,14 +155,17 @@ if command -v docker >/dev/null 2>&1; then printf 'RT=docker\\n'; elif command -
   const latencyMs = Date.now() - start;
 
   if (!res.ok) {
+    const sharedError = input.sharedRelay
+      ? sharedRelayFailure(input, res.exitCode, res.stderr).error
+      : null;
     return {
       ok: false,
       latencyMs,
       hostname: null,
       os: null,
       containerRuntime: null,
-      error: res.error ?? 'Failed to reach remote server',
-      details: res.stderr ? [res.stderr.trim()] : [],
+      error: sharedError ?? res.error ?? 'Failed to reach remote server',
+      details: !sharedError && res.stderr ? [res.stderr.trim()] : [],
     };
   }
 
@@ -188,6 +192,31 @@ if command -v docker >/dev/null 2>&1; then printf 'RT=docker\\n'; elif command -
 
 /** Benri sessions and Autopilot runs are cheap relay reads, so the sidebar refreshes them between full polls. */
 const LIVE_SESSIONS_INTERVAL_MS = 2_000;
+
+// The relay handshake is authoritative for shared access, even if an
+// independent SSH command succeeds. Never reuse data from a previous grant.
+function sharedConnectionSnapshot(projectId: string, relay: RelayStatus | null): ProjectSnapshot {
+  const failed = relay?.error || relay?.state === 'disconnected' || relay?.state === 'error';
+  return {
+    projectId,
+    fetchedAt: new Date().toISOString(),
+    durationMs: 0,
+    connected: false,
+    connectionError: relay?.error ?? null,
+    overallHealth: failed ? 'offline' : 'loading',
+    relay,
+    host: null,
+    containerRuntime: { available: false, runtime: null, error: null },
+    containers: [],
+    projectContainerIds: [],
+    workspaces: [],
+    orphanTerminals: [],
+    autopilotRuns: [],
+    projectChats: [],
+    allPorts: [],
+    warnings: [],
+  };
+}
 
 export class FactoryMonitor {
   private readonly snapshots = new Map<string, ProjectSnapshot>();
@@ -460,34 +489,34 @@ export class FactoryMonitor {
   }
 
   applyRelayStatus(projectId: string, status: RelayStatus): void {
-    this.relayStatuses.set(projectId, status);
     const project = this.getProjects().find((p) => p.id === projectId);
-    if (project?.sharedRelay && status.state === 'connected') {
-      void this.pollProject(project, true).catch(() => {});
-    }
+    if (!project) return;
+    this.relayStatuses.set(projectId, status);
     const existing = this.snapshots.get(projectId);
+    if (project.sharedRelay || existing?.relay?.sharedOwner) {
+      this.relayHostCache.delete(projectId);
+      this.skillSessions.delete(projectId);
+      this.commitMutation(projectId, sharedConnectionSnapshot(projectId, status));
+      if (project.sharedRelay && status.state === 'connected' && status.sharedOwner) {
+        void this.pollProject(project, true).catch(() => {});
+      }
+      return;
+    }
     if (existing) {
       const updated: ProjectSnapshot = { ...existing, relay: status };
-      if (status.state !== 'connected' && (existing.relay?.sharedOwner || project?.sharedRelay)) {
-        this.relayHostCache.delete(projectId);
-        updated.host = null;
-        updated.containers = [];
-        updated.allPorts = [];
-        updated.overallHealth = 'offline';
-        updated.workspaces = [];
-        updated.orphanTerminals = [];
-        updated.autopilotRuns = [];
-        updated.connected = false;
-        updated.connectionError = status.error ?? 'Waiting for shared relay access.';
-      }
       this.snapshots.set(projectId, updated);
       this.onUpdate(updated);
     }
   }
 
+  private sharedAccessReady(projectId: string): boolean {
+    const relay = this.relayStatuses.get(projectId);
+    return relay?.state === 'connected' && !!relay.sharedOwner;
+  }
+
   applyRelayHostContainers(projectId: string, payload: HostContainersPayload): void {
     const project = this.getProjects().find((p) => p.id === projectId);
-    if (!project) return;
+    if (!project || (project.sharedRelay && !this.sharedAccessReady(projectId))) return;
     this.relayHostCache.set(projectId, {
       payload,
       updatedAt: Date.now(),
@@ -675,6 +704,11 @@ export class FactoryMonitor {
   }
 
   async pollProject(project: ProjectConfig, forceFresh = false): Promise<ProjectSnapshot> {
+    // Shared startup already schedules a fresh poll on authenticated hello.
+    // Racing it can delay the first usable poll behind two stale SSH reads.
+    if (project.sharedRelay && !this.sharedAccessReady(project.id)) {
+      return sharedConnectionSnapshot(project.id, this.relayStatuses.get(project.id) ?? null);
+    }
     const pending = this.inFlight.get(project.id);
     if (pending) {
       if (!forceFresh) return pending;

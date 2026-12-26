@@ -38,6 +38,7 @@ import {
   parseSharedRegistry,
   sharedConnection,
 } from '../electron/services/shared-discovery';
+import { sharedRelayCommand, sharedRelayFailure } from '../electron/services/shared-relay-start';
 import { parseSetupFailure } from '../electron/services/shared-setup';
 import { SetupTerminal } from '../electron/services/shared-terminal';
 import { buildSshInvocation, getAugmentedEnv, sharedBridge } from '../electron/services/ssh';
@@ -158,6 +159,33 @@ describe('shared setup boundaries', () => {
     expect(getRelayServerKey(project)).not.toEqual(
       getRelayServerKey({ ...project, sharedRelay: identity })
     );
+  });
+
+  it('keeps the authenticated shared bridge behind the resume check on the same shell', () => {
+    const project = {
+      ...input,
+      name: 'Demo',
+      pollIntervalSec: 10,
+      connectionType: 'tailscale' as const,
+      repositoryPath: "/team's repo",
+      sharedRelay: { ...identity, host },
+    };
+    const command = sharedRelayCommand(project);
+    expect(command).toContain('"resume":true');
+    expect(command.endsWith(`) </dev/null || exit $?\n${sharedBridge(project)}`)).toBe(true);
+    execFileSync('/bin/sh', ['-n', '-c', command]);
+    const privateText = 'Could not resolve hostname hidden.example.test';
+    for (const [code, expected] of [
+      [76, 'access'],
+      [77, 'access'],
+      [79, 'relay'],
+      [125, 'relay'],
+      [255, 'ssh'],
+    ] as const) {
+      const result = sharedRelayFailure(project, code, privateText);
+      expect(result.sharedFailure).toBe(expected);
+      expect(result.error).not.toContain('hidden.example.test');
+    }
   });
 
   it('requires a complete registry with verified identities and unambiguous absolute paths', () => {

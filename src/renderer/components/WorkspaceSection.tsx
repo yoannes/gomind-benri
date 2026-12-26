@@ -253,6 +253,7 @@ function TaskFilters({ dashboard }: { dashboard: Dashboard }) {
 
 function EmptyWorkspaces({ dashboard }: { dashboard: Dashboard }) {
   const {
+    snapshot,
     showRoot,
     rootWorkspacesCount,
     enrichedWorkspaces,
@@ -262,6 +263,21 @@ function EmptyWorkspaces({ dashboard }: { dashboard: Dashboard }) {
     assigneeFilter,
     statusFilter,
   } = dashboard;
+  if (!snapshot?.connected && snapshot?.overallHealth !== 'loading') {
+    return <div className="empty-state-box">Workspaces are unavailable while disconnected.</div>;
+  }
+  if (!snapshot?.gitWorktrees) {
+    return (
+      <div className="empty-state-box" role="status">
+        {dashboard.selectedProject?.sharedRelay && snapshot?.relay?.state === 'connecting'
+          ? 'Connecting to the shared relay…'
+          : 'Loading Git worktrees…'}
+      </div>
+    );
+  }
+  if (snapshot.gitWorktrees.error) {
+    return <div className="empty-state-box">Git worktrees are unavailable.</div>;
+  }
   return (
     <div className="empty-state-box">
       {!showRoot && rootWorkspacesCount > 0 && enrichedWorkspaces.length === 0 ? (

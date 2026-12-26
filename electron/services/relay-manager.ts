@@ -35,7 +35,6 @@ import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/type
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
 import type { PlanStep, ReviewScope } from './autopilot-review';
 import { resolveProjectDiskPath } from './docker';
-import { hostCommand } from './host-command';
 import { McpLogin, type McpLoginTarget } from './mcp-login';
 import { REMOTE_RELAY_BIN, REMOTE_RELAY_DIR, REMOTE_RELAY_SHA } from './personal-relay';
 import {
@@ -47,15 +46,12 @@ import {
   relayTerminal,
 } from './relay-events';
 import { sharedMcpLogin } from './shared-mcp-login';
+import { sharedRelayCommand, sharedRelayFailure } from './shared-relay-start';
 import {
   buildPersistentSshInvocation,
   execRemote,
   execRemoteWithStdin,
   getAugmentedEnv,
-  sharedBinary,
-  sharedBridge,
-  sharedRepository,
-  sharedSocket,
   shellQuote,
 } from './ssh';
 
@@ -520,25 +516,6 @@ class ProjectRelayConnection {
     return { ok: true, state: 'reconnecting' };
   }
 
-  private async probeShared() {
-    const host = this.project.sharedRelay?.host;
-    const probe = await execRemote(
-      { ...this.project, sharedRelay: undefined },
-      host
-        ? hostCommand({ host, repository: sharedRepository(this.project), resume: true })
-        : `test -x ${sharedBinary} && test -S ${sharedSocket}`,
-      12000
-    );
-    return {
-      ok: probe.ok,
-      action: null,
-      binary: null,
-      error: probe.ok
-        ? null
-        : 'Shared relay unavailable. Open Project settings → Project & server to check setup.',
-    };
-  }
-
   private async ensureInstalled(generation: number): Promise<{
     ok: boolean;
     action: 'installed' | 'updated' | 'up-to-date' | null;
@@ -546,7 +523,8 @@ class ProjectRelayConnection {
     error: string | null;
   }> {
     if (this.project.sharedRelay) {
-      return this.probeShared();
+      // Shared installation is explicit. Resume and attach in the same SSH session.
+      return { ok: true, action: null, binary: null, error: null };
     }
     const checkScript = `
 printf 'UNAME_S=%s\\n' "$(uname -s 2>/dev/null || echo unknown)"
@@ -640,6 +618,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       if (this.stopped || generation !== this.generation) return;
       this.setStatus({
         state: 'error',
+        sharedFailure: this.project.sharedRelay ? 'ssh' : undefined,
         error: 'Could not open the server relay. Check the project connection.',
       });
       this.scheduleReconnect();
@@ -648,21 +627,24 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
   private async openConnection(generation: number) {
     this.detachedPrompts = false;
+    const retrying = this.reconnectAttempt > 0 && !!this.project.sharedRelay;
     this.setStatus({
       sharedOwner: undefined,
+      sharedFailure: retrying ? this.status.sharedFailure : undefined,
+      connectedAt: null,
       sha256Short: null,
       bundledSha256Short: null,
       updateAvailable: false,
       installAction: null,
-      state: 'connecting',
-      version: RELAY_VERSION,
+      state: retrying ? 'reconnecting' : 'connecting',
+      version: this.project.sharedRelay ? null : RELAY_VERSION,
       bundledVersion: RELAY_VERSION,
       os: null,
       arch: null,
       agentSandbox: null,
       mcpLogin: false,
       mcpLoginTerminal: false,
-      error: null,
+      error: retrying ? this.status.error : null,
     });
 
     const installed = await this.ensureInstalled(generation);
@@ -679,7 +661,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
     const { bin, args } = await buildPersistentSshInvocation(
       { ...this.project, sharedRelay: undefined },
-      this.project.sharedRelay ? sharedBridge(this.project) : `exec "${REMOTE_RELAY_BIN}"`
+      this.project.sharedRelay ? sharedRelayCommand(this.project) : `exec "${REMOTE_RELAY_BIN}"`
     );
     if (this.stopped || generation !== this.generation) return;
 
@@ -693,9 +675,13 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
     let stderrTail = '';
 
-    const helloTimer = setTimeout(() => {
-      if (this.proc === proc && this.status.state !== 'connected') proc.kill();
-    }, 20000);
+    // Shared connections also perform the 12s listener check before the 20s handshake.
+    const helloTimer = setTimeout(
+      () => {
+        if (this.proc === proc && this.status.state !== 'connected') proc.kill();
+      },
+      this.project.sharedRelay ? 32000 : 20000
+    );
     proc.stdin.on('error', () => {
       if (this.proc === proc) proc.kill();
     });
@@ -722,11 +708,17 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     });
 
     proc.on('error', (err) => {
+      clearTimeout(helloTimer);
       if (this.proc !== proc) return;
       this.proc = null;
       this.teardownProc();
       if (!this.stopped) {
-        this.setStatus({ state: 'error', error: err.message });
+        this.setStatus({
+          state: 'error',
+          ...(this.project.sharedRelay
+            ? { sharedFailure: 'ssh', error: 'Could not start SSH. Check the server connection.' }
+            : { error: err.message }),
+        });
         this.scheduleReconnect();
       }
     });
@@ -736,19 +728,22 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       if (this.proc !== proc) return;
       this.proc = null;
       this.teardownProc();
-      if (!this.stopped) {
-        if (this.project.sharedRelay && code === 77) {
-          this.setStatus({
-            state: 'error',
-            error: 'Shared project access denied. Contact your server administrator.',
-            sharedOwner: undefined,
-          });
-          return;
-        }
-        const reason = stderrTail.trim() || `Relay SSH stream closed (exit ${code ?? 'unknown'})`;
-        this.setStatus({ state: 'reconnecting', error: reason });
-        this.scheduleReconnect();
+      if (this.stopped) return;
+      if (this.project.sharedRelay) {
+        const failure = sharedRelayFailure(this.project, code, stderrTail);
+        this.setStatus({
+          ...failure,
+          state: code === 77 ? 'error' : 'reconnecting',
+          sharedOwner: undefined,
+          connectedAt: null,
+          version: null,
+        });
+        if (code === 77) return;
+      } else {
+        const error = stderrTail.trim() || `Relay SSH stream closed (exit ${code ?? 'unknown'})`;
+        this.setStatus({ state: 'reconnecting', error });
       }
+      this.scheduleReconnect();
     });
   }
 
@@ -854,6 +849,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
       this.teardownProc();
       this.setStatus({
         state: 'error',
+        sharedFailure: 'relay',
         error: 'The server does not support authenticated shared sessions.',
       });
       return;
@@ -869,6 +865,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.setStatus({
       state: 'connected',
       sharedOwner,
+      sharedFailure: undefined,
       jobs,
       githubApp: Boolean(sharedOwner && msg.githubApp === true),
       projectChat: msg.projectChat === true,

@@ -184,6 +184,95 @@ describe('FactoryMonitor live session refresh', () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
 
+  it('keeps shared data private before authentication and discards a poll from a revoked grant', async () => {
+    const project: ProjectConfig = {
+      id: 'demo',
+      name: 'Demo',
+      connectionType: 'tailscale',
+      serverAddress: 'example.test',
+      repositoryPath: MAIN,
+      sharedRelay: { gitName: 'Demo', gitEmail: 'demo@example.test', editor: '', timezone: '' },
+      pollIntervalSec: 10,
+      createdAt: '',
+      updatedAt: 'v1',
+    };
+    const status = {
+      version: null,
+      sha256Short: null,
+      installAction: null,
+      error: null,
+      connectedAt: null,
+    };
+    const updates: ProjectSnapshot[] = [];
+    const monitor = new FactoryMonitor(
+      () => [project],
+      (next) => updates.push(next)
+    );
+    monitor.setAutoRefresh(false);
+    const transport = spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => ({
+      ok: true,
+      exitCode: 0,
+      stderr: '',
+      durationMs: 1,
+      error: null,
+      stdout: script.includes('___BENRI_HOST___')
+        ? '___BENRI_RUNTIME___\nnone\n'
+        : `${MAIN}\0worktree ${MAIN}\0branch refs/heads/main\0\0`,
+    }));
+    monitor.applyRelayStatus(project.id, { ...status, state: 'connecting' });
+    await monitor.refreshAll();
+    expect(transport).not.toHaveBeenCalled();
+    expect(monitor.getAllSnapshots().demo.overallHealth).toBe('loading');
+    const denied = { ...status, state: 'error' as const, error: 'Access denied' };
+    monitor.applyRelayStatus(project.id, denied);
+    expect(updates.at(-1)).toMatchObject({ connectionError: denied.error, connected: false });
+
+    let finish: (sessions: BenriSessions) => void = () => {};
+    monitor.setBenriSessionsProvider(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    monitor.applyRelayStatus(project.id, {
+      ...status,
+      state: 'connected',
+      sharedOwner: 'ssh-1001',
+    });
+    const pending = monitor.pollProject(project);
+    await flush();
+    monitor.applyRelayStatus(project.id, denied);
+    monitor.applyRelayHostContainers(project.id, {
+      reason: 'poll',
+      host: null,
+      containers: [],
+      containerRuntime: { available: true, runtime: 'docker', error: null },
+    });
+    finish({
+      ok: true,
+      agents: [agent('old', { worktreePath: MAIN, projectChat: true })],
+      terminals: [],
+    });
+    expect((await pending).connected).toBe(false);
+    expect(updates.every((update) => !update.connected)).toBe(true);
+    expect(monitor.getAllSnapshots().demo).toMatchObject({
+      relay: denied,
+      workspaces: [],
+      projectChats: [],
+      overallHealth: 'offline',
+    });
+
+    monitor.setBenriSessionsProvider(async () => ({ ok: true, agents: [], terminals: [] }));
+    monitor.applyRelayStatus(project.id, {
+      ...status,
+      state: 'connected',
+      sharedOwner: 'ssh-1002',
+    });
+    await flush();
+    expect(updates.at(-1)?.workspaces.map((workspace) => workspace.path)).toEqual([MAIN]);
+    expect(updates.at(-1)?.projectChats).toEqual([]);
+  });
+
   it('drops a listing that finishes after a launch, applies the next and stops when paused', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-live-'));
     try {

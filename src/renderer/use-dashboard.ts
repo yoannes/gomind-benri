@@ -105,7 +105,8 @@ export function useDashboard() {
       if (!mounted) return;
       setAutoRefresh(autoRefreshEnabled);
       setProjects(projList);
-      setRawSnapshots(snapMap);
+      // A relay event can arrive while the other startup requests are pending.
+      setRawSnapshots((current) => ({ ...snapMap, ...current }));
       setGomindStatuses(gmMap ?? {});
     };
     void boot();

@@ -697,6 +697,7 @@ export interface RelayStatus {
   githubApp?: boolean;
   projectChat?: boolean;
   sharedOwner?: string;
+  sharedFailure?: 'access' | 'relay' | 'ssh';
   state: RelayConnectionState;
   version: string | null;
   bundledVersion?: string;

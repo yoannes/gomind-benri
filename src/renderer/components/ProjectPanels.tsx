@@ -6,15 +6,21 @@ import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
 
 export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) {
   const { snapshot, setSettings, showContainers } = dashboard;
+  const accessIssue = snapshot?.relay?.sharedFailure === 'access';
+  const checkSharedRelay = snapshot?.relay?.sharedFailure === 'relay';
 
   return (
     <>
-      {snapshot && !snapshot.connected && (
-        <div className="banner banner-error">
+      {snapshot && !snapshot.connected && snapshot.overallHealth !== 'loading' && (
+        <div className="banner banner-error" role="alert">
           <div className="banner-body">
             <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
             <div>
-              <div className="banner-title">Cannot connect to remote server</div>
+              <div className="banner-title">
+                {checkSharedRelay || accessIssue
+                  ? 'Shared relay unavailable'
+                  : 'Cannot connect to remote server'}
+              </div>
               <div className="banner-detail">
                 {(selectedProject.sharedRelay && snapshot.relay?.error) ||
                   snapshot.connectionError ||
@@ -25,9 +31,18 @@ export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) 
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => setSettings({ project: selectedProject, section: 'server' })}
+            onClick={() =>
+              setSettings({
+                project: selectedProject,
+                section: accessIssue ? 'project' : checkSharedRelay ? 'relay' : 'server',
+              })
+            }
           >
-            {selectedProject.sharedRelay ? 'Check shared server' : 'Edit Connection'}
+            {accessIssue
+              ? 'Check team access'
+              : checkSharedRelay
+                ? 'Check relay'
+                : 'Edit connection'}
           </button>
         </div>
       )}

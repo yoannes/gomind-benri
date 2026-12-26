@@ -217,11 +217,11 @@ expected_uid = int(sys.argv[1])
 expected_login = sys.argv[2]
 expected_hash = sys.argv[3]
 
-if uid != expected_uid:
-    print(f"Only the project host ({expected_login}) can update the shared relay.", file=sys.stderr, flush=True)
+user = pwd.getpwuid(uid)
+if uid != expected_uid or user.pw_name != expected_login:
+    print("Only the project host can update the shared relay.", file=sys.stderr, flush=True)
     sys.exit(77)
 
-user = pwd.getpwuid(uid)
 if not uid or user.pw_name == 'benri' or os.environ.get('HOME') != user.pw_dir or not os.path.isabs(user.pw_dir):
     sys.exit(77)
 

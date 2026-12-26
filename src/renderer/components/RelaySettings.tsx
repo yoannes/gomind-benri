@@ -139,7 +139,7 @@ function RelayUpdateAlert({
 }
 
 function RelayStatusCard({ project, relay }: { project: ProjectConfig; relay: RelayStatus }) {
-  const [updateOpen, setUpdateOpen] = useState(false);
+  const [operation, setOperation] = useState<'update' | 'repair' | null>(null);
   const badge = relayStateBadge(relay.state);
   const { mode, path, hostLabel } = relayModeDetails(project);
   const platform = [relay.os, relay.arch].filter(Boolean).join(' · ') || '—';
@@ -147,6 +147,9 @@ function RelayStatusCard({ project, relay }: { project: ProjectConfig; relay: Re
     ? `v${relay.version}${relay.sha256Short ? ` (${relay.sha256Short})` : ''}`
     : '—';
   const updateNeeded = needsRelayUpdate(relay);
+  const host = project.sharedRelay?.host;
+  const canRepair =
+    host && relay.sharedFailure === 'relay' && (!project.sshUser || project.sshUser === host.login);
 
   return (
     <>
@@ -159,7 +162,7 @@ function RelayStatusCard({ project, relay }: { project: ProjectConfig; relay: Re
           <RelayUpdateAlert
             project={project}
             relay={relay}
-            onOpenSharedUpdate={() => setUpdateOpen(true)}
+            onOpenSharedUpdate={() => setOperation('update')}
           />
         )}
         {relay.error && (
@@ -168,6 +171,21 @@ function RelayStatusCard({ project, relay }: { project: ProjectConfig; relay: Re
             <div className="mono" style={{ fontSize: 11.5 }}>
               {relay.error}
             </div>
+          </div>
+        )}
+        {canRepair && (
+          <div className="test-result relay-update-alert">
+            <span>
+              If reconnecting fails, the host can reinstall the bundled relay and restart it for
+              everyone on this server.
+            </span>
+            <button
+              className="btn btn-sm relay-update-alert-action"
+              type="button"
+              onClick={() => setOperation('repair')}
+            >
+              <RefreshCw size={12} /> Repair relay…
+            </button>
           </div>
         )}
         <dl className="relay-info-grid">
@@ -215,11 +233,12 @@ function RelayStatusCard({ project, relay }: { project: ProjectConfig; relay: Re
           )}
         </dl>
       </div>
-      {updateOpen && (
+      {operation && (
         <SharedRelayUpdateModal
           project={project}
           relay={relay}
-          onClose={() => setUpdateOpen(false)}
+          operation={operation}
+          onClose={() => setOperation(null)}
         />
       )}
     </>
@@ -279,68 +298,124 @@ function updateStatusBadge(
   return { label: 'Reconnecting…', tone: 'blue' };
 }
 
+function relayConfirmation(relay: RelayStatus, repairObsolete: boolean) {
+  if (repairObsolete) {
+    return relay.state === 'connected'
+      ? 'The relay reconnected. No repair is needed.'
+      : 'The connection status changed. Check the relay status before trying again.';
+  }
+  return 'Install the bundled relay and restart it for everyone on this server? Teammates may briefly disconnect. Repository files and team access stay unchanged.';
+}
+
+function RelayUpdateLog({
+  lines,
+  running,
+  result,
+  reconnected,
+  relay,
+}: {
+  lines: TerminalLine[];
+  running: boolean;
+  result: SharedRelayUpdateResult | null;
+  reconnected: boolean;
+  relay: RelayStatus;
+}) {
+  const logRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = logRef.current;
+    if (el && (lines.length || result || reconnected || relay.error))
+      el.scrollTop = el.scrollHeight;
+  }, [lines.length, result, reconnected, relay.error]);
+
+  return (
+    <div className="relay-terminal-log mono" ref={logRef} role="log" aria-live="polite">
+      {lines.length === 0 && running && (
+        <span className="relay-term-status">Connecting over SSH…</span>
+      )}
+      {lines.map((line) => (
+        <span key={line.id} className={`relay-term-${line.stream}`}>
+          {line.text}
+        </span>
+      ))}
+      {result && !result.ok && (
+        <span className="relay-term-stderr">{`\nError: ${result.error}`}</span>
+      )}
+      {result?.ok && !reconnected && relay.error && (
+        <span className="relay-term-stderr">{`\n${relay.error}`}</span>
+      )}
+      {reconnected && (
+        <span className="relay-term-ok">
+          {`\nRelay connected${
+            relay.version
+              ? ` (v${relay.version}${relay.sha256Short ? `, ${relay.sha256Short}` : ''})`
+              : ''
+          }.`}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function SharedRelayUpdateModal({
   project,
   relay,
+  operation,
   onClose,
 }: {
   project: ProjectConfig;
   relay: RelayStatus;
+  operation: 'update' | 'repair';
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [lines, setLines] = useState<TerminalLine[]>([]);
-  const [running, setRunning] = useState(true);
+  const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SharedRelayUpdateResult | null>(null);
-  const [initialConnectedAt] = useState(relay.connectedAt);
+  const [initialConnectedAt, setInitialConnectedAt] = useState(relay.connectedAt);
   const runIdRef = useRef<string | null>(null);
   const seqRef = useRef(0);
-  const logRef = useRef<HTMLDivElement>(null);
+  const repairObsolete = operation === 'repair' && relay.sharedFailure !== 'relay';
 
   useEffect(() => {
     const el = dialog.current;
     if (!el) return;
     el.showModal();
-    return () => el.close();
+    return () => {
+      el.close();
+      if (runIdRef.current)
+        void window.benri.cancelUpdateSharedRelay(runIdRef.current).catch(() => {});
+      runIdRef.current = null;
+    };
   }, []);
 
   useEffect(() => {
-    const runId = crypto.randomUUID();
-    runIdRef.current = runId;
-    let active = true;
-    const scrollBottom = () => {
-      requestAnimationFrame(() => {
-        const el = logRef.current;
-        if (el) el.scrollTop = el.scrollHeight;
-      });
-    };
-    const unsubscribe = window.benri.onSharedRelayUpdateOutput((event) => {
-      if (!active || event.runId !== runId) return;
+    return window.benri.onSharedRelayUpdateOutput((event) => {
+      if (event.runId !== runIdRef.current) return;
       seqRef.current += 1;
       setLines((prev) => [...prev, { id: seqRef.current, stream: event.stream, text: event.text }]);
-      scrollBottom();
     });
-    void window.benri
-      .updateSharedRelay(project.id, runId)
-      .then((res) => {
-        if (!active) return;
-        setResult(res);
-        setRunning(false);
-        scrollBottom();
-      })
-      .catch(() => {
-        if (!active) return;
+  }, []);
+
+  async function start() {
+    if (runIdRef.current || result || repairObsolete) return;
+    const runId = crypto.randomUUID();
+    runIdRef.current = runId;
+    setInitialConnectedAt(relay.connectedAt);
+    setRunning(true);
+    try {
+      const response = await window.benri.updateSharedRelay(project.id, runId);
+      if (runIdRef.current === runId) setResult(response);
+    } catch {
+      if (runIdRef.current === runId)
         setResult({ ok: false, error: 'Could not update the shared relay.', exitCode: null });
+    } finally {
+      if (runIdRef.current === runId) {
+        runIdRef.current = null;
         setRunning(false);
-        scrollBottom();
-      });
-    return () => {
-      active = false;
-      unsubscribe();
-      void window.benri.cancelUpdateSharedRelay(runId).catch(() => {});
-    };
-  }, [project.id]);
+      }
+    }
+  }
 
   const reconnected =
     Boolean(result?.ok) &&
@@ -348,6 +423,8 @@ function SharedRelayUpdateModal({
     Boolean(relay.connectedAt) &&
     relay.connectedAt !== initialConnectedAt;
   const badge = updateStatusBadge(running, result, reconnected, relay);
+  const confirming = !running && !result;
+  const action = operation === 'repair' ? 'Repair' : 'Update';
   const target = project.sshUser?.trim()
     ? `${project.sshUser.trim()}@${project.serverAddress}`
     : project.serverAddress;
@@ -370,12 +447,12 @@ function SharedRelayUpdateModal({
           <div className="relay-terminal-title">
             <Terminal size={16} />
             <h2 id={titleId} className="relay-terminal-heading">
-              Update shared relay
+              {action} shared relay
             </h2>
             <span className="mono relay-terminal-target">{target}</span>
           </div>
           <div className="relay-terminal-controls">
-            <span className={`badge badge-${badge.tone}`}>{badge.label}</span>
+            {!confirming && <span className={`badge badge-${badge.tone}`}>{badge.label}</span>}
             <button
               type="button"
               className="btn btn-icon btn-sm"
@@ -387,30 +464,30 @@ function SharedRelayUpdateModal({
             </button>
           </div>
         </div>
-        <div className="relay-terminal-log mono" ref={logRef} role="log" aria-live="polite">
-          {lines.length === 0 && running && (
-            <span className="relay-term-status">Connecting over SSH…</span>
-          )}
-          {lines.map((line) => (
-            <span key={line.id} className={`relay-term-${line.stream}`}>
-              {line.text}
-            </span>
-          ))}
-          {result && !result.ok && (
-            <span className="relay-term-stderr">{`\nError: ${result.error}`}</span>
-          )}
-          {reconnected && (
-            <span className="relay-term-ok">
-              {`\nRelay connected${
-                relay.version
-                  ? ` (v${relay.version}${relay.sha256Short ? `, ${relay.sha256Short}` : ''})`
-                  : ''
-              }.`}
-            </span>
-          )}
-        </div>
+        {confirming ? (
+          <p className="field-hint" role="status">
+            {relayConfirmation(relay, repairObsolete)}
+          </p>
+        ) : (
+          <RelayUpdateLog
+            lines={lines}
+            running={running}
+            result={result}
+            reconnected={reconnected}
+            relay={relay}
+          />
+        )}
         <div className="relay-terminal-footer">
-          {running ? (
+          {confirming && !repairObsolete ? (
+            <>
+              <button type="button" className="btn btn-sm" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => void start()}>
+                {action} and restart
+              </button>
+            </>
+          ) : running ? (
             <button
               type="button"
               className="btn btn-sm"
