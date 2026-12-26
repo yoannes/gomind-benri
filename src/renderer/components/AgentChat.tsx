@@ -5,19 +5,25 @@ import {
   ArrowUp,
   CircleAlert,
   LoaderCircle,
+  LogIn,
   MessageSquareText,
   Pause,
   Play,
   Square,
 } from 'lucide-react';
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type {
-  AgentInfo,
-  AgentState,
-  AgentTranscriptEntry,
-  ClaudeUsageLimit,
+import {
+  type AgentInfo,
+  type AgentState,
+  type AgentTranscriptEntry,
+  type ClaudeUsageLimit,
+  PROVIDER_KINDS,
+  type ProviderKind,
 } from '../../shared/types';
+import { needsAccountSignIn, pickSignInTarget } from '../account-auth';
+import type { AccountLoginTarget } from './AccountLoginForm';
+import { AccountLoginModal } from './AccountLoginModal';
 import { ChatComposerEditor, type ChatComposerHandle } from './ChatComposerEditor';
 import { ChatRequests } from './ChatRequests';
 import { ChatSelectionQuote } from './ChatSelectionQuote';
@@ -33,6 +39,7 @@ import './agent-chat.css';
 interface Props {
   projectId: string;
   agent: AgentInfo;
+  accountId?: string;
   active: boolean;
   actionsHost: HTMLElement | null;
   state: AgentState;
@@ -104,6 +111,7 @@ function providerName(provider: string | undefined) {
 export function AgentChat({
   projectId,
   agent,
+  accountId,
   actionsHost,
   state,
   turnId,
@@ -130,6 +138,13 @@ export function AgentChat({
   const isPrivateReadOnly = Boolean(readOnly ?? agent.readOnly);
   const resumeId = providerSessionId ?? agent.providerSessionId ?? null;
   const provider = agent.agentType?.toLowerCase();
+  const providerKind: ProviderKind | undefined = PROVIDER_KINDS.find((kind) => kind === provider);
+  const [loginModal, setLoginModal] = useState<{
+    provider: ProviderKind;
+    existingAccount?: AccountLoginTarget;
+    candidates?: AccountLoginTarget[];
+  } | null>(null);
+  const [loadingSignIn, setLoadingSignIn] = useState(false);
   const name = providerName(provider);
   const pending = entries.filter((entry) => entry.pending);
   const waiting = pending.length > 0;
@@ -138,7 +153,10 @@ export function AgentChat({
   const queue = waiting || working;
   const sendLabel = queue ? 'Queue message' : 'Send message';
   const writable =
-    !isPrivateReadOnly && agent.kind === 'chat' && !!sessionId && (working || Boolean(resumeId));
+    !isPrivateReadOnly &&
+    agent.kind === 'chat' &&
+    !!sessionId &&
+    (working || Boolean(resumeId) || agent.source === 'benri');
   const connected = active && writable && !error && live && !loading;
   const ready = connected && !draft.sending && !turn.busy && !!draft.text.trim();
   const mcp = useMemo(
@@ -191,7 +209,22 @@ export function AgentChat({
     input.current?.insertQuote(text);
   };
 
+  const openQuickSignIn = async () => {
+    if (!providerKind || loadingSignIn) return;
+    setLoadingSignIn(true);
+    try {
+      const roster = await window.benri.listRelayAccounts(projectId);
+      const target = roster.ok ? pickSignInTarget(roster.accounts, providerKind, accountId) : {};
+      setLoginModal({ provider: providerKind, ...target });
+    } catch {
+      setLoginModal({ provider: providerKind });
+    } finally {
+      setLoadingSignIn(false);
+    }
+  };
+
   function renderComposer() {
+    const showSignIn = Boolean(providerKind && needsAccountSignIn(draft.error));
     return (
       <form
         className="chat-composer"
@@ -219,7 +252,18 @@ export function AgentChat({
         {draft.error && (
           <div className="chat-notice chat-failed" role="alert">
             <CircleAlert size={14} />
-            {draft.error}
+            <span>{draft.error}</span>
+            {showSignIn && (
+              <button
+                type="button"
+                className="chat-signin"
+                disabled={loadingSignIn}
+                onClick={() => void openQuickSignIn()}
+              >
+                {loadingSignIn ? <LoaderCircle size={12} className="spin" /> : <LogIn size={12} />}
+                Sign in
+              </button>
+            )}
           </div>
         )}
         {renderControls()}
@@ -416,6 +460,20 @@ export function AgentChat({
       {actionsHost && createPortal(renderTabActions(), actionsHost)}
       {renderHistory()}
       {renderFooter()}
+      {loginModal && (
+        <AccountLoginModal
+          projectId={projectId}
+          provider={loginModal.provider}
+          existingAccount={loginModal.existingAccount}
+          candidates={loginModal.candidates}
+          onClose={() => setLoginModal(null)}
+          onSuccess={() => {
+            setLoginModal(null);
+            onDraft({ type: 'edit', text: draft.text, doc: draft.doc });
+            input.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

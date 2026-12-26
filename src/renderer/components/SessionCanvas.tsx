@@ -439,6 +439,18 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
   );
 }
 
+function projectAccountId(
+  project: Dashboard['selectedProject'],
+  agentType: string | null | undefined
+): string | undefined {
+  if (!project) return undefined;
+  const provider = agentType?.toLowerCase();
+  if (provider === 'claude') return project.claudeAccountId;
+  if (provider === 'codex') return project.codexAccountId;
+  if (provider === 'antigravity') return project.antigravityAccountId;
+  return undefined;
+}
+
 function SessionPageContent({
   row,
   projectId,
@@ -478,6 +490,11 @@ function SessionPageContent({
       <AgentSession
         row={row}
         projectId={projectId}
+        accountId={
+          projectAccountId(dashboard.selectedProject, row.agent.agentType) ||
+          row.agent.accountId ||
+          undefined
+        }
         active={active}
         actionsHost={active ? actionsHost : null}
         draft={draft}

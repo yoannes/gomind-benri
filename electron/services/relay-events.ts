@@ -117,12 +117,14 @@ function parseAgentAutopilotTag(raw: unknown): AgentAutopilotTag | null {
 }
 
 export function relayAgent(raw: Message): AgentInfo {
+  const owned = raw.owned === true;
   return {
     sessionId: stringField(raw.sessionId),
     providerSessionId: stringField(raw.providerSessionId),
+    accountId: owned ? stringField(raw.accountId) : null,
     source: 'benri',
     readOnly: Boolean(raw.readOnly),
-    owned: raw.owned === true,
+    owned,
     archived: Boolean(raw.archived),
     kind: 'chat',
     agentType: stringField(raw.agentType),

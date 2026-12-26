@@ -587,6 +587,8 @@ export interface TerminalInfo {
 export interface AgentInfo {
   sessionId: string | null;
   providerSessionId?: string | null;
+  /** Owned Benri chats only: relay account ID bound to this session. */
+  accountId?: string | null;
   source?: 'benri';
   readOnly?: boolean;
   /** Benri chats only: the signed-in user started this chat. */

@@ -3,6 +3,7 @@ import { mcpAuthorization } from '../electron/services/mcp-login';
 import { ProjectChatService } from '../electron/services/project-chat-tools';
 import { relayStreamEvent } from '../electron/services/relay-events';
 import { mergeSessions } from '../electron/services/session-merge';
+import { needsAccountSignIn, pickSignInTarget } from '../src/renderer/account-auth';
 import { chatTurns } from '../src/renderer/components/chat-activity';
 import { emptyDraft, updateDraft } from '../src/renderer/components/chat-draft';
 import {
@@ -327,6 +328,76 @@ describe('rich chat markdown & drafts', () => {
     expect(failed.text).toBe(wire);
     expect(failed.doc).toEqual(richDoc);
     expect(failed.error).toBe('Offline');
+  });
+
+  it('detects sign-in errors and chooses the right provider account to re-authenticate', () => {
+    expect(needsAccountSignIn('Sign in again with your selected AI provider account.')).toBe(true);
+    expect(needsAccountSignIn('Sign in again in AI providers.')).toBe(true);
+    expect(needsAccountSignIn('Credentials directory missing for account a. Sign in again.')).toBe(
+      true
+    );
+    expect(needsAccountSignIn('Select your account in AI providers for shared mode.')).toBe(true);
+    expect(needsAccountSignIn('Network timeout')).toBe(false);
+    expect(needsAccountSignIn(null)).toBe(false);
+
+    const accounts = [
+      {
+        id: 'agy-1',
+        provider: 'antigravity' as const,
+        ownerUserId: 'u1',
+        label: 'primary@example.com',
+        authMode: 'google',
+        configDir: '/tmp/agy-1',
+        createdAt: null,
+        loggedIn: false,
+        email: null,
+        plan: null,
+        authMethod: null,
+        statusText: 'Not signed in',
+      },
+      {
+        id: 'agy-2',
+        provider: 'antigravity' as const,
+        ownerUserId: 'u1',
+        label: 'secondary@example.com',
+        authMode: 'google',
+        configDir: '/tmp/agy-2',
+        createdAt: null,
+        loggedIn: false,
+        email: null,
+        plan: null,
+        authMethod: null,
+        statusText: 'Not signed in',
+      },
+      {
+        id: 'claude-1',
+        provider: 'claude' as const,
+        ownerUserId: 'u1',
+        label: 'claude@example.com',
+        authMode: 'claudeai',
+        configDir: '/tmp/claude-1',
+        createdAt: null,
+        loggedIn: true,
+        email: 'claude@example.com',
+        plan: 'max',
+        authMethod: 'claudeai',
+        statusText: 'Signed in',
+      },
+    ];
+
+    // Prefers the selected account first and exposes all signed-out candidates for switching.
+    const bothOut = pickSignInTarget(accounts, 'antigravity', 'agy-2');
+    expect(bothOut.existingAccount?.id).toBe('agy-2');
+    expect(bothOut.candidates?.map((item) => item.id)).toEqual(['agy-2', 'agy-1']);
+
+    // If the preferred account is already signed in, targets the remaining signed-out account directly.
+    const oneOut = pickSignInTarget(
+      [{ ...accounts[0], loggedIn: true }, accounts[1]],
+      'antigravity',
+      'agy-1'
+    );
+    expect(oneOut.existingAccount?.id).toBe('agy-2');
+    expect(oneOut.candidates).toBeUndefined();
   });
 });
 

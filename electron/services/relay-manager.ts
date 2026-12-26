@@ -57,6 +57,19 @@ import {
 
 export const RELAY_VERSION = '2.9.0';
 
+export function selectedProjectAccounts(
+  project: Pick<ProjectConfig, 'claudeAccountId' | 'codexAccountId' | 'antigravityAccountId'>
+): Partial<Record<ProviderKind, string>> {
+  const accounts: Partial<Record<ProviderKind, string>> = {};
+  const claude = project.claudeAccountId?.trim();
+  const codex = project.codexAccountId?.trim();
+  const antigravity = project.antigravityAccountId?.trim();
+  if (claude) accounts.claude = claude;
+  if (codex) accounts.codex = codex;
+  if (antigravity) accounts.antigravity = antigravity;
+  return accounts;
+}
+
 export function isBenriAgentId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith('benri-agent-');
 }
@@ -1243,6 +1256,8 @@ export class RelayManager {
       accountId: account.id,
       accountLabel: account.label,
       provider: account.provider,
+      authMode: account.authMode,
+      loggedIn: account.loggedIn,
       plan: account.plan,
       selected: project[`${account.provider}AccountId`] === account.id,
       windows: [],
@@ -1822,13 +1837,16 @@ export class RelayManager {
     projectId: string,
     sessionId: string,
     text: string,
-    gomindMcp?: { url: string; token: string } | null
+    gomindMcp?: { url: string; token: string } | null,
+    selectedAccounts?: Partial<Record<ProviderKind, string>>
   ): Promise<AgentMessageResult> {
     const relay = this.relays.get(projectId);
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
     }
     const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? '';
+    const hasSelectedAccounts =
+      selectedAccounts && Object.values(selectedAccounts).some((id) => Boolean(id?.trim()));
     try {
       const res = await relay.callRpc<{ ok?: boolean; queued?: boolean; queueId?: unknown }>(
         {
@@ -1837,6 +1855,7 @@ export class RelayManager {
           sessionId,
           text,
           gomindMcp: gomindMcp ?? undefined,
+          selectedAccounts: hasSelectedAccounts ? selectedAccounts : undefined,
         },
         20000
       );

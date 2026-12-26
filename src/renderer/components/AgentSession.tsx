@@ -10,6 +10,7 @@ import { useInspectorStream } from './use-inspector-stream';
 export function AgentSession({
   row,
   projectId,
+  accountId,
   active,
   actionsHost,
   draft,
@@ -17,6 +18,7 @@ export function AgentSession({
 }: {
   row: AgentRow;
   projectId: string;
+  accountId?: string;
   active: boolean;
   actionsHost: HTMLElement | null;
   draft: ChatDraft;
@@ -69,6 +71,7 @@ export function AgentSession({
       <AgentChat
         projectId={projectId}
         agent={agent}
+        accountId={accountId}
         active={active}
         actionsHost={actionsHost}
         state={agentLiveState ?? agent.state}

@@ -10,6 +10,7 @@ import {
   isBenriAgentId,
   isBenriTerminalHandle,
   RELAY_VERSION,
+  selectedProjectAccounts,
 } from '../electron/services/relay-manager';
 import * as ssh from '../electron/services/ssh';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
@@ -525,5 +526,19 @@ describe('Benri-native sessions', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('extracts trimmed selected provider accounts from project config', () => {
+    expect(
+      selectedProjectAccounts({
+        claudeAccountId: ' claude-1 ',
+        codexAccountId: '   ',
+        antigravityAccountId: 'agy-next',
+      })
+    ).toEqual({
+      claude: 'claude-1',
+      antigravity: 'agy-next',
+    });
+    expect(selectedProjectAccounts({})).toEqual({});
   });
 });

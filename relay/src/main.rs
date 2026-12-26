@@ -122,6 +122,22 @@ fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
     handle_agent_start(Arc::clone(accounts), req_id, request);
 }
 
+fn parse_selected_accounts(msg: &Value) -> HashMap<String, String> {
+    let mut selected = HashMap::new();
+    let Some(obj) = msg.get("selectedAccounts").and_then(Value::as_object) else {
+        return selected;
+    };
+    for provider in ["claude", "codex", "antigravity"] {
+        let Some(id) = obj.get(provider).and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if !id.is_empty() && id.len() <= 128 {
+            selected.insert(provider.to_owned(), id.to_owned());
+        }
+    }
+    selected
+}
+
 fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
     let req_id = str_field(msg, "reqId");
     let gomind_mcp = match accounts::parse_gomind_mcp(msg, false) {
@@ -138,6 +154,7 @@ fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
         str_field(msg, "sessionId"),
         str_field(msg, "text"),
         gomind_mcp,
+        parse_selected_accounts(msg),
     );
 }
 

@@ -653,6 +653,23 @@
   margin-bottom: 10px;
 }
 
+.chat-panel .chat-signin {
+  margin-left: auto;
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.chat-panel .chat-signin:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-hover);
+}
+
 .chat-readonly {
   display: flex;
   align-items: center;

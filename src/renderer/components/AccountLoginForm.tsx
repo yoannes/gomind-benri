@@ -8,10 +8,17 @@ import {
   type RelayAccountInfo,
 } from '../../shared/types';
 
+export interface AccountLoginTarget {
+  id: string;
+  label: string;
+  authMode?: string;
+}
+
 interface Props {
   projectId: string;
   provider: ProviderKind;
-  existingAccount?: RelayAccountInfo;
+  existingAccount?: AccountLoginTarget;
+  autoStart?: boolean;
   onClose: (refresh: boolean) => void;
   onSuccess: (account: RelayAccountInfo) => void;
 }
@@ -20,6 +27,7 @@ export function AccountLoginForm({
   projectId,
   provider,
   existingAccount,
+  autoStart = false,
   onClose,
   onSuccess,
 }: Props) {
@@ -81,7 +89,9 @@ export function AccountLoginForm({
     });
     return () => {
       unsub();
-      if (loginId.current) void window.benri.cancelRelayAccountLogin(projectId, loginId.current);
+      const activeLogin = loginId.current;
+      loginId.current = null;
+      if (activeLogin) void window.benri.cancelRelayAccountLogin(projectId, activeLogin);
     };
   }, [projectId]);
 
@@ -115,6 +125,16 @@ export function AccountLoginForm({
       setPhase('error');
     }
   };
+
+  const autoStartLogin = useEffectEvent(() => {
+    void start();
+  });
+
+  useEffect(() => {
+    if (autoStart && provider !== 'claude') {
+      autoStartLogin();
+    }
+  }, [autoStart, provider]);
 
   const sendCode = async () => {
     if (!loginId.current || submittingCode || !pasteCode.trim()) return;

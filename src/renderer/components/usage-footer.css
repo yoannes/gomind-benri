@@ -95,6 +95,11 @@
   color: var(--red);
 }
 
+.usage-footer-signin {
+  color: var(--amber);
+  font-weight: 500;
+}
+
 .usage-footer-period,
 .usage-footer-empty,
 .usage-plan,
@@ -229,10 +234,14 @@
   height: 15px;
 }
 
-.usage-updated {
+.usage-updated,
+.usage-signin-button {
   margin-left: auto;
-  font-size: 10.5px;
   white-space: nowrap;
+}
+
+.usage-updated {
+  font-size: 10.5px;
 }
 
 .usage-windows {

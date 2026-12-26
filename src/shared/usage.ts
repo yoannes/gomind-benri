@@ -12,6 +12,8 @@ export interface AccountUsage {
   accountId: string;
   provider: ProviderKind;
   accountLabel: string;
+  authMode?: string;
+  loggedIn?: boolean;
   selected: boolean;
   error: string | null;
   plan: string | null;

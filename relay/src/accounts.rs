@@ -550,11 +550,18 @@ impl AccountManager {
                 ));
             }
         };
-        if crate::shared::owner().is_some()
-            && (rec.owner_user_id != safe_owner
-                || Self::inspect_account(&safe_owner, &rec)["loggedIn"] != true)
-        {
-            return Err("Sign in again with your selected AI provider account.".into());
+        if crate::shared::owner().is_some() {
+            if rec.owner_user_id != safe_owner {
+                return Err("Sign in again with your selected AI provider account.".into());
+            }
+            if Self::inspect_account(&safe_owner, &rec)["loggedIn"] != true {
+                let account = rec.label.trim();
+                return Err(if account.is_empty() {
+                    "Sign in again with your selected AI provider account.".into()
+                } else {
+                    format!("Sign in again to {account} in AI providers.")
+                });
+            }
         }
         let mut env = Self::build_provider_env(&rec.provider, &cdir);
         if rec.provider == "antigravity" {

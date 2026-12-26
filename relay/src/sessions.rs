@@ -926,6 +926,12 @@ fn finish_turn(
     }
     let selected = queue::selected(dir, &turn)?;
     let turn_ok = exit_code == 0 && !stream.had_denial_or_error && stream.claude_limit.is_none();
+    if !turn_ok
+        && selected.is_none()
+        && try_missing_resume_handoff(dir, meta, spec, stderr, stream)?
+    {
+        return Ok(true);
+    }
     if selected.is_none() {
         maybe_record_turn_error(dir, meta, &spec.provider, exit_code, stderr, stream);
     } else {
@@ -1720,13 +1726,15 @@ fn list_sessions_in(root: &Path, caller_owner_user_id: &str, active_only: bool) 
             }
             if meta.kind == "agent" {
                 let read_only = is_session_read_only_for(&meta, caller_owner_user_id);
+                let owned = is_session_owned_by(&meta, caller_owner_user_id);
                 agents.push(json!({
                     "sessionId": meta.id,
                     "providerSessionId": meta.provider_session_id,
+                    "accountId": if owned { meta.account_id.as_deref() } else { None },
                     "kind": "chat",
                     "source": "benri",
                     "readOnly": read_only,
-                    "owned": is_session_owned_by(&meta, caller_owner_user_id),
+                    "owned": owned,
                     "archived": meta.archived,
                     "agentType": meta.provider,
                     "state": meta.state,
@@ -1988,6 +1996,198 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
     });
 }
 
+const HANDOFF_HISTORY_MAX_BYTES: usize = 24 * 1024;
+
+fn resolve_send_account(
+    meta: &SessionMeta,
+    selected_accounts: &HashMap<String, String>,
+    provider: &str,
+) -> (String, bool) {
+    let current = meta.account_id.as_deref().map(str::trim).unwrap_or("");
+    let selected = selected_accounts
+        .get(provider)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let target = selected.unwrap_or(current);
+    let switched = !target.is_empty() && target != current;
+    (target.to_owned(), switched)
+}
+
+fn apply_account_switch(
+    meta: &mut SessionMeta,
+    owner_user_id: &str,
+    account_id: &str,
+    account_switched: bool,
+) {
+    if !account_switched {
+        return;
+    }
+    meta.account_id = Some(account_id.to_owned());
+    meta.provider_session_id = None;
+    let owner_missing = meta
+        .owner_user_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    let owner = owner_user_id.trim();
+    if owner_missing && !owner.is_empty() {
+        meta.owner_user_id = Some(owner.to_owned());
+    }
+}
+
+fn truncate_utf8_tail(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let start = text.ceil_char_boundary(text.len() - max_bytes);
+    &text[start..]
+}
+
+fn handoff_turns(entries: &[Value]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry["kind"].as_str() == Some("message"))
+        .filter_map(|entry| {
+            let label = match entry["role"].as_str()? {
+                "user" => "User",
+                "assistant" => "Assistant",
+                _ => return None,
+            };
+            let text = entry["text"].as_str()?.trim();
+            (!text.is_empty()).then(|| format!("{label}:\n{text}"))
+        })
+        .collect()
+}
+
+fn format_handoff_history(entries: &[Value], max_bytes: usize) -> Option<String> {
+    let turns = handoff_turns(entries);
+    if turns.is_empty() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    let mut omitted = false;
+    for turn in turns.into_iter().rev() {
+        let sep = if kept.is_empty() { 0 } else { 2 };
+        if used + sep + turn.len() <= max_bytes {
+            used += sep + turn.len();
+            kept.push(turn);
+            continue;
+        }
+        if kept.is_empty() {
+            let tail = truncate_utf8_tail(&turn, max_bytes);
+            kept.push(format!("[earlier part of message omitted]\n{tail}"));
+        }
+        omitted = true;
+        break;
+    }
+    kept.reverse();
+    let joined = kept.join("\n\n");
+    if omitted {
+        Some(format!(
+            "[Earlier conversation messages omitted for brevity.]\n\n{joined}"
+        ))
+    } else {
+        Some(joined)
+    }
+}
+
+fn format_handoff_prompt(entries: &[Value], new_message: &str, account_switched: bool) -> String {
+    let Some(history) = format_handoff_history(entries, HANDOFF_HISTORY_MAX_BYTES) else {
+        return new_message.to_owned();
+    };
+    let intro = if account_switched {
+        "This chat switched to a different AI provider account, so this turn starts a new provider session."
+    } else {
+        "The previous provider session could not be resumed, so this turn starts a fresh provider session."
+    };
+    format!(
+        "{intro} Continue the same conversation using the prior transcript below.\n\n\
+{history}\n\n\
+---\n\
+New user message:\n\
+{new_message}"
+    )
+}
+
+fn build_account_handoff_prompt(dir: &Path, new_message: &str, account_switched: bool) -> String {
+    let entries = read_agent_entries(dir);
+    format_handoff_prompt(&entries, new_message, account_switched)
+}
+
+fn is_missing_resume_session(provider: &str, sid: &str, error_text: &str) -> bool {
+    let lower = error_text.to_ascii_lowercase();
+    let sid_lower = sid.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    match provider {
+        "antigravity" => {
+            lower.contains("conversation")
+                && lower.contains("not found")
+                && (sid_lower.is_empty() || lower.contains(&sid_lower))
+        }
+        "claude" => {
+            lower.contains("no conversation found")
+                || (lower.contains("session") && lower.contains("not found"))
+        }
+        "codex" => {
+            lower.contains("no rollout found")
+                || (lower.contains("session") && lower.contains("not found"))
+                || (lower.contains("thread") && lower.contains("not found"))
+        }
+        _ => false,
+    }
+}
+
+fn prior_entries_before_prompt<'a>(entries: &'a [Value], prompt: &str) -> &'a [Value] {
+    let target = prompt.trim();
+    if let Some(pos) = entries.iter().rposition(|entry| {
+        entry["kind"].as_str() == Some("message") && entry["role"].as_str() == Some("user")
+    }) {
+        if entries[pos]["text"].as_str().map(str::trim) == Some(target) {
+            return &entries[..pos];
+        }
+    }
+    entries
+}
+
+fn try_missing_resume_handoff(
+    dir: &Path,
+    meta: &mut SessionMeta,
+    spec: &mut AgentTurnSpec,
+    stderr: &str,
+    stream: &StreamParserState,
+) -> Result<bool, String> {
+    if stream.emitted_assistant || stream.used_tools {
+        return Ok(false);
+    }
+    let Some(sid) = spec.resume_session_id.as_deref() else {
+        return Ok(false);
+    };
+    let error_text = if !stderr.trim().is_empty() {
+        stderr
+    } else if stream.emitted_system {
+        meta.last_reply.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    if !is_missing_resume_session(&spec.provider, sid, error_text) {
+        return Ok(false);
+    }
+    let entries = read_agent_entries(dir);
+    let prior = prior_entries_before_prompt(&entries, &spec.prompt);
+    spec.prompt = format_handoff_prompt(prior, &spec.prompt, false);
+    spec.resume_session_id = None;
+    meta.provider_session_id = None;
+    meta.turn_id = Some(random_hex(16));
+    meta.updated_at = unix_ts_secs();
+    write_json_atomic(&meta_path(dir), meta)?;
+    Ok(true)
+}
+
 pub fn handle_agent_send(
     accounts: Arc<AccountManager>,
     req_id: String,
@@ -1995,6 +2195,7 @@ pub fn handle_agent_send(
     session_id: String,
     text: String,
     gomind_mcp: Option<GomindMcpConfig>,
+    selected_accounts: HashMap<String, String>,
 ) {
     thread::spawn(move || {
         // Account overrides capture PATH, so read it before taking the queue lock.
@@ -2036,12 +2237,19 @@ pub fn handle_agent_send(
                 .provider
                 .clone()
                 .ok_or_else(|| "Agent provider metadata is missing.".to_string())?;
-            let resume_sid = meta.provider_session_id.clone().ok_or_else(|| {
-                "This agent session did not report a resumable session ID.".to_string()
-            })?;
-            let account_id = meta.account_id.clone().unwrap_or_default();
+            let (account_id, account_switched) =
+                resolve_send_account(&meta, &selected_accounts, &provider);
             let env_overrides =
                 accounts.resolve_account_env(owner_user_id.trim(), &provider, &account_id)?;
+            let (worker_prompt, resume_session_id) =
+                if account_switched || meta.provider_session_id.is_none() {
+                    (
+                        build_account_handoff_prompt(&dir, &text, account_switched),
+                        None,
+                    )
+                } else {
+                    (text.clone(), meta.provider_session_id.clone())
+                };
 
             let now = unix_ts_secs();
             append_jsonl(
@@ -2059,11 +2267,11 @@ pub fn handle_agent_send(
             write_json_atomic(
                 &turn_spec_path(&dir),
                 &AgentTurnSpec {
-                    prompt: text.clone(),
+                    prompt: worker_prompt,
                     provider,
                     worktree_path: meta.worktree_path.clone(),
                     env_overrides,
-                    resume_session_id: Some(resume_sid),
+                    resume_session_id,
                     eval_only: false,
                     exec_cwd: None,
                     project_chat: meta.project_chat,
@@ -2072,6 +2280,7 @@ pub fn handle_agent_send(
                 },
             )?;
 
+            apply_account_switch(&mut meta, &owner_user_id, &account_id, account_switched);
             meta.state = "working".to_string();
             meta.turn_id = Some(random_hex(16));
             meta.last_prompt = Some(text);
@@ -3648,6 +3857,275 @@ mod tests {
             entries[3],
             json!({"kind": "message", "role": "system", "text": "Agent tool permission was denied in headless mode: Bash (command)."})
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_selected_account_and_updates_meta_on_switch() {
+        let now = unix_ts_secs();
+        let base_meta = SessionMeta {
+            id: "benri-agent-switch01".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("antigravity".to_string()),
+            owner_user_id: Some("user-alice".to_string()),
+            account_id: Some("acc-old".to_string()),
+            title: "Switch test".to_string(),
+            worktree_path: "/tmp".to_string(),
+            command: None,
+            provider_session_id: Some("sid-old".to_string()),
+            turn_id: None,
+            state: "done".to_string(),
+            pid: None,
+            exit_code: Some(0),
+            last_prompt: None,
+            last_reply: None,
+            rate_limit: None,
+            autopilot: None,
+            project_chat: false,
+            system_prompt: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let empty = HashMap::new();
+        assert_eq!(
+            resolve_send_account(&base_meta, &empty, "antigravity"),
+            ("acc-old".to_string(), false)
+        );
+
+        let same = HashMap::from([("antigravity".to_string(), "acc-old".to_string())]);
+        assert_eq!(
+            resolve_send_account(&base_meta, &same, "antigravity"),
+            ("acc-old".to_string(), false)
+        );
+
+        let switched_map = HashMap::from([("antigravity".to_string(), " acc-next ".to_string())]);
+        assert_eq!(
+            resolve_send_account(&base_meta, &switched_map, "antigravity"),
+            ("acc-next".to_string(), true)
+        );
+        assert!(is_session_read_only_for(&base_meta, "user-bob"));
+
+        let mut switched_meta = base_meta.clone();
+        apply_account_switch(&mut switched_meta, "user-alice", "acc-next", true);
+        assert_eq!(switched_meta.account_id.as_deref(), Some("acc-next"));
+        assert_eq!(switched_meta.provider_session_id, None);
+        assert_eq!(switched_meta.owner_user_id.as_deref(), Some("user-alice"));
+
+        let mut default_meta = SessionMeta {
+            owner_user_id: None,
+            account_id: None,
+            ..base_meta
+        };
+        assert_eq!(
+            resolve_send_account(&default_meta, &switched_map, "antigravity"),
+            ("acc-next".to_string(), true)
+        );
+        apply_account_switch(&mut default_meta, "user-alice", "acc-next", true);
+        assert_eq!(default_meta.owner_user_id.as_deref(), Some("user-alice"));
+        assert!(!is_session_read_only_for(&default_meta, "user-alice"));
+        assert!(is_session_read_only_for(&default_meta, "user-bob"));
+    }
+
+    #[test]
+    fn builds_bounded_utf8_safe_handoff_prompt_skipping_tools_and_system_errors() {
+        let dir = std::env::temp_dir().join(format!("benri-test-handoff-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        // Empty transcript returns the new message directly.
+        assert_eq!(
+            build_account_handoff_prompt(&dir, "are we done?", true),
+            "are we done?"
+        );
+
+        let events = [
+            TranscriptLogEvent {
+                ts: 1.0,
+                kind: "message".to_string(),
+                id: None,
+                role: Some("user".to_string()),
+                text: Some("Check task DEMO-1".to_string()),
+                name: None,
+                state: None,
+            },
+            TranscriptLogEvent {
+                ts: 2.0,
+                kind: "tool".to_string(),
+                id: Some("t1".to_string()),
+                role: None,
+                text: None,
+                name: Some("read_file".to_string()),
+                state: Some("completed".to_string()),
+            },
+            TranscriptLogEvent {
+                ts: 3.0,
+                kind: "message".to_string(),
+                id: None,
+                role: Some("assistant".to_string()),
+                text: Some("Implemented the demo handler.".to_string()),
+                name: None,
+                state: None,
+            },
+            TranscriptLogEvent {
+                ts: 4.0,
+                kind: "message".to_string(),
+                id: None,
+                role: Some("system".to_string()),
+                text: Some("antigravity exited with code 1".to_string()),
+                name: None,
+                state: None,
+            },
+        ];
+        for ev in &events {
+            append_jsonl(&events_path(&dir), ev).unwrap();
+        }
+
+        let prompt = build_account_handoff_prompt(&dir, "are we done?", true);
+        assert!(prompt.contains("switched to a different AI provider account"));
+        assert!(prompt.contains("User:\nCheck task DEMO-1"));
+        assert!(prompt.contains("Assistant:\nImplemented the demo handler."));
+        assert!(prompt.ends_with("New user message:\nare we done?"));
+        assert!(!prompt.contains("read_file"));
+        assert!(!prompt.contains("exited with code 1"));
+
+        let huge = json!([
+            { "kind": "message", "role": "user", "text": "older prompt" },
+            { "kind": "message", "role": "assistant", "text": "日本語テスト".repeat(20) },
+        ]);
+        let capped = format_handoff_history(huge.as_array().unwrap(), 40).unwrap();
+        assert!(capped.contains("[Earlier conversation messages omitted for brevity.]"));
+        assert!(capped.contains("[earlier part of message omitted]"));
+        assert!(!capped.contains("older prompt"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_to_handoff_when_provider_reports_missing_resume_session() {
+        let dir = std::env::temp_dir().join(format!("benri-test-missing-sid-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        assert!(is_missing_resume_session(
+            "antigravity",
+            "00000000-0000-4000-8000-000000000099",
+            r#"conversation "00000000-0000-4000-8000-000000000099" not found"#,
+        ));
+        assert!(is_missing_resume_session(
+            "claude",
+            "sid-1",
+            "No conversation found with session ID: sid-1",
+        ));
+        assert!(is_missing_resume_session(
+            "codex",
+            "sid-2",
+            "Error: no rollout found for session sid-2",
+        ));
+        assert!(!is_missing_resume_session(
+            "antigravity",
+            "00000000-0000-4000-8000-000000000099",
+            "network timeout",
+        ));
+
+        for (role, text) in [
+            ("user", "Check task DEMO-1"),
+            ("assistant", "All checks passed."),
+            ("user", "are we done here?"),
+        ] {
+            append_jsonl(
+                &events_path(&dir),
+                &TranscriptLogEvent {
+                    ts: 1.0,
+                    kind: "message".to_string(),
+                    id: None,
+                    role: Some(role.to_string()),
+                    text: Some(text.to_string()),
+                    name: None,
+                    state: None,
+                },
+            )
+            .unwrap();
+        }
+
+        let now = unix_ts_secs();
+        let mut meta = SessionMeta {
+            id: "benri-agent-missing1".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("antigravity".to_string()),
+            owner_user_id: Some("user-alice".to_string()),
+            account_id: Some("acc-1".to_string()),
+            title: "Missing sid".to_string(),
+            worktree_path: "/tmp".to_string(),
+            command: None,
+            provider_session_id: Some("00000000-0000-4000-8000-000000000099".to_string()),
+            turn_id: Some(random_hex(16)),
+            state: "working".to_string(),
+            pid: None,
+            exit_code: None,
+            last_prompt: Some("are we done here?".to_string()),
+            last_reply: None,
+            rate_limit: None,
+            autopilot: None,
+            project_chat: false,
+            system_prompt: None,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let mut spec = AgentTurnSpec {
+            prompt: "are we done here?".to_string(),
+            provider: "antigravity".to_string(),
+            worktree_path: "/tmp".to_string(),
+            env_overrides: HashMap::new(),
+            resume_session_id: Some("00000000-0000-4000-8000-000000000099".to_string()),
+            eval_only: false,
+            exec_cwd: None,
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp_url: None,
+        };
+
+        // Never retries if assistant output or tools already ran.
+        let mut used_tools_stream = StreamParserState::new(1);
+        used_tools_stream.used_tools = true;
+        assert!(!try_missing_resume_handoff(
+            &dir,
+            &mut meta,
+            &mut spec,
+            r#"conversation "00000000-0000-4000-8000-000000000099" not found"#,
+            &used_tools_stream,
+        )
+        .unwrap());
+
+        let clean_stream = StreamParserState::new(1);
+        assert!(try_missing_resume_handoff(
+            &dir,
+            &mut meta,
+            &mut spec,
+            r#"conversation "00000000-0000-4000-8000-000000000099" not found"#,
+            &clean_stream,
+        )
+        .unwrap());
+        assert_eq!(meta.provider_session_id, None);
+        assert_eq!(spec.resume_session_id, None);
+        assert!(spec.prompt.contains("User:\nCheck task DEMO-1"));
+        assert!(spec.prompt.contains("Assistant:\nAll checks passed."));
+        assert!(spec
+            .prompt
+            .ends_with("New user message:\nare we done here?"));
+        // The trailing user message is not duplicated inside the prior transcript.
+        assert_eq!(spec.prompt.matches("are we done here?").count(), 1);
+
+        // Second call with resume_session_id == None cannot loop.
+        assert!(!try_missing_resume_handoff(
+            &dir,
+            &mut meta,
+            &mut spec,
+            r#"conversation "00000000-0000-4000-8000-000000000099" not found"#,
+            &clean_stream,
+        )
+        .unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

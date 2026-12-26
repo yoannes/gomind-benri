@@ -68,7 +68,12 @@ import { usesPersonalRelay } from './services/personal-relay';
 import { ProjectChatService } from './services/project-chat-tools';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
-import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
+import {
+  isBenriAgentId,
+  isBenriTerminalHandle,
+  RelayManager,
+  selectedProjectAccounts,
+} from './services/relay-manager';
 import { normPath } from './services/session-merge';
 import { type ConfirmCheckout, repairSharedCheckout } from './services/shared-checkout';
 import {
@@ -1236,7 +1241,8 @@ function registerIpcHandlers(history: TaskChatStore): void {
       project.id,
       request.sessionId,
       request.text,
-      gomindMcp
+      gomindMcp,
+      selectedProjectAccounts(project)
     );
     if (result.ok) void monitor.pollProject(project, true).catch(() => {});
     return result;

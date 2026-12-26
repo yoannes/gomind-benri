@@ -1,7 +1,10 @@
-import { ChevronUp, Gauge, RefreshCw, X } from 'lucide-react';
+import { ChevronUp, Gauge, LogIn, RefreshCw, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { type ProjectConfig, providerLabel } from '../../shared/types';
+import { type ProjectConfig, type ProviderKind, providerLabel } from '../../shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../shared/usage';
+import { needsAccountSignIn } from '../account-auth';
+import type { AccountLoginTarget } from './AccountLoginForm';
+import { AccountLoginModal } from './AccountLoginModal';
 import { ProviderIcon } from './ProviderIcon';
 import './usage-footer.css';
 
@@ -57,9 +60,15 @@ function useUsage(
 
     reload.current = () => void load();
     reload.current();
+    const unsubscribe = window.benri.onAccountLoginEvent((event) => {
+      if (event.projectId === projectId && event.event === 'completed') {
+        void load();
+      }
+    });
     const timer = autoRefresh ? window.setInterval(reload.current, 120_000) : null;
     return () => {
       active = false;
+      unsubscribe();
       if (timer !== null) window.clearInterval(timer);
       reload.current = () => {};
     };
@@ -127,8 +136,21 @@ function UsageMeter({
   );
 }
 
-function AccountDetails({ usage, now, busy }: { usage: AccountUsage; now: number; busy: boolean }) {
+function AccountDetails({
+  usage,
+  now,
+  busy,
+  canSignIn,
+  onSignIn,
+}: {
+  usage: AccountUsage;
+  now: number;
+  busy: boolean;
+  canSignIn: boolean;
+  onSignIn: (usage: AccountUsage) => void;
+}) {
   const name = providerLabel(usage.provider);
+  const signedOut = usage.loggedIn === false || needsAccountSignIn(usage.error);
   return (
     <section className="usage-provider">
       <div className="usage-provider-heading">
@@ -139,7 +161,17 @@ function AccountDetails({ usage, now, busy }: { usage: AccountUsage; now: number
           {usage.accountLabel}
         </span>
         {usage.selected && <span className="account-selected">Selected</span>}
-        {usage.updatedAt ? (
+        {signedOut && canSignIn ? (
+          <button
+            type="button"
+            className="btn btn-sm usage-signin-button"
+            onClick={() => onSignIn(usage)}
+            aria-label={`Sign in to ${name} (${usage.accountLabel})`}
+          >
+            <LogIn size={12} />
+            Sign in
+          </button>
+        ) : usage.updatedAt ? (
           <span className="usage-updated" title={new Date(usage.updatedAt).toLocaleString()}>
             {now - usage.updatedAt < 60_000
               ? 'Updated just now'
@@ -210,6 +242,12 @@ export function UsageFooter({
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [loginTarget, setLoginTarget] = useState<{
+    projectId: string;
+    provider: ProviderKind;
+    existingAccount: AccountLoginTarget;
+  } | null>(null);
+  const activeLogin = loginTarget?.projectId === project.id ? loginTarget : null;
   const unavailable = !relayConnected
     ? 'Waiting for the project relay…'
     : !ownerUserId
@@ -232,8 +270,31 @@ export function UsageFooter({
       : emptyRoster;
 
   useEffect(() => {
-    if (!visible) panel.current?.hidePopover();
+    if (!visible) {
+      panel.current?.hidePopover();
+      setLoginTarget(null);
+    }
   }, [visible]);
+
+  const startSignIn = (usage: AccountUsage) => {
+    panel.current?.hidePopover();
+    setLoginTarget({
+      projectId: project.id,
+      provider: usage.provider,
+      existingAccount: {
+        id: usage.accountId,
+        label: usage.accountLabel,
+        authMode: usage.authMode,
+      },
+    });
+  };
+
+  const finishSignIn = (reopen: boolean) => {
+    setLoginTarget(null);
+    if (reopen && visible) {
+      panel.current?.showPopover();
+    }
+  };
 
   function renderUsagePanel() {
     return (
@@ -282,7 +343,14 @@ export function UsageFooter({
           </p>
         )}
         {accounts.map((usage) => (
-          <AccountDetails key={usage.accountId} usage={usage} now={nowMs} busy={busy} />
+          <AccountDetails
+            key={usage.accountId}
+            usage={usage}
+            now={nowMs}
+            busy={busy}
+            canSignIn={!unavailable}
+            onSignIn={startSignIn}
+          />
         ))}
       </div>
     );
@@ -308,6 +376,7 @@ export function UsageFooter({
               const name = providerLabel(usage.provider);
               const windows = usage.windows;
               if (!windows.length) {
+                const signedOut = usage.loggedIn === false || needsAccountSignIn(usage.error);
                 return (
                   <span
                     className="usage-footer-provider"
@@ -316,9 +385,13 @@ export function UsageFooter({
                   >
                     <ProviderIcon provider={usage.provider} />
                     <span className="usage-footer-name">{name}</span>
-                    <span role="img" aria-label="Usage unavailable">
-                      —
-                    </span>
+                    {signedOut ? (
+                      <span className="usage-footer-signin">Sign in</span>
+                    ) : (
+                      <span role="img" aria-label="Usage unavailable">
+                        —
+                      </span>
+                    )}
                   </span>
                 );
               }
@@ -367,6 +440,21 @@ export function UsageFooter({
       </button>
 
       {renderUsagePanel()}
+      {activeLogin && (
+        <AccountLoginModal
+          projectId={activeLogin.projectId}
+          provider={activeLogin.provider}
+          existingAccount={activeLogin.existingAccount}
+          onClose={(refresh) => {
+            finishSignIn(true);
+            if (refresh) reload();
+          }}
+          onSuccess={() => {
+            finishSignIn(true);
+            reload();
+          }}
+        />
+      )}
     </section>
   );
 }

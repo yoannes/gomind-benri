@@ -74,20 +74,21 @@ function providerForAgent(agent: AgentInfo): ProviderKind | null {
 }
 
 function ActiveProjectChatBody({
-  projectId,
+  project,
   agent,
   active,
   tasksConfigured,
   draft,
   onDraft,
 }: {
-  projectId: string;
+  project: ProjectConfig;
   agent: AgentInfo;
   active: boolean;
   tasksConfigured: boolean;
   draft: ChatDraft;
   onDraft: (action: ChatAction) => void;
 }) {
+  const projectId = project.id;
   const [live, setLive] = useState(true);
   const [entries, setEntries] = useState<AgentTranscriptEntry[]>([]);
   const [agentLiveState, setAgentLiveState] = useState<AgentState | null>(null);
@@ -132,6 +133,7 @@ function ActiveProjectChatBody({
   );
 
   const provider = providerForAgent(agent);
+  const selectedAccountId = provider ? project[`${provider}AccountId`]?.trim() : undefined;
 
   return (
     <>
@@ -147,6 +149,7 @@ function ActiveProjectChatBody({
           <AgentChat
             projectId={projectId}
             agent={agent}
+            accountId={selectedAccountId || agent.accountId || undefined}
             active={active}
             actionsHost={actionsHost}
             state={agentLiveState ?? agent.state}
@@ -734,7 +737,7 @@ export function ProjectChat({
       ) : activeAgent?.sessionId ? (
         <ActiveProjectChatBody
           key={activeAgent.sessionId}
-          projectId={project.id}
+          project={project}
           agent={activeAgent}
           active={open && !hidden}
           tasksConfigured={tasksConfigured}
