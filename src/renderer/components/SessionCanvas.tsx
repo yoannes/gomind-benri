@@ -342,9 +342,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
           <SessionTabs
             tabs={tabs}
             panelId={panelId}
-            onOverview={
-              current ? () => dashboard.selectWorkspace(projectId, current.workspace.id) : undefined
-            }
+            onOverview={current ? () => tabs.showOverview(current.workspace) : undefined}
             onClose={dashboard.closeSessionTab}
           />
           {current && !removing && (

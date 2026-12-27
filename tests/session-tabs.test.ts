@@ -9,6 +9,7 @@ import {
   closeTab,
   reconcileTabs,
   selectWorkspaceTabs,
+  showWorkspaceOverview,
   workspaceTabs,
 } from '../src/renderer/use-session-tabs';
 import {
@@ -59,7 +60,14 @@ function fixture() {
   return { connected: true, workspaces, orphanTerminals };
 }
 
-const initial = { scope: 'a', view: null, visited: [], dismissed: [], extra: [] };
+const initial = {
+  scope: 'a',
+  view: null,
+  remembered: {},
+  visited: [],
+  dismissed: [],
+  extra: [],
+};
 const rows = Array.from(projectSessions(fixture())?.rows.values() ?? []);
 
 function title(row: SessionRow) {
@@ -112,9 +120,10 @@ it('scopes tabs to the workspace, keeps exited terminals and avoids duplicating 
     kind: 'terminal',
     terminal: { handle: 'dev' },
   });
-  const overview = selectWorkspaceTabs(running, workspace);
+  const overview = showWorkspaceOverview(running, workspace);
   expect(overview.view?.selected).toBeNull();
   expect(overview.visited).toEqual([visible[1].key]);
+  expect(selectWorkspaceTabs(overview, workspace).view?.selected).toBeNull();
   expect(rows.filter((row) => row.workspaceId === null).map(title)).toEqual(['Logs']);
   expect(projectSessions({ ...fixture(), connected: false })).toBeNull();
 });
@@ -133,18 +142,60 @@ it('keeps dismissed tabs hidden across refreshes and switches to a neighbor on d
   const { visible } = workspaceTabs(rows, state);
   const right = closeTab(activateSession(state, visible[1]), visible, visible[1].key);
   expect(right.view?.selected).toBe(visible[2].key);
-  const tabSwitch = selectWorkspaceTabs(selectWorkspaceTabs(right, other), workspace);
+  const onOther = selectWorkspaceTabs(right, other);
+  expect(workspaceTabs(rows, onOther).active).toBeUndefined();
+  const tabSwitch = selectWorkspaceTabs(onOther, workspace);
   const refreshed = reconcileTabs(tabSwitch, 'a', projectSessions(fixture()));
   const remaining = workspaceTabs(rows, refreshed);
   expect(remaining.visible.map(title)).toEqual(['Review', 'Setup']);
-  expect(remaining.active).toBeUndefined();
+  expect(remaining.active).toMatchObject({ kind: 'terminal', terminal: { handle: 'setup' } });
   expect(refreshed.visited).toEqual([visible[2].key]);
-  const left = closeTab(activateSession(refreshed, visible[2]), remaining.visible, visible[2].key);
+  const left = closeTab(refreshed, remaining.visible, visible[2].key);
   expect(left.view?.selected).toBe(visible[0].key);
   const last = closeTab(left, workspaceTabs(rows, left).visible, visible[0].key);
   expect(last.view).toEqual({ workspaceId: workspace.id, selected: null });
+  expect(
+    selectWorkspaceTabs(selectWorkspaceTabs(last, other), workspace).view?.selected
+  ).toBeNull();
   expect(workspaceTabs(rows, last).available).toHaveLength(3);
   expect(workspaceTabs(rows, last).visible).toEqual([]);
+});
+
+it('remembers the last active session per workspace across workspace switches and clears stale entries', () => {
+  const snapshot = fixture();
+  const [mainWs, featureWs] = snapshot.workspaces;
+  const mainVisible = workspaceTabs(rows, selectWorkspaceTabs(initial, mainWs)).visible;
+  const featureVisible = workspaceTabs(rows, selectWorkspaceTabs(initial, featureWs)).visible;
+
+  // Activate a terminal in mainWs and an agent in featureWs.
+  let state = activateSession(selectWorkspaceTabs(initial, mainWs), mainVisible[1]);
+  state = activateSession(selectWorkspaceTabs(state, featureWs), featureVisible[0]);
+
+  // Switching back to mainWs restores its terminal, and back to featureWs restores its agent.
+  state = selectWorkspaceTabs(state, mainWs);
+  expect(workspaceTabs(rows, state).active).toMatchObject({
+    kind: 'terminal',
+    terminal: { handle: 'dev' },
+  });
+  state = selectWorkspaceTabs(state, featureWs);
+  expect(workspaceTabs(rows, state).active).toMatchObject({
+    kind: 'agent',
+    agent: { sessionId: 'done' },
+  });
+
+  // Choosing Overview explicitly forgets the remembered session for that workspace only.
+  state = showWorkspaceOverview(state, featureWs);
+  expect(workspaceTabs(rows, state).active).toBeUndefined();
+  state = selectWorkspaceTabs(selectWorkspaceTabs(state, mainWs), featureWs);
+  expect(workspaceTabs(rows, state).active).toBeUndefined();
+
+  // If the remembered session in another workspace disappears on refresh, returning opens Overview.
+  snapshot.workspaces[0].terminals.shift();
+  const pruned = reconcileTabs(state, 'a', projectSessions(snapshot));
+  expect(selectWorkspaceTabs(pruned, mainWs).view).toEqual({
+    workspaceId: mainWs.id,
+    selected: null,
+  });
 });
 
 it('does not redirect input or reactivate a stale handle after a refresh', () => {
@@ -158,14 +209,21 @@ it('does not redirect input or reactivate a stale handle after a refresh', () =>
   const pruned = reconcileTabs(background, 'a', projectSessions(snapshot));
   expect(pruned.view?.selected).toBeNull();
   expect(pruned.visited).toEqual([]);
-  expect(reconcileTabs(pruned, 'a', projectSessions(fixture())).view?.selected).toBeNull();
+  const restored = reconcileTabs(pruned, 'a', projectSessions(fixture()));
+  expect(restored.view?.selected).toBeNull();
+  expect(selectWorkspaceTabs(restored, snapshot.workspaces[0]).view?.selected).toBeNull();
 });
 
 it('drops workspace selection, dismissed tabs and history on removal, disconnect or project change', () => {
   const snapshot = fixture();
   const ws = snapshot.workspaces[1];
+  const wsRow = sessionRow(ws.agents[0], ws.name, ws.id);
   const extra = sessionRow({ ...ws.agents[0], sessionId: 'past', archived: true }, ws.name, ws.id);
-  const state = { ...selectWorkspaceTabs(initial, ws), dismissed: ['missing'], extra: [extra] };
+  const state = {
+    ...activateSession(selectWorkspaceTabs(initial, ws), wsRow),
+    dismissed: ['missing'],
+    extra: [extra],
+  };
   snapshot.workspaces.pop();
   expect(reconcileTabs(state, 'a', projectSessions(snapshot))).toEqual(initial);
   expect(reconcileTabs(state, 'a', null)).toEqual(initial);
