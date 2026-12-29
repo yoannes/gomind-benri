@@ -18,7 +18,13 @@ type SkillChoice = Omit<SkillSelection, 'arguments'>;
 type AutopilotChoice = { harness: ProviderKind; evaluator: 'default' | ProviderKind };
 type AgentChoice = { agent: ProviderKind; accountId?: string };
 
-const choiceKinds = ['skillChoice', 'workspaceRemoval', 'autopilotChoice', 'agentChoice'] as const;
+const choiceKinds = [
+  'skillChoice',
+  'workspaceRemoval',
+  'autopilotChoice',
+  'agentChoice',
+  'noWorkspaceStatuses',
+] as const;
 
 function projectPrefix(kind: (typeof choiceKinds)[number], projectId: string) {
   return `benri:${kind}:v1:${JSON.stringify(projectId)}:`;
@@ -27,6 +33,13 @@ function projectPrefix(kind: (typeof choiceKinds)[number], projectId: string) {
 export function skillChoiceKey(project: ProjectConfig, collection: string, userId?: string) {
   return (
     projectPrefix('skillChoice', project.id) +
+    JSON.stringify([project.createdAt, collection, userId])
+  );
+}
+
+export function taskStatusFilterKey(project: ProjectConfig, collection: string, userId?: string) {
+  return (
+    projectPrefix('noWorkspaceStatuses', project.id) +
     JSON.stringify([project.createdAt, collection, userId])
   );
 }
@@ -91,6 +104,20 @@ function readChoice(key: string): unknown {
     return JSON.parse(raw);
   } catch {
     return null;
+  }
+}
+
+export function readTaskStatusFilter(key: string): string[] {
+  const saved = readChoice(key);
+  return Array.isArray(saved) && saved.every((value) => typeof value === 'string') ? saved : [];
+}
+
+export function saveTaskStatusFilter(key: string, statuses: string[]) {
+  try {
+    if (statuses.length) window.localStorage.setItem(key, JSON.stringify(statuses));
+    else window.localStorage.removeItem(key);
+  } catch {
+    // The current filter still works when storage is unavailable.
   }
 }
 

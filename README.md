@@ -242,7 +242,7 @@ Use `gomind.statusLabels` to give individual status values display names. Here B
 
 The project **Overview** previews up to three open tasks without a workspace. Your assignments appear first, with numbered priorities ordered from P0 upward. **Mine** limits the cards to your assignments and remembers your choice for this project.
 
-To search tasks, select **View all** or open **No workspace** from the **Workspaces** tab.
+Use **All statuses** to choose one or more statuses for both the preview and the full list. The filter lists visible workflow statuses in YAML order, including those with zero tasks, followed by additional names found on synced tasks without a workspace. Benri remembers your selection on this device for each project, GoMind collection and account. Select **All statuses** again to clear the saved filter. To search tasks, select **View all** or open **No workspace** from the **Workspaces** tab.
 
 Click **Create workspace** on an eligible card. Once Benri finds the matching checkout, the task moves to the worktree list.
 

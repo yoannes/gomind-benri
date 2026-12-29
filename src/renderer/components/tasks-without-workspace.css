@@ -26,6 +26,7 @@
 }
 
 .task-create-actions:has(:popover-open) .lucide-chevron-down,
+.task-status-filter:has(+ :popover-open) .lucide-chevron-down,
 .tasks-without-workspace[aria-expanded="true"] .lucide-chevron-down {
   transform: rotate(180deg);
 }
@@ -170,6 +171,49 @@
   border-color: var(--accent);
 }
 
+.task-status-filter span {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-status-filter.active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.task-status-menu {
+  min-width: 0;
+  width: 210px;
+  max-height: 45vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.task-status-menu :is(label, button) {
+  overflow-wrap: anywhere;
+}
+
+.task-status-menu input {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.task-status-menu button[aria-pressed="false"] .lucide-check {
+  visibility: hidden;
+}
+
+.task-status-menu button[aria-pressed="true"],
+.task-status-menu label:has(:checked) {
+  color: var(--accent-text);
+}
+
+.task-status-menu .pill-count {
+  margin-left: auto;
+  color: var(--text-secondary);
+}
+
 .task-list-child {
   padding-left: 12px;
 }
@@ -219,6 +263,10 @@
   .task-list-actions .task-actions {
     gap: 5px;
   }
+
+  .task-status-filter span {
+    max-width: 68px;
+  }
 }
 
 @container (width < 590px) {
@@ -259,6 +307,7 @@
   padding-inline: 4px;
 }
 
+.task-status-menu,
 .task-create-menu {
   position: fixed;
   position-area: bottom span-left;
@@ -274,6 +323,7 @@
   color: var(--text-primary);
 }
 
+.task-status-menu :is(label, button),
 .task-create-menu button {
   display: flex;
   align-items: center;
@@ -352,6 +402,8 @@
   scroll-margin-top: 100px;
 }
 
+.task-status-menu :is(label, button):hover,
+.task-status-menu :is(label, button):focus-within,
 .task-create-menu button:hover {
   background: var(--accent-soft);
 }

@@ -23,9 +23,12 @@ import {
   matchesGomindUserAssignee,
 } from '../../shared/workflow';
 import { formatTime } from '../format-time';
+import { taskStatusOptions } from '../task-status-options';
+import { readTaskStatusFilter, saveTaskStatusFilter } from '../workspace-preferences';
 import { CreateTaskWorkspace } from './CreateTaskWorkspace';
 import { TaskPriorityBadge } from './StatusBadge';
 import { TaskFieldLabel, TaskLabels } from './TaskFields';
+import { TaskStatusFilter } from './TaskStatusFilter';
 import type { WorkspaceCreation } from './use-workspace-creation';
 import './tasks-without-workspace.css';
 
@@ -100,6 +103,7 @@ interface Props {
   allTasks: GomindTaskInfo[];
   user: GomindUserInfo | null;
   projectId: string;
+  statusFilterKey: string;
   config: WorkflowConfig;
   creation: WorkspaceCreation;
   onChooseSkill: (task: GomindTaskInfo) => void;
@@ -375,6 +379,7 @@ export function TasksWithoutWorkspace({
   allTasks,
   user,
   projectId,
+  statusFilterKey,
   config,
   creation,
   onChooseSkill,
@@ -387,10 +392,22 @@ export function TasksWithoutWorkspace({
     list.current?.firstElementChild?.scrollIntoView({ block: 'nearest' });
   }
   const [search, setSearch] = useState('');
+  const [statuses, setStatuses] = useState(() => readTaskStatusFilter(statusFilterKey));
   const [mineOnly, setMineOnly] = useState(() => readSavedNoWorkspaceMine(projectId));
-  const mine = new Set(tasks.filter((task) => matchesGomindUserAssignee(task.assignee, user)));
+  const options = taskStatusOptions(config, tasks, 'unlinked').map(({ status, count }) => ({
+    value: status.toLowerCase(),
+    label: taskStatusLabel(status, config),
+    count,
+  }));
+  const selected = new Set(
+    options.map(({ value }) => value).filter((value) => statuses.includes(value))
+  );
+  const matching = selected.size
+    ? tasks.filter((task) => task.status && selected.has(task.status.trim().toLowerCase()))
+    : tasks;
+  const mine = new Set(matching.filter((task) => matchesGomindUserAssignee(task.assignee, user)));
   const query = expanded ? search.trim().toLowerCase() : '';
-  const visible = tasks.filter(
+  const visible = matching.filter(
     (task) => (!mineOnly || !user || mine.has(task)) && matchesSearch(task, allTasks, query, config)
   );
   // Preserve the collection's order for ties and non-numeric priorities.
@@ -410,7 +427,7 @@ export function TasksWithoutWorkspace({
           <div className="triage-group">
             <h2 className="section-title" id={heading}>
               <ListTodo size={15} />
-              Tasks without a workspace ({tasks.length})
+              Tasks without a workspace ({matching.length})
             </h2>
             {user && (
               <button
@@ -428,7 +445,19 @@ export function TasksWithoutWorkspace({
               </button>
             )}
           </div>
-          <div className="task-list-actions">{actions}</div>
+          <div className="task-list-actions">
+            <TaskStatusFilter
+              fieldLabel={config.gomind.fields.status.label}
+              options={options}
+              selected={selected}
+              onChange={(values) => {
+                revealResults();
+                saveTaskStatusFilter(statusFilterKey, values);
+                setStatuses(values);
+              }}
+            />
+            {actions}
+          </div>
         </div>
         {expanded && (
           <TaskSearch

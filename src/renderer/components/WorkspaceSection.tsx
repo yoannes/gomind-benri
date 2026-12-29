@@ -6,6 +6,7 @@ import type { GomindTaskInfo } from '../../shared/types';
 import { findChildTasks, findParentTask } from '../../shared/workflow';
 import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import type { EnrichedWorkspace } from '../use-workspace-list';
+import { taskStatusFilterKey } from '../workspace-preferences';
 import { TaskActions, TasksWithoutWorkspace } from './TasksWithoutWorkspace';
 import { WorkspaceCard } from './WorkspaceCard';
 
@@ -295,6 +296,11 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
     tasksSnap.config && {
       allTasks: tasksSnap.tasks,
       config: tasksSnap.config,
+      statusFilterKey: taskStatusFilterKey(
+        selectedProject,
+        tasksSnap.config.gomind.collection,
+        selectedGomindUser?.id
+      ),
     };
   const taskActions = tasksSnap?.configured && (
     <TaskActions
@@ -333,7 +339,7 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
 
       {taskList && (
         <TasksWithoutWorkspace
-          key={`${selectedProject.id}:${selectedProject.updatedAt}`}
+          key={`${taskList.statusFilterKey}:${selectedProject.updatedAt}`}
           {...taskList}
           tasks={tasksWithoutWorkspace}
           user={selectedGomindUser}
