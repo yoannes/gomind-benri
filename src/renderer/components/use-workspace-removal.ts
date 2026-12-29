@@ -7,6 +7,7 @@ import type {
   WorkspaceInfo,
   WorkspaceRemoveResult,
 } from '../../shared/types';
+import type { WorkspaceAttentionInfo } from '../../shared/workflow';
 import {
   type RemovalChoice,
   rememberRemovalChoice,
@@ -43,6 +44,12 @@ interface Removal {
   target: Selection;
   choice: RemovalChoice;
   result?: WorkspaceRemoveResult;
+}
+
+export function workspaceRemovalTitle(attention?: WorkspaceAttentionInfo) {
+  return attention?.kind === 'stale_stack' && attention.runningContainers > 0
+    ? 'Remove workspace and keep containers running'
+    : 'Remove workspace';
 }
 
 function removalIdKey(projectId: string, workspaceId: string) {

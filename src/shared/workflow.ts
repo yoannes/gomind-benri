@@ -311,11 +311,13 @@ export function formatIdleDuration(minutes: number): string {
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
-export interface WorkspaceAttentionInfo {
-  kind: WorkspaceAttentionKind;
-  idleMinutes: number | null;
-  reason: string | null;
-}
+export type WorkspaceAttentionInfo =
+  | { kind: 'stale_stack'; idleMinutes: null; reason: string; runningContainers: number }
+  | {
+      kind: Exclude<WorkspaceAttentionKind, 'stale_stack'>;
+      idleMinutes: number | null;
+      reason: string | null;
+    };
 
 function autopilotFailureAttention(
   autopilot: WorkspaceInfo['autopilot']
@@ -375,11 +377,15 @@ function taskStatusAttention(
   const isStaleStatus = statusLow !== '' && staleStatuses.has(statusLow);
   const runningContainers = countRunningContainers(linkedContainers);
 
-  if (isStaleStatus && runningContainers > 0 && !hasWorking) {
+  if (isStaleStatus && !hasWorking && (task.lifecycle === 'done' || runningContainers > 0)) {
     return {
       kind: 'stale_stack',
       idleMinutes: null,
-      reason: `Task is ${task.status} with ${runningContainers} container${runningContainers === 1 ? '' : 's'} still running`,
+      runningContainers,
+      reason:
+        runningContainers > 0
+          ? `Task is ${task.status} with ${runningContainers} container${runningContainers === 1 ? '' : 's'} still running`
+          : `Task is ${task.status}, but the workspace is still checked out`,
     };
   }
   if (task.lifecycle === 'review' && !isStaleStatus) {

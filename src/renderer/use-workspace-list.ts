@@ -148,7 +148,7 @@ function groupWorkspaces(
       { kind: 'needs_input', label: 'Needs input', tone: 'amber' },
       { kind: 'in_review', label: 'In review', tone: 'green' },
       { kind: 'idle_forgotten', label: 'Idle / Forgotten', tone: 'amber' },
-      { kind: 'stale_stack', label: 'Stale stack', tone: 'purple' },
+      { kind: 'stale_stack', label: 'Stale workspaces', tone: 'purple' },
       { kind: 'working', label: 'Working', tone: 'blue' },
       { kind: 'quiet', label: 'Other workspaces', tone: 'gray' },
     ];

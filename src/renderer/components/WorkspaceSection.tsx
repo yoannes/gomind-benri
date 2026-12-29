@@ -97,7 +97,7 @@ const attentionOptions = [
   { kind: 'in_review', label: 'In review', tone: 'review' },
   { kind: 'needs_input', label: 'Needs input', tone: 'warn' },
   { kind: 'idle_forgotten', label: 'Idle / Forgotten', tone: 'warn' },
-  { kind: 'stale_stack', label: 'Stale stack', tone: 'purple' },
+  { kind: 'stale_stack', label: 'Stale', tone: 'purple' },
   { kind: 'working', label: 'Working', tone: '' },
 ] as const;
 

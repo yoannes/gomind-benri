@@ -205,7 +205,7 @@ Optional agent launch
 
 Dashboard
 - attention.idleAfterMinutes sets the inactivity threshold in minutes, from 1 to 1440. Keep 15 unless documented.
-- attention.staleStackStatuses lists actual statuses where running dev containers should be flagged if no agent is working.
+- attention.staleStackStatuses lists task statuses that mark a workspace stale when no agent or Autopilot is working. Include values from gomind.statuses.done even for projects without containers. Other listed statuses require a running container.
 - attention.hideUnlinkedStatuses hides additional open statuses from No workspace. Keep [] unless the project specifies exclusions. Terminal and unmapped statuses are already excluded.
 - attention.defaultGroupBy chooses the initial grouping by attention, assignee or status. Use none for a flat list.`;
 

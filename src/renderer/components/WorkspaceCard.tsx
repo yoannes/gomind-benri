@@ -54,6 +54,7 @@ import { sessionTitle, standaloneAgents } from '../workspace-sessions';
 import { PullRequestChip } from './PullRequestChip';
 import { SharedActivityButton } from './SharedActivity';
 import { ContainerHealthBadge, TaskPriorityBadge } from './StatusBadge';
+import { workspaceRemovalTitle } from './use-workspace-removal';
 
 interface Props {
   ref?: Ref<HTMLElement>;
@@ -516,7 +517,7 @@ export function WorkspaceCard({
   };
 
   const isIdleForgotten = attention?.kind === 'idle_forgotten';
-  const isStaleStack = attention?.kind === 'stale_stack';
+  const stale = attention?.kind === 'stale_stack' ? attention : null;
 
   const linkedContainers = workspace.linkedContainerIds
     .map((id) => containersById.get(id))
@@ -757,10 +758,10 @@ export function WorkspaceCard({
               : 'No agent'}
           </span>
         )}
-        {isStaleStack && (
-          <span className="badge badge-purple" title={attention?.reason ?? 'Stale containers'}>
+        {stale && (
+          <span className="badge badge-purple" title={stale.reason}>
             <AlertTriangle size={11} />
-            Stale stack
+            {stale.runningContainers > 0 ? 'Stale stack' : 'Stale workspace'}
           </span>
         )}
         <AutopilotWorkspacePill autopilot={workspace.autopilot} onOpen={onOpenAutopilot} />
@@ -884,15 +885,13 @@ export function WorkspaceCard({
             {onRemoveWorkspace && (
               <button
                 type="button"
-                className={`workspace-remove-btn${isStaleStack ? ' stale' : ''}`}
+                className={`workspace-remove-btn${stale ? ' stale' : ''}`}
                 onClick={onRemoveWorkspace}
                 aria-label={`Remove workspace ${workspace.name}`}
-                title={
-                  isStaleStack ? 'Remove workspace and keep containers running' : 'Remove workspace'
-                }
+                title={workspaceRemovalTitle(attention)}
               >
                 <Trash2 size={13} />
-                {isStaleStack && <span>Remove</span>}
+                {stale && <span>Remove</span>}
               </button>
             )}
           </div>

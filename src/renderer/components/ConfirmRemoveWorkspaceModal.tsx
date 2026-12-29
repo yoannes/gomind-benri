@@ -128,7 +128,7 @@ function ImpactNotices({ summary }: { summary: ReturnType<typeof summarizeWorksp
           <AlertTriangle size={14} />
           <span>
             <strong>{containerLabel}</strong> attached to this workspace. Removing the worktree
-            leaves containers running.
+            won’t stop or delete containers.
           </span>
         </div>
       )}

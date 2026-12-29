@@ -16,6 +16,7 @@ import type { GomindAuthStatus, ProjectConfig, ProjectTasksSnapshot } from '../.
 import { formatIdleDuration } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
 import { TaskChat } from './TaskChat';
+import { workspaceRemovalTitle } from './use-workspace-removal';
 import { WorkspaceCode } from './WorkspaceCode';
 import { WorkspaceTask } from './WorkspaceTask';
 import './workspace-overview.css';
@@ -45,7 +46,6 @@ function OverviewActions({
   current,
 }: Pick<Props, 'onLaunch' | 'onRemove' | 'relayConnected' | 'removing' | 'current'>) {
   if (!onLaunch && !onRemove && !removing) return null;
-  const isStaleStack = current.attention.kind === 'stale_stack';
   return (
     <div className="overview-actions">
       {onLaunch && (
@@ -74,9 +74,7 @@ function OverviewActions({
             className="btn btn-danger"
             onClick={onRemove}
             aria-label={`Remove workspace ${current.workspace.name}`}
-            title={
-              isStaleStack ? 'Remove workspace and keep containers running' : 'Remove workspace'
-            }
+            title={workspaceRemovalTitle(current.attention)}
           >
             <Trash2 size={14} /> Remove
           </button>
