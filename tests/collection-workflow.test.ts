@@ -187,6 +187,29 @@ describe('collection-specific workflows', () => {
     expect(service.getSnapshot(project).tasks).toEqual([]);
   });
 
+  for (const step of ['recall', 'update']) {
+    it(`keeps a pending status edit with its original account when sign-in changes during ${step}`, async () => {
+      const { service, project, user, callTool, writes } = setup('false');
+      await service.syncProject(project);
+      callTool.mockImplementation(async (_id, tool) => {
+        if (tool === step && user.id === 'one') {
+          user.id = 'two';
+          service.syncSchedules();
+          await service.syncProject(project);
+        }
+        return { parsed: { facts } };
+      });
+      const result = await service.updateTaskStatus(project, {
+        projectId: project.id,
+        taskId: request.taskId,
+        newStatus: 'En cours',
+      });
+      expect(result).toMatchObject({ ok: false, task: null });
+      expect(writes()).toHaveLength(step === 'recall' ? 0 : 1);
+      expect(service.getSnapshot(project).tasks[0]?.status).toBe('À faire');
+    });
+  }
+
   it('uses configured comment numbering, predicates and original task subject on write', async () => {
     const { service, project, writes } = setup(`${mapping}"thread:{id}/{index}"`);
     await service.syncProject(project);

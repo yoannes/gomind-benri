@@ -881,6 +881,7 @@ export class GomindTasksService {
     taskSubject: string,
     newStatus: string,
     author: string,
+    checkCurrent: () => void,
     expected?: GomindTaskInfo
   ) {
     const collection = config.gomind.collection;
@@ -899,6 +900,7 @@ export class GomindTasksService {
       },
       project.gomind?.mcpUrl
     );
+    checkCurrent();
     const freshFacts = normalizeRecalledFacts(freshRes.parsed).filter(
       (f) => f.subject === taskSubject
     );
@@ -940,6 +942,7 @@ export class GomindTasksService {
 
       const changePred = config.gomind.writes.changeStatusPredicate;
       if (changePred) {
+        checkCurrent();
         await this.gomindAuth.callTool(
           project.id,
           'remember',
@@ -958,6 +961,7 @@ export class GomindTasksService {
         );
       }
 
+      checkCurrent();
       await this.writeUpdatedDate(project, config, taskSubject, updatedFact);
     }
   }
@@ -977,7 +981,17 @@ export class GomindTasksService {
     }
 
     try {
+      const scope = this.scopeFor(project);
       const taskSubject = this.syncedTask(project, config, req.taskId).subject;
+      const checkCurrent = () => {
+        if (
+          !this.getProjects().includes(project) ||
+          this.scopeFor(project) !== scope ||
+          this.syncedTask(project, config, req.taskId).subject !== taskSubject
+        ) {
+          throw new Error('The project, account or task changed. Sync tasks and try again.');
+        }
+      };
       if (
         expected &&
         (taskSubject !== expected.task.subject || !isDeepStrictEqual(config, expected.config))
@@ -989,10 +1003,20 @@ export class GomindTasksService {
       }
       const updatedAtPred = config.gomind.fields.updatedAt?.predicate;
       const author = await this.resolveAuthor(project, config, req.author);
-      await this.writeStatus(project, config, taskSubject, newStatus, author, expected?.task);
+      checkCurrent();
+      await this.writeStatus(
+        project,
+        config,
+        taskSubject,
+        newStatus,
+        author,
+        checkCurrent,
+        expected?.task
+      );
 
       let addedComment: GomindTaskComment | null = null;
       if (req.comment?.trim()) {
+        checkCurrent();
         const cRes = await this.addTaskComment(project, {
           projectId: project.id,
           taskId: req.taskId,
@@ -1002,6 +1026,7 @@ export class GomindTasksService {
         if (cRes.ok) addedComment = cRes.comment;
       }
 
+      checkCurrent();
       const today = todayYyyyMmDd();
       let updatedTask: GomindTaskInfo | null = null;
       const latestSnap = this.snapshots.get(project.id);
