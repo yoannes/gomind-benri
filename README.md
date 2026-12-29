@@ -220,19 +220,25 @@ workspaceCreate:
 
 This maps the ID to `webLogin` and the branch to `feature/webLogin`. The first capture group preserves the ID's case. Use `{id_lower}` or `{id_upper}` only where the project needs a case conversion. Benri uses the original subject for updates.
 
-- List custom phases under `gomind.statuses`. Omitted groups in an explicit mapping are empty. When omitted, `workspaceCreate.allowedStatuses` uses the mapped queued and active values and `attention.staleStackStatuses` uses the mapped terminal values. Explicit lists take precedence, including empty lists.
+- Map your collection's status names under `gomind.statuses`. Missing groups are empty, including when the whole mapping is absent. Benri uses the mapped queued and active values for `workspaceCreate.allowedStatuses` and the mapped terminal values for `attention.staleStackStatuses` unless you supply explicit lists. An empty list disables that behavior.
 - **Stale workspaces** groups workspaces whose task status appears in `attention.staleStackStatuses`. Statuses mapped to `gomind.statuses.done` qualify even without running containers. Other listed statuses require a running container. Active agents, Autopilot runs and requests for input take priority.
-- **No workspace** shows mapped open tasks without a matching checkout. Use `attention.hideUnlinkedStatuses` to hide additional statuses. For example, set it to `[qa]` if that phase is handled outside Benri. The setting is independent of container warnings.
-- With explicit `gomind.fields`, include the optional fields your project uses. Omitted or disabled optional mappings are skipped. Set `gomind.writes.changeStatusPredicate` only for compatible JSON history and map `updatedAt` only for a writable date. Version 1 workflows without a status mapping treat `backlog` and `todo` as queued. Configure any other queued phase explicitly.
+- **Tasks without a workspace** shows synced tasks with a status and no matching checkout. It excludes statuses in `gomind.statuses.done` and `attention.hideUnlinkedStatuses`. New GoMind statuses appear automatically. Map them to a lifecycle group to enable workflow actions such as workspace creation. If your workflow previously relied on built-in names, add those names to the appropriate groups.
+- With explicit `gomind.fields`, include the optional fields your project uses. Omitted or disabled optional mappings are skipped. Set `gomind.writes.changeStatusPredicate` only for compatible JSON history and map `updatedAt` only for a writable date.
 - Set `gomind.fields.comments` to `false` to disable comments. For linked records, set `comments.subjectPattern` to `null` for read-only access or a pattern such as `"thread:{id}/{index}"` to generate numbered subjects. The legacy pattern is `"comment:{id}-{index}"`. Set unsupported author, creation or backlink predicates to `false`.
 
 ## Create a workspace from a task
 
 In **Overview** or **Workspaces**, open **No workspace** and click **Create workspace** on an eligible task.
 
-Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with a `todo` status and lowercase branch names.
+Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with lowercase branch names.
 
 ```yaml
+gomind:
+  collection: board
+  statuses:
+    queued: [todo]
+    active: [in_progress]
+
 workspaceLink:
   namePattern: "{id}"
   branchPattern: "{id_lower}"

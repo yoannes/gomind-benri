@@ -73,11 +73,12 @@ gomind:
       authorPredicate: author
       createdAtPredicate: created_on
 
+  # Map exact status names from this collection. Unmapped names still appear in filters.
   statuses:
-    queued: [backlog, todo]
-    active: [in_progress]
-    review: [in_review, qa]
-    done: [done, canceled, duplicate]
+    queued: []
+    active: []
+    review: []
+    done: []
 
   writes:
     changeStatusPredicate: change_status
@@ -92,7 +93,7 @@ workspaceLink:
 workspaceCreate:
   enabled: true
   worktreeRoot: ../worktrees
-  allowedStatuses: [todo, in_progress]
+  allowedStatuses: [] # Omit this line to allow all mapped queued and active statuses.
   baseBranch: null
   statusAfterCreate: null
   skill:
@@ -104,8 +105,8 @@ workspaceCreate:
 
 attention:
   idleAfterMinutes: 15
-  staleStackStatuses: [qa, done, canceled, duplicate]
-  hideUnlinkedStatuses: [qa]
+  staleStackStatuses: [] # Omit this line to use all mapped terminal statuses.
+  hideUnlinkedStatuses: []
   defaultGroupBy: attention
 `;
 }
@@ -254,14 +255,16 @@ export function matchTaskToWorkspace(
   return false;
 }
 
-function isOpenTask(task: GomindTaskInfo): boolean {
-  return task.lifecycle !== 'done' && task.lifecycle !== 'unknown';
-}
-
 export function canCreateTaskWorkspace(task: GomindTaskInfo, config: WorkflowConfig): boolean {
-  if (!config.workspaceCreate?.enabled || !isOpenTask(task)) return false;
+  if (!config.workspaceCreate?.enabled || task.lifecycle === 'done' || task.lifecycle === 'unknown')
+    return false;
   const current = task.status?.trim().toLowerCase();
   return config.workspaceCreate.allowedStatuses.some((status) => status.toLowerCase() === current);
+}
+
+function hiddenUnlinkedStatuses(config: WorkflowConfig) {
+  const hidden = [...config.gomind.statuses.done, ...config.attention.hideUnlinkedStatuses];
+  return new Set(hidden.map((status) => status.toLowerCase()));
 }
 
 export function getOpenTasksWithoutWorkspace(
@@ -269,11 +272,11 @@ export function getOpenTasksWithoutWorkspace(
   workspaces: WorkspaceLinkFields[],
   config: WorkflowConfig
 ): GomindTaskInfo[] {
-  const hidden = new Set(
-    config.attention.hideUnlinkedStatuses.map((status) => status.toLowerCase())
-  );
+  const hidden = hiddenUnlinkedStatuses(config);
   return tasks.filter((task) => {
-    if (!isOpenTask(task) || hidden.has(task.status?.trim().toLowerCase() ?? '')) return false;
+    // A synced status can be displayed before the workflow assigns it a lifecycle.
+    const status = task.status?.trim().toLowerCase();
+    if (!status || hidden.has(status) || task.lifecycle === 'done') return false;
     return !workspaces.some((workspace) => matchTaskToWorkspace(task, workspace, config));
   });
 }

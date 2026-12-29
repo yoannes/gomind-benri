@@ -10,6 +10,7 @@ import {
 } from '../electron/services/workflow-draft';
 import {
   buildDefaultWorkflowYaml,
+  canCreateTaskWorkspace,
   chooseWorkflowYaml,
   classifyWorkspaceAttention,
   extractLocalizedText,
@@ -22,6 +23,17 @@ import {
   matchTaskToWorkspace,
   parseWorkflowYaml,
 } from '../src/shared/workflow';
+
+const mappedWorkflow = `gomind:
+  collection: demo-tasks
+  statuses:
+    queued: [ready, todo]
+    active: [in_progress]
+    review: [in_review, qa]
+    done: [shipped, canceled]
+attention:
+  hideUnlinkedStatuses: [qa, external]
+  staleStackStatuses: [qa, shipped, canceled]`;
 
 describe('benri.yaml workflow parser & task matcher', () => {
   it('parses the default Linear/Gomind YAML template cleanly', () => {
@@ -98,13 +110,11 @@ describe('benri.yaml workflow parser & task matcher', () => {
     ).toBe(false);
   });
 
-  it('honors the example workflow’s hidden statuses and excludes tasks with any workspace link', () => {
-    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml());
+  it('shows unmapped GoMind names and excludes hidden, terminal, blank and linked tasks', () => {
+    const parsed = parseWorkflowYaml(mappedWorkflow);
     if (!parsed.ok) throw new Error('expected valid config');
     const config = parsed.config;
     config.workspaceLink.branchPattern = 'ticket-{id_lower}';
-    config.gomind.statuses.queued.push('ready');
-    config.gomind.statuses.done.push('shipped');
     const statuses = [
       'ready',
       'in_progress',
@@ -113,8 +123,10 @@ describe('benri.yaml workflow parser & task matcher', () => {
       'in_review',
       'shipped',
       'canceled',
-      'unknown',
+      'Needs_Design',
       'QA',
+      'External',
+      ' ',
     ];
     const tasks = buildTasksFromFactRows(
       statuses.map((status, index) => ({
@@ -132,19 +144,17 @@ describe('benri.yaml workflow parser & task matcher', () => {
       path: '/dev',
     };
 
-    expect(getOpenTasksWithoutWorkspace(tasks, [], config).map((task) => task.id)).toEqual([
-      'EX-5',
-      'EX-4',
-      'EX-2',
-      'EX-1',
-    ]);
+    const visible = getOpenTasksWithoutWorkspace(tasks, [], config);
+    expect(visible.map((task) => task.id)).toEqual(['EX-8', 'EX-5', 'EX-4', 'EX-2', 'EX-1']);
+    expect(visible[0]).toMatchObject({ status: 'Needs_Design', lifecycle: 'unknown' });
+    expect(canCreateTaskWorkspace(visible[0], config)).toBe(false);
     expect(getOpenTasksWithoutWorkspace(tasks, [workspace], config).map((task) => task.id)).toEqual(
-      ['EX-2', 'EX-1']
+      ['EX-8', 'EX-2', 'EX-1']
     );
   });
 
   it('classifies workspace attention buckets (needs_input, in_review, idle_forgotten, stale_stack, working)', () => {
-    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml('demo-tasks'));
+    const parsed = parseWorkflowYaml(mappedWorkflow);
     if (!parsed.ok) throw new Error('expected valid config');
     const cfg = parsed.config;
     const now = Date.parse('2026-12-13T15:00:00.000Z');
@@ -312,7 +322,7 @@ describe('benri.yaml workflow parser & task matcher', () => {
     expect(Array.isArray(decoded.facts)).toBe(true);
     expect(decoded.facts).toHaveLength(4);
 
-    const parsed = parseWorkflowYaml(buildDefaultWorkflowYaml('demo-tasks'));
+    const parsed = parseWorkflowYaml(mappedWorkflow);
     if (!parsed.ok) throw new Error('expected valid config');
 
     const tasks = buildTasksFromFactRows(

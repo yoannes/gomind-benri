@@ -19,6 +19,8 @@ import {
 } from '../src/shared/workflow';
 
 const minimal = 'version: 1\ngomind:\n  collection: demo\n';
+const mapped = `${minimal}  statuses: { queued: [todo], active: [in_progress], review: [in_review], done: [done] }
+`;
 const project: ProjectConfig = {
   id: 'p',
   name: 'Demo',
@@ -28,7 +30,7 @@ const project: ProjectConfig = {
   pollIntervalSec: 10,
   createdAt: '',
   updatedAt: 'v1',
-  workflowYaml: minimal,
+  workflowYaml: mapped,
 };
 const request = { projectId: 'p', taskId: 'EX-110' };
 const worktree = {
@@ -121,11 +123,11 @@ async function fixture(options: Partial<ProjectConfig> = {}, status = 'todo') {
 afterEach(() => mock.restore());
 
 describe('workspace creation workflow', () => {
-  it('keeps older workflows compatible and exposes the defaults in new workflows', () => {
+  it('only derives workspace and stale statuses from the workflow mapping', () => {
     const defaults = {
       enabled: true,
       worktreeRoot: '../worktrees',
-      allowedStatuses: ['todo', 'in_progress'],
+      allowedStatuses: [],
       baseBranch: null,
       statusAfterCreate: null,
       skill: {
@@ -136,8 +138,19 @@ describe('workspace creation workflow', () => {
         autoRun: false,
       },
     };
-    expect(parse(minimal).workspaceCreate).toEqual(defaults);
-    expect(parse(buildDefaultWorkflowYaml()).workspaceCreate).toEqual(defaults);
+    for (const yaml of [minimal, buildDefaultWorkflowYaml()]) {
+      const config = parse(yaml);
+      expect(config.gomind.statuses).toEqual({ queued: [], active: [], review: [], done: [] });
+      expect(config.workspaceCreate).toEqual(defaults);
+      expect(config.attention.staleStackStatuses).toEqual([]);
+      expect(config.attention.hideUnlinkedStatuses).toEqual([]);
+    }
+    expect(parse(mapped).workspaceCreate.allowedStatuses).toEqual(['todo', 'in_progress']);
+    expect(parse(mapped).attention.staleStackStatuses).toEqual(['done']);
+    const disabled = parse(`${mapped}workspaceCreate: { allowedStatuses: [] }
+attention: { staleStackStatuses: [] }`);
+    expect(disabled.workspaceCreate.allowedStatuses).toEqual([]);
+    expect(disabled.attention.staleStackStatuses).toEqual([]);
   });
 
   it('rejects malformed settings and unrecognized status transitions', () => {
@@ -210,6 +223,7 @@ describe('create a workspace from a task', () => {
       const yaml =
         minimal +
         [
+          '  statuses: { queued: [backlog], active: [in_progress] }',
           'workspaceLink:',
           '  branchPattern: feat/{id_lower}',
           '  namePattern: Ticket {id}',
@@ -232,7 +246,7 @@ describe('create a workspace from a task', () => {
       });
       await fs.writeFile(
         path.join(root, 'benri.yaml'),
-        `${minimal}workspaceCreate:\n  enabled: false`
+        `${mapped}workspaceCreate:\n  enabled: false`
       );
       expect((await f.service.create(request)).ok).toBe(false);
       expect(f.creates()).toHaveLength(1);
@@ -243,7 +257,7 @@ describe('create a workspace from a task', () => {
 
   it('applies a saved workflow that disables workspace creation', async () => {
     const f = await fixture({
-      workflowYaml: `${minimal}workspaceCreate:\n  enabled: false`,
+      workflowYaml: `${mapped}workspaceCreate:\n  enabled: false`,
     });
     assert(f.snap.config);
     expect(canCreateTaskWorkspace(f.snap.tasks[0], f.snap.config)).toBe(false);
@@ -270,7 +284,7 @@ describe('create a workspace from a task', () => {
     expect(review.creates()).toHaveLength(0);
 
     const explicit = await fixture(
-      { workflowYaml: `${minimal}workspaceCreate:\n  allowedStatuses: [todo]` },
+      { workflowYaml: `${mapped}workspaceCreate:\n  allowedStatuses: [todo]` },
       'in_progress'
     );
     assert(explicit.snap.config);
@@ -313,7 +327,7 @@ describe('create a workspace from a task', () => {
 
   it('surfaces a CLI failure, allows retry and never changes status on a lost reply', async () => {
     const f = await fixture({
-      workflowYaml: `${minimal}workspaceCreate:\n  statusAfterCreate: in_progress`,
+      workflowYaml: `${mapped}workspaceCreate:\n  statusAfterCreate: in_progress`,
     });
     f.state.refreshed = [];
     f.state.create = {
@@ -335,7 +349,7 @@ describe('create a workspace from a task', () => {
 
   it('preserves a concurrent task edit after a successful create', async () => {
     const f = await fixture({
-      workflowYaml: `${minimal}workspaceCreate:\n  statusAfterCreate: in_progress`,
+      workflowYaml: `${mapped}workspaceCreate:\n  statusAfterCreate: in_progress`,
     });
     f.pollProject.mockImplementationOnce(async () => {
       f.fact.object = 'done';
@@ -351,7 +365,7 @@ describe('create a workspace from a task', () => {
 
   it('does not update the task when the refreshed workspace differs from the receipt', async () => {
     const f = await fixture({
-      workflowYaml: `${minimal}workspaceCreate:\n  statusAfterCreate: in_progress`,
+      workflowYaml: `${mapped}workspaceCreate:\n  statusAfterCreate: in_progress`,
     });
     f.state.create = success('/work/other');
     expect(await f.service.create(request)).toMatchObject({

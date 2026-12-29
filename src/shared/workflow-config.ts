@@ -191,13 +191,12 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
 
 function parseStatuses(gomind: Record<string, unknown>): WorkflowConfig['gomind']['statuses'] {
   const statuses = asRecord(gomind.statuses);
-  // Only workflows omitting the entire mapping rely on the original v1 vocabulary.
-  const legacyStatuses = gomind.statuses === undefined;
-  const queued = asStringList(statuses.queued, legacyStatuses ? ['backlog', 'todo'] : []);
-  const active = asStringList(statuses.active, legacyStatuses ? ['in_progress'] : []);
-  const review = asStringList(statuses.review, legacyStatuses ? ['in_review', 'qa'] : []);
-  const done = asStringList(statuses.done, legacyStatuses ? ['done', 'canceled', 'duplicate'] : []);
-  return { queued, active, review, done };
+  return {
+    queued: asStringList(statuses.queued, []),
+    active: asStringList(statuses.active, []),
+    review: asStringList(statuses.review, []),
+    done: asStringList(statuses.done, []),
+  };
 }
 
 function parseTaskMapping(
@@ -281,8 +280,7 @@ function parseSkillOptions(raw: unknown): WorkflowConfig['workspaceCreate']['ski
 
 function parseCreationStatuses(
   create: Record<string, unknown>,
-  statuses: WorkflowConfig['gomind']['statuses'],
-  legacyStatuses: boolean
+  statuses: WorkflowConfig['gomind']['statuses']
 ) {
   const allowed = create.allowedStatuses;
   if (
@@ -303,9 +301,7 @@ function parseCreationStatuses(
       'workspaceCreate.statusAfterCreate must be a status in gomind.statuses.'
     );
   }
-  const defaultAllowed = legacyStatuses
-    ? ['todo', 'in_progress']
-    : uniqueStrings([...statuses.queued, ...statuses.active]);
+  const defaultAllowed = uniqueStrings([...statuses.queued, ...statuses.active]);
   return {
     statusAfterCreate,
     allowedStatuses: asStringList(allowed, defaultAllowed),
@@ -314,8 +310,7 @@ function parseCreationStatuses(
 
 function parseWorkspaceCreation(
   raw: unknown,
-  statuses: WorkflowConfig['gomind']['statuses'],
-  legacyStatuses: boolean
+  statuses: WorkflowConfig['gomind']['statuses']
 ): WorkflowConfig['workspaceCreate'] {
   const create = optionsMap(raw, 'workspaceCreate');
   // Older workflows included a provider and setup hook flag. Worktrees now use Git.
@@ -339,24 +334,20 @@ function parseWorkspaceCreation(
     enabled: create.enabled !== false,
     worktreeRoot,
     baseBranch: asString(create.baseBranch) || null,
-    ...parseCreationStatuses(create, statuses, legacyStatuses),
+    ...parseCreationStatuses(create, statuses),
     skill: parseSkillOptions(create.skill),
   };
 }
 
 function parseAttention(
   root: Record<string, unknown>,
-  done: string[],
-  legacyStatuses: boolean
+  done: string[]
 ): WorkflowConfig['attention'] {
   const attention = asRecord(root.attention);
   const rawIdle = Number(attention.idleAfterMinutes);
   const idleAfterMinutes =
     Number.isFinite(rawIdle) && rawIdle >= 1 ? Math.min(24 * 60, Math.round(rawIdle)) : 15;
-  const staleStackStatuses = asStringList(
-    attention.staleStackStatuses,
-    legacyStatuses ? ['qa', ...done] : [...done]
-  );
+  const staleStackStatuses = asStringList(attention.staleStackStatuses, [...done]);
   const hideUnlinkedStatuses = asStringList(attention.hideUnlinkedStatuses, []);
   const rawGroupBy = asString(attention.defaultGroupBy, 'attention');
   const defaultGroupBy: WorkspaceGroupBy =
@@ -382,7 +373,6 @@ function parseDocument(root: Record<string, unknown>, fallbackCollection?: strin
 
   const gomind = asRecord(root.gomind);
   const mapping = parseTaskMapping(gomind, fallbackCollection);
-  const legacyStatuses = gomind.statuses === undefined;
   const workspaceLink = asRecord(root.workspaceLink);
   const branchPattern = asString(workspaceLink.branchPattern, '{id_lower}') || '{id_lower}';
   const namePattern = asString(workspaceLink.namePattern, '{id}') || '{id}';
@@ -390,8 +380,8 @@ function parseDocument(root: Record<string, unknown>, fallbackCollection?: strin
     version: 1,
     gomind: mapping,
     workspaceLink: { branchPattern, namePattern },
-    workspaceCreate: parseWorkspaceCreation(root.workspaceCreate, mapping.statuses, legacyStatuses),
-    attention: parseAttention(root, mapping.statuses.done, legacyStatuses),
+    workspaceCreate: parseWorkspaceCreation(root.workspaceCreate, mapping.statuses),
+    attention: parseAttention(root, mapping.statuses.done),
     autopilot: parseAutopilotSection(root.autopilot),
   };
 }

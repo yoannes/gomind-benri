@@ -33,7 +33,11 @@ import {
   parseWorkflowYaml,
 } from '../src/shared/workflow';
 
-const yaml = 'version: 1\ngomind:\n  collection: demo\n';
+const yaml = `version: 1
+gomind:
+  collection: demo
+  statuses: { queued: [todo], active: [in_progress] }
+`;
 const request = { projectId: 'p', taskId: 'EX-110' };
 const directories: string[] = [];
 const reply = (stdout: string): ssh.ExecResult => ({
