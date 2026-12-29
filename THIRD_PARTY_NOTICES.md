@@ -23,3 +23,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+# Local speech-to-text (optional download)
+
+When you enable local dictation in Benri Settings, Benri downloads these third-party components on demand into your local application data directory:
+
+- **sherpa-onnx** (https://github.com/k2-fsa/sherpa-onnx) — Copyright (c) Xiaomi Corporation and contributors. Licensed under the Apache License, Version 2.0.
+- **NVIDIA Parakeet TDT 0.6B v3** (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) — Copyright (c) NVIDIA Corporation. Licensed under Creative Commons Attribution 4.0 International (CC-BY-4.0).

@@ -38,6 +38,7 @@ import {
 } from '../../shared/types';
 import { readAgentChoice, rememberAgentChoice } from '../workspace-preferences';
 import { type ChatAction, type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
+import { DictationButton } from './DictationButton';
 import { ProviderIcon } from './ProviderIcon';
 import { useInspectorStream } from './use-inspector-stream';
 import {
@@ -488,15 +489,29 @@ function NewProjectChatComposer({
                 )}
               </select>
             </div>
-            <button
-              type="submit"
-              className="btn btn-primary btn-icon"
-              disabled={!canSend}
-              aria-label="Start project chat"
-              title="Send (Enter)"
-            >
-              {submitting ? <LoaderCircle size={16} className="spin" /> : <ArrowUp size={17} />}
-            </button>
+            <div className="project-chat-actions-end">
+              <DictationButton
+                active={relayConnected}
+                disabled={!relayConnected || submitting}
+                onTranscript={(text) => {
+                  setError(null);
+                  setPrompt((prev) =>
+                    prev.trim().length > 0 ? `${prev.trimEnd()} ${text}` : text
+                  );
+                  inputRef.current?.focus();
+                }}
+                onError={setError}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary btn-icon"
+                disabled={!canSend}
+                aria-label="Start project chat"
+                title="Send (Enter)"
+              >
+                {submitting ? <LoaderCircle size={16} className="spin" /> : <ArrowUp size={17} />}
+              </button>
+            </div>
           </div>
         </div>
       </form>

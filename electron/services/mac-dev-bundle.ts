@@ -34,10 +34,13 @@ function upsertPlistString(plistXml: string, key: string, value: string): string
   return `${plistXml.slice(0, closeDictIndex)}${entry}${plistXml.slice(closeDictIndex)}`;
 }
 
+const MIC_USAGE_DESCRIPTION = 'Benri uses your microphone for local speech-to-text dictation.';
+
 export function patchMacInfoPlist(plistXml: string, appName: string, bundleId: string): string {
   let updated = upsertPlistString(plistXml, 'CFBundleDisplayName', appName);
   updated = upsertPlistString(updated, 'CFBundleName', appName);
-  return upsertPlistString(updated, 'CFBundleIdentifier', bundleId);
+  updated = upsertPlistString(updated, 'CFBundleIdentifier', bundleId);
+  return upsertPlistString(updated, 'NSMicrophoneUsageDescription', MIC_USAGE_DESCRIPTION);
 }
 
 export function resolveElectronAppDir(execPath: string): string | null {

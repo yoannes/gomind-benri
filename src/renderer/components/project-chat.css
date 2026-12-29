@@ -295,9 +295,15 @@
   font-size: 12px;
 }
 
+.project-chat-actions-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .project-chat-controls .btn-icon {
   border-radius: 50%;
-  margin-left: auto;
 }
 
 .project-chat-history {

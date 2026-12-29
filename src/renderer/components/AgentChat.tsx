@@ -11,7 +11,7 @@ import {
   Play,
   Square,
 } from 'lucide-react';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   type AgentInfo,
@@ -31,6 +31,7 @@ import { ChatTranscript, CopyButton } from './ChatTranscript';
 import { ClaudeLimitNotice } from './ClaudeLimitNotice';
 import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
 import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';
+import { DictationButton } from './DictationButton';
 import { McpPanel, type McpPanelHandle } from './McpPanel';
 import { useAgentTurn } from './use-agent-turn';
 import { useChatScroll } from './use-chat-scroll';
@@ -108,6 +109,27 @@ function providerName(provider: string | undefined) {
   return provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent';
 }
 
+function useComposerFocus(
+  input: RefObject<ChatComposerHandle | null>,
+  active: boolean,
+  writable: boolean,
+  sending: boolean
+) {
+  const wasSending = useRef(sending);
+
+  useLayoutEffect(() => {
+    if (active && writable) input.current?.focus();
+  }, [active, writable, input]);
+
+  useEffect(() => {
+    const finishedSend = wasSending.current && !sending;
+    wasSending.current = sending;
+    if (finishedSend && active && writable) {
+      input.current?.focus({ ifUnclaimed: true });
+    }
+  }, [active, writable, sending, input]);
+}
+
 export function AgentChat({
   projectId,
   agent,
@@ -145,6 +167,7 @@ export function AgentChat({
     candidates?: AccountLoginTarget[];
   } | null>(null);
   const [loadingSignIn, setLoadingSignIn] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const name = providerName(provider);
   const pending = entries.filter((entry) => entry.pending);
   const waiting = pending.length > 0;
@@ -167,12 +190,12 @@ export function AgentChat({
   const mcpSessionId = mcpTarget(agent, writable);
   const opensMcp = !!mcpSessionId && draft.text.trim() === MCP_COMMAND;
 
-  useLayoutEffect(() => {
-    if (active && writable) input.current?.focus();
-  }, [active, writable]);
+  const sending = Boolean(draft.sending);
+  useComposerFocus(input, active, writable, sending);
 
   const submit = async () => {
     if (!ready || !sessionId) return;
+    setVoiceError(null);
     if (opensMcp) {
       onDraft({ type: 'edit', text: '' });
       mcpPanel.current?.open();
@@ -209,6 +232,11 @@ export function AgentChat({
     input.current?.insertQuote(text);
   };
 
+  const insertDictation = (text: string) => {
+    setVoiceError(null);
+    input.current?.insertText(text);
+  };
+
   const openQuickSignIn = async () => {
     if (!providerKind || loadingSignIn) return;
     setLoadingSignIn(true);
@@ -224,6 +252,7 @@ export function AgentChat({
   };
 
   function renderComposer() {
+    const composerError = draft.error || voiceError;
     const showSignIn = Boolean(providerKind && needsAccountSignIn(draft.error));
     return (
       <form
@@ -234,6 +263,7 @@ export function AgentChat({
         }}
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) {
+            if (sending) return;
             event.preventDefault();
             input.current?.focus();
           }
@@ -246,13 +276,16 @@ export function AgentChat({
           ariaLabel={`Message ${name}`}
           placeholder={waiting ? 'Queue a follow-up…' : `Message ${name}…`}
           readOnly={!!draft.sending}
-          onChange={(text, doc) => onDraft({ type: 'edit', text, doc })}
+          onChange={(text, doc) => {
+            if (voiceError) setVoiceError(null);
+            onDraft({ type: 'edit', text, doc });
+          }}
           onSubmit={() => void submit()}
         />
-        {draft.error && (
+        {composerError && (
           <div className="chat-notice chat-failed" role="alert">
             <CircleAlert size={14} />
-            <span>{draft.error}</span>
+            <span>{composerError}</span>
             {showSignIn && (
               <button
                 type="button"
@@ -290,6 +323,12 @@ export function AgentChat({
           {draft.sending ? 'Sending…' : 'Shift + Enter for a new line'}
         </span>
         {renderMcpPanel()}
+        <DictationButton
+          active={active}
+          disabled={!connected || Boolean(draft.sending)}
+          onTranscript={insertDictation}
+          onError={setVoiceError}
+        />
         <button
           type="submit"
           className="chat-send"

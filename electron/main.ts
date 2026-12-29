@@ -9,6 +9,7 @@ import {
   nativeTheme,
   safeStorage,
   shell,
+  systemPreferences,
 } from 'electron';
 import type {
   AutopilotResumeRequest,
@@ -52,6 +53,7 @@ import type {
   WorkspaceSkillRequest,
   WorkspaceTerminalCreateRequest,
 } from '../src/shared/types';
+import type { VoiceStatus } from '../src/shared/voice';
 import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
 import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
@@ -89,6 +91,7 @@ import { listTailscalePeers } from './services/tailscale';
 import { TaskChatService } from './services/task-chat';
 import { TaskChatStore } from './services/task-chat-store';
 import { TaskWorkspaceService } from './services/task-workspace';
+import { VoiceService } from './services/voice';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
 import { readRepoWorkflow } from './services/workflow-file';
 import { isWorkspaceCommitPage } from './services/workspace-git';
@@ -106,6 +109,7 @@ let gomindTasks: GomindTasksService;
 let taskChat: TaskChatService;
 let projectChats: ProjectChatService;
 let codeRules: CodeRulesService;
+let voiceService: VoiceService;
 // The main window has a single foreground workspace overview.
 let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
 let teammateRead: { id: string; controller: AbortController } | null = null;
@@ -151,6 +155,19 @@ function broadcastAccountLoginEvent(event: AccountLoginEvent): void {
   }
 }
 
+function broadcastVoiceStatus(status: VoiceStatus): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('voice:status-update', status);
+  }
+}
+
+function isAllowedSessionPermission(permission: string, mediaTypes?: readonly string[]): boolean {
+  if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') return true;
+  if (permission !== 'media') return false;
+  if (!mediaTypes || mediaTypes.length === 0) return true;
+  return mediaTypes.every((type) => type === 'audio');
+}
+
 function rendererUrl() {
   if (!app.isPackaged && process.env.BENRI_DEV === '1') {
     return new URL(process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173').href;
@@ -181,6 +198,21 @@ function openMainWindow(): void {
   });
 
   // Wait for the renderer's first paint with the saved palette.
+  const windowSession = mainWindow.webContents.session;
+  windowSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    if (!webContents || webContents !== mainWindow?.webContents) return false;
+    if (webContents.mainFrame.url !== rendererUrl()) return false;
+    const mediaTypes =
+      details.mediaType && details.mediaType !== 'unknown' ? [details.mediaType] : undefined;
+    return isAllowedSessionPermission(permission, mediaTypes);
+  });
+  windowSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const trusted =
+      webContents === mainWindow?.webContents && webContents.mainFrame.url === rendererUrl();
+    const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined;
+    callback(trusted && isAllowedSessionPermission(permission, mediaTypes));
+  });
+
   mainWindow.once('ready-to-show', () => mainWindow?.show());
   void mainWindow.loadURL(rendererUrl());
 
@@ -208,6 +240,7 @@ function applyAutoRefresh(): void {
 
 function stopServices(): void {
   codeRules?.clear();
+  voiceService?.stop();
   github?.stop();
   monitor?.stop();
   gomindTasks?.stop();
@@ -1677,6 +1710,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
     taskWorkspaces.runSkill(request)
   );
   registerAutopilotIpcHandlers();
+  registerVoiceIpcHandlers();
 
   ipcMain.handle('shell:open-external', async (_event, url: string) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
@@ -1684,6 +1718,69 @@ function registerIpcHandlers(history: TaskChatStore): void {
       return { ok: true };
     }
     return { ok: false };
+  });
+}
+
+function registerVoiceIpcHandlers(): void {
+  ipcMain.handle('voice:status', (event) => {
+    if (!isAuthorizedFrame(event)) {
+      return {
+        supported: false,
+        installed: false,
+        downloading: false,
+        progress: null,
+        error: 'Unauthorized request.',
+        model: voiceService.getStatus().model,
+      };
+    }
+    return voiceService.getStatus();
+  });
+
+  ipcMain.handle('voice:download', (event) => {
+    if (!isAuthorizedFrame(event)) {
+      return { ok: false, status: voiceService.getStatus(), error: 'Unauthorized request.' };
+    }
+    return voiceService.download();
+  });
+
+  ipcMain.handle('voice:cancel-download', (event) => {
+    if (!isAuthorizedFrame(event)) {
+      return { ok: false, status: voiceService.getStatus(), error: 'Unauthorized request.' };
+    }
+    return voiceService.cancelDownload();
+  });
+
+  ipcMain.handle('voice:remove', (event) => {
+    if (!isAuthorizedFrame(event)) {
+      return { ok: false, status: voiceService.getStatus(), error: 'Unauthorized request.' };
+    }
+    return voiceService.remove();
+  });
+
+  ipcMain.handle('voice:request-mic-access', async (event) => {
+    if (!isAuthorizedFrame(event)) {
+      return { granted: false, status: 'denied' };
+    }
+    if (process.platform !== 'darwin') {
+      return { granted: true, status: 'granted' };
+    }
+    const current = systemPreferences.getMediaAccessStatus('microphone');
+    if (current === 'granted') return { granted: true, status: current };
+    if (current === 'denied' || current === 'restricted') {
+      return { granted: false, status: current };
+    }
+    const granted = await systemPreferences.askForMediaAccess('microphone');
+    return { granted, status: systemPreferences.getMediaAccessStatus('microphone') };
+  });
+
+  ipcMain.handle('voice:transcribe', (event, pcm16: unknown, sampleRate: unknown) => {
+    if (!isAuthorizedFrame(event)) {
+      return { ok: false, error: 'Unauthorized request.' };
+    }
+    if (!(pcm16 instanceof Uint8Array) || typeof sampleRate !== 'number') {
+      return { ok: false, error: 'Invalid audio payload.' };
+    }
+    return voiceService.transcribe(pcm16, sampleRate);
   });
 }
 
@@ -1788,6 +1885,7 @@ function startApplication(): void {
     monitor.setAutopilotRunsProvider((projectId) => relayManager.listAutopilotRuns(projectId));
 
     github = new GitHubService(relayManager);
+    voiceService = new VoiceService(userDataDir, broadcastVoiceStatus);
     registerIpcHandlers(new TaskChatStore(userDataDir, cipher));
     openMainWindow();
     installAppUpdates();

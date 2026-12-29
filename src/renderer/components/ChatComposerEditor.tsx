@@ -6,9 +6,14 @@ import StarterKit from '@tiptap/starter-kit';
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import { quoteTextToNode, serializeChatDoc, textToChatDoc } from './chat-markdown';
 
+interface FocusOptions {
+  ifUnclaimed?: boolean;
+}
+
 export interface ChatComposerHandle {
-  focus: () => void;
+  focus: (options?: FocusOptions) => void;
   insertQuote: (text: string) => void;
+  insertText: (text: string) => void;
 }
 
 interface Props {
@@ -24,6 +29,45 @@ interface Props {
 
 function liveEditor(editor: Editor | null): Editor | null {
   return editor && !editor.isDestroyed ? editor : null;
+}
+
+function mountedDom(editor: Editor): HTMLElement | null {
+  try {
+    return editor.view.dom;
+  } catch {
+    return null;
+  }
+}
+
+function canRestoreFocus(dom: HTMLElement): boolean {
+  if (!dom.isConnected) return false;
+  const focused = document.activeElement;
+  const focusElsewhere =
+    focused &&
+    focused !== document.body &&
+    focused !== document.documentElement &&
+    !dom.contains(focused);
+  if (focusElsewhere) return false;
+  const selection = document.getSelection();
+  const hasExternalSelection =
+    selection &&
+    !selection.isCollapsed &&
+    selection.anchorNode &&
+    !dom.contains(selection.anchorNode);
+  return !hasExternalSelection;
+}
+
+function focusEditor(editor: Editor, options?: FocusOptions): boolean {
+  if (editor.isDestroyed || !editor.isEditable) return false;
+  const dom = mountedDom(editor);
+  if (options?.ifUnclaimed && (!dom || !canRestoreFocus(dom))) return false;
+  if (dom?.isConnected) {
+    editor.view.focus();
+    editor.commands.scrollIntoView();
+    return true;
+  }
+  editor.commands.focus();
+  return true;
 }
 
 function editorAttributes(ariaLabel: string, readOnly: boolean): Record<string, string> {
@@ -61,6 +105,21 @@ function insertQuoteBlock(editor: Editor, rawText: string) {
   tr.setSelection(TextSelection.create(tr.doc, cursorPos)).scrollIntoView();
   editor.view.dispatch(tr);
   editor.commands.focus();
+}
+
+function insertPlainText(editor: Editor, rawText: string) {
+  if (editor.isDestroyed) return;
+  const text = rawText.trim();
+  if (!text) return;
+  const { state } = editor;
+  const { $from } = state.selection;
+  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, '\uFFFC');
+  const needsSpace = before.length > 0 && !/\s$/.test(before);
+  editor
+    .chain()
+    .focus()
+    .insertContent(needsSpace ? ` ${text}` : text)
+    .run();
 }
 
 function handleShiftEnter(editor: Editor): boolean {
@@ -132,7 +191,7 @@ export function ChatComposerEditor({
   const onSubmitRef = useRef(onSubmit);
   onSubmitRef.current = onSubmit;
   const editorRef = useRef<Editor | null>(null);
-  const pendingFocusRef = useRef(false);
+  const pendingFocusRef = useRef<FocusOptions | null>(null);
   const lastEmitted = useRef<{ text: string; doc?: JSONContent }>({ text: value, doc });
 
   const extensions = useMemo(
@@ -177,29 +236,26 @@ export function ChatComposerEditor({
   useImperativeHandle(
     ref,
     () => ({
-      focus: () => {
+      focus: (options?: FocusOptions) => {
         const active = liveEditor(editor);
         if (active) {
-          pendingFocusRef.current = false;
-          active.commands.focus();
+          pendingFocusRef.current = null;
+          focusEditor(active, options);
         } else {
-          pendingFocusRef.current = true;
+          pendingFocusRef.current = options ?? {};
         }
       },
       insertQuote: (text: string) => {
         const active = liveEditor(editor);
         if (active?.isEditable) insertQuoteBlock(active, text);
       },
+      insertText: (text: string) => {
+        const active = liveEditor(editor);
+        if (active?.isEditable) insertPlainText(active, text);
+      },
     }),
     [editor]
   );
-
-  useEffect(() => {
-    const active = liveEditor(editor);
-    if (!active || !pendingFocusRef.current) return;
-    pendingFocusRef.current = false;
-    active.commands.focus();
-  }, [editor]);
 
   useEffect(() => {
     const active = liveEditor(editor);
@@ -225,6 +281,18 @@ export function ChatComposerEditor({
     if (!active) return;
     syncEditorContent(active, value, doc, lastEmitted);
   }, [editor, value, doc]);
+
+  useEffect(() => {
+    const active = liveEditor(editor);
+    const pending = pendingFocusRef.current;
+    if (!active || !pending) return;
+    pendingFocusRef.current = null;
+    // Defer past React StrictMode's child unmount/remount of EditorContent, which detaches and blurs the DOM.
+    const frame = requestAnimationFrame(() => {
+      focusEditor(active, pending);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editor]);
 
   const activeEditor = liveEditor(editor);
   if (!activeEditor) {

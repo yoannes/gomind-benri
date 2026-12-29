@@ -6,6 +6,7 @@ import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SetupTerminal } from './components/SetupTerminal';
 import { ThemeProvider } from './components/ThemeProvider';
+import { VoiceProvider } from './components/VoiceProvider';
 import { applyTheme } from './theme';
 import './themes.css';
 import './styles.css';
@@ -18,7 +19,9 @@ function windowContent(api: BenriWindowApi) {
   }
   return (
     <ThemeProvider>
-      <App />
+      <VoiceProvider>
+        <App />
+      </VoiceProvider>
     </ThemeProvider>
   );
 }

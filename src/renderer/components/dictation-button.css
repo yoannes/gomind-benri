@@ -1,0 +1,63 @@
+.dictation-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.dictation-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dictation-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dictation-btn:hover:not(:disabled) {
+  background: var(--gray-soft);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.dictation-recording {
+  padding: 0 10px;
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+}
+
+.dictation-recording:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 22%, transparent);
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.dictation-level {
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: center;
+  transition: transform 60ms linear;
+}
+
+.dictation-timer {
+  font-weight: 600;
+}

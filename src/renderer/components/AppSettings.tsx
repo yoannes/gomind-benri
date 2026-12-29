@@ -2,6 +2,7 @@ import { Check, Moon, Settings, Sun, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { THEMES, type Theme } from '../../shared/themes';
 import { useTheme } from '../theme';
+import { VoiceSettings } from './VoiceSettings';
 import './app-settings.css';
 
 function ThemePreview({ theme }: { theme: Theme }) {
@@ -120,6 +121,7 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
           <p role="alert">Couldn’t save this theme. It will apply until you close the window.</p>
         )}
       </fieldset>
+      <VoiceSettings />
     </dialog>
   );
 }

@@ -36,6 +36,12 @@ import type {
 } from './task-chat';
 import type { Theme } from './themes';
 import type { UsageSnapshot } from './usage';
+import type {
+  VoiceActionResult,
+  VoiceMicAccessResult,
+  VoiceStatus,
+  VoiceTranscribeResult,
+} from './voice';
 
 export type ConnectionType = 'ssh' | 'tailscale';
 
@@ -1154,4 +1160,11 @@ export interface BenriApi {
     agents?: string[];
     error: string | null;
   }>;
+  getVoiceStatus: () => Promise<VoiceStatus>;
+  downloadVoiceModel: () => Promise<VoiceActionResult>;
+  cancelVoiceDownload: () => Promise<VoiceActionResult>;
+  removeVoiceModel: () => Promise<VoiceActionResult>;
+  requestVoiceMicAccess: () => Promise<VoiceMicAccessResult>;
+  transcribeVoice: (pcm16: Uint8Array, sampleRate: number) => Promise<VoiceTranscribeResult>;
+  onVoiceStatus: (callback: (status: VoiceStatus) => void) => () => void;
 }

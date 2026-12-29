@@ -18,6 +18,7 @@ import type {
   TaskCommentAddRequest,
   TaskStatusUpdateRequest,
 } from '../src/shared/types';
+import type { VoiceStatus } from '../src/shared/voice';
 
 const api: BenriApi = {
   setWindowTheme: (id) => ipcRenderer.send('window:theme', id),
@@ -251,6 +252,21 @@ const api: BenriApi = {
   resumeAutopilot: (request) => ipcRenderer.invoke('autopilot:resume', request),
   archiveAutopilotRun: (projectId, runId) =>
     ipcRenderer.invoke('autopilot:archive', projectId, runId),
+  getVoiceStatus: () => ipcRenderer.invoke('voice:status'),
+  downloadVoiceModel: () => ipcRenderer.invoke('voice:download'),
+  cancelVoiceDownload: () => ipcRenderer.invoke('voice:cancel-download'),
+  removeVoiceModel: () => ipcRenderer.invoke('voice:remove'),
+  requestVoiceMicAccess: () => ipcRenderer.invoke('voice:request-mic-access'),
+  transcribeVoice: (pcm16, sampleRate) => ipcRenderer.invoke('voice:transcribe', pcm16, sampleRate),
+  onVoiceStatus: (callback: (status: VoiceStatus) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: VoiceStatus) => {
+      callback(status);
+    };
+    ipcRenderer.on('voice:status-update', listener);
+    return () => {
+      ipcRenderer.removeListener('voice:status-update', listener);
+    };
+  },
 };
 
 const setupTerminal: SetupTerminalApi = {
