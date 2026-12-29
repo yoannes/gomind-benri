@@ -1,5 +1,6 @@
 import { AlertTriangle, Brain, Clock, FolderGit2, Layers, RefreshCw, User } from 'lucide-react';
 import { githubPullUrl } from '../../shared/pull-request';
+import { taskStatusLabel } from '../../shared/task-status';
 import type { GomindTaskInfo } from '../../shared/types';
 import { findChildTasks, findParentTask } from '../../shared/workflow';
 import { formatTime } from '../format-time';
@@ -19,6 +20,7 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
     groupBy,
     setGroupBy,
   } = dashboard;
+  const fields = dashboard.tasksSnap?.config?.gomind.fields;
 
   return (
     <div className="section-header">
@@ -72,8 +74,8 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
           {(
             [
               ['attention', 'Attention'],
-              ['assignee', 'Assignee'],
-              ['status', 'Status'],
+              ['assignee', fields?.assignee?.label ?? 'Assignee'],
+              ['status', fields?.status.label ?? 'Status'],
               ['none', 'Flat'],
             ] as const
           ).map(([mode, label]) => (
@@ -160,6 +162,56 @@ function RootToggle({
   );
 }
 
+function AssigneeFilter({ dashboard }: { dashboard: Dashboard }) {
+  const {
+    tasksSnap,
+    selectedGomindUser,
+    assigneeFilter,
+    updateAssigneeFilter,
+    myWorkspacesCount,
+    otherAssignees,
+  } = dashboard;
+  const assigneeLabel = tasksSnap?.config?.gomind.fields.assignee?.label;
+
+  return (
+    <>
+      <span className="triage-sep" aria-hidden="true" />
+      <User size={12} style={{ color: 'var(--text-muted)' }} />
+      {selectedGomindUser && (
+        <button
+          type="button"
+          className={`filter-pill ${assigneeFilter === '__mine__' ? 'active' : ''}`}
+          onClick={() => updateAssigneeFilter((p) => (p === '__mine__' ? 'all' : '__mine__'))}
+          title={`Show workspaces assigned to ${selectedGomindUser.name || selectedGomindUser.email}`}
+        >
+          Mine <span className="pill-count">{myWorkspacesCount}</span>
+        </button>
+      )}
+      <select
+        className={`triage-status-select triage-assignee-select${
+          assigneeFilter !== 'all' && assigneeFilter !== '__mine__' ? ' active' : ''
+        }`}
+        aria-label={assigneeLabel ? `Filter by ${assigneeLabel}` : 'Filter by another assignee'}
+        value={assigneeFilter}
+        onChange={(e) => updateAssigneeFilter(e.target.value)}
+      >
+        <option value="all">{assigneeLabel && `${assigneeLabel} · `}Everyone</option>
+        {assigneeFilter === '__mine__' && (
+          <option value="__mine__" hidden>
+            Others
+          </option>
+        )}
+        {otherAssignees.map((person) => (
+          <option key={person} value={person}>
+            {person}
+          </option>
+        ))}
+        <option value="__unassigned__">Unassigned</option>
+      </select>
+    </>
+  );
+}
+
 function TaskFilters({ dashboard }: { dashboard: Dashboard }) {
   const {
     rootWorkspacesCount,
@@ -169,85 +221,39 @@ function TaskFilters({ dashboard }: { dashboard: Dashboard }) {
     availableStatuses,
     showRoot,
     toggleShowRoot,
-    assigneeFilter,
-    updateAssigneeFilter,
-    myWorkspacesCount,
-    otherAssignees,
-    statusFilter,
+    activeStatusFilter,
     setStatusFilter,
   } = dashboard;
+  const statusLabel = tasksSnap?.config?.gomind.fields.status.label;
+  const showAssignees =
+    tasksSnap?.configured && (selectedGomindUser || availableAssignees.length > 0);
+  const showStatuses = tasksSnap?.configured && availableStatuses.length > 0;
+  if (!rootWorkspacesCount && !showAssignees && !showStatuses) return null;
 
   return (
-    <>
-      {(rootWorkspacesCount > 0 ||
-        (tasksSnap?.configured &&
-          (selectedGomindUser ||
-            availableAssignees.length > 0 ||
-            availableStatuses.length > 0))) && (
-        <div className="triage-group">
-          <RootToggle
-            rootWorkspacesCount={rootWorkspacesCount}
-            showRoot={showRoot}
-            toggleShowRoot={toggleShowRoot}
-          />
-          {tasksSnap?.configured && (selectedGomindUser || availableAssignees.length > 0) && (
-            <>
-              <span className="triage-sep" aria-hidden="true" />
-              <User size={12} style={{ color: 'var(--text-muted)' }} />
-              {selectedGomindUser && (
-                <button
-                  type="button"
-                  className={`filter-pill ${assigneeFilter === '__mine__' ? 'active' : ''}`}
-                  onClick={() =>
-                    updateAssigneeFilter((p) => (p === '__mine__' ? 'all' : '__mine__'))
-                  }
-                  title={`Show workspaces assigned to ${selectedGomindUser.name || selectedGomindUser.email}`}
-                >
-                  Mine <span className="pill-count">{myWorkspacesCount}</span>
-                </button>
-              )}
-              <select
-                className={`triage-status-select triage-assignee-select${
-                  assigneeFilter !== 'all' && assigneeFilter !== '__mine__' ? ' active' : ''
-                }`}
-                aria-label="Filter by another assignee"
-                value={assigneeFilter === '__mine__' ? '__mine__' : assigneeFilter}
-                onChange={(e) => updateAssigneeFilter(e.target.value)}
-              >
-                <option value="all">Everyone</option>
-                {assigneeFilter === '__mine__' && (
-                  <option value="__mine__" hidden>
-                    Others
-                  </option>
-                )}
-                {otherAssignees.map((person) => (
-                  <option key={person} value={person}>
-                    {person}
-                  </option>
-                ))}
-                <option value="__unassigned__">Unassigned</option>
-              </select>
-            </>
-          )}
-
-          {tasksSnap?.configured && availableStatuses.length > 0 && (
-            <select
-              className="triage-status-select"
-              aria-label="Filter by Gomind task status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="all">All statuses</option>
-              {availableStatuses.map((st) => (
-                <option key={st} value={st}>
-                  {st.replace(/[-_]/g, ' ')}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+    <div className="triage-group">
+      <RootToggle
+        rootWorkspacesCount={rootWorkspacesCount}
+        showRoot={showRoot}
+        toggleShowRoot={toggleShowRoot}
+      />
+      {showAssignees && <AssigneeFilter dashboard={dashboard} />}
+      {showStatuses && (
+        <select
+          className="triage-status-select"
+          aria-label={`Filter by Gomind task ${statusLabel ?? 'status'}`}
+          value={activeStatusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="">{statusLabel ? `${statusLabel} · All` : 'All statuses'}</option>
+          {availableStatuses.map((status) => (
+            <option key={status} value={status}>
+              {taskStatusLabel(status, tasksSnap.config)}
+            </option>
+          ))}
+        </select>
       )}
-    </>
+    </div>
   );
 }
 
@@ -261,7 +267,7 @@ function EmptyWorkspaces({ dashboard }: { dashboard: Dashboard }) {
     search,
     attentionFilter,
     assigneeFilter,
-    statusFilter,
+    activeStatusFilter,
   } = dashboard;
   if (!snapshot?.connected && snapshot?.overallHealth !== 'loading') {
     return <div className="empty-state-box">Workspaces are unavailable while disconnected.</div>;
@@ -288,7 +294,7 @@ function EmptyWorkspaces({ dashboard }: { dashboard: Dashboard }) {
         <>
           No workspaces found
           {query ? ` matching "${search}"` : ''}
-          {attentionFilter !== 'all' || assigneeFilter !== 'all' || statusFilter !== 'all'
+          {attentionFilter !== 'all' || assigneeFilter !== 'all' || activeStatusFilter
             ? ' for the active filters'
             : ''}
           .
@@ -459,7 +465,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
       {groupedWorkspaces.map((group) => (
         <div key={group.key} className="workspace-group">
           {group.label && (
-            <div className="workspace-group-header">
+            <div className="workspace-group-header" data-group-by={dashboard.groupBy}>
               <Layers size={12} />
               <span>{group.label}</span>
               <span className={`badge badge-${group.tone}`}>{group.items.length}</span>

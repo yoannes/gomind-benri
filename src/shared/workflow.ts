@@ -268,7 +268,7 @@ export function canCreateTaskWorkspace(task: GomindTaskInfo, config: WorkflowCon
   return config.workspaceCreate.allowedStatuses.some((status) => status.toLowerCase() === current);
 }
 
-function hiddenUnlinkedStatuses(config: WorkflowConfig) {
+export function hiddenUnlinkedStatuses(config: WorkflowConfig) {
   const hidden = [...config.gomind.statuses.done, ...config.attention.hideUnlinkedStatuses];
   return new Set(hidden.map((status) => status.toLowerCase()));
 }

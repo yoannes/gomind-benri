@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { taskStatusLabel } from '../shared/task-status';
 import type {
   ContainerInfo,
   GomindAuthStatus,
@@ -11,13 +12,13 @@ import type {
   WorkspaceInfo,
 } from '../shared/types';
 import {
-  allConfiguredStatuses,
   classifyWorkspaceAttention,
   getOpenTasksWithoutWorkspace,
   matchesGomindUserAssignee,
   matchTaskToWorkspace,
   type WorkspaceAttentionInfo,
 } from '../shared/workflow';
+import { taskStatusOptions } from './task-status-options';
 
 function normWorkspacePath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
@@ -94,7 +95,7 @@ function groupByStatus(
   );
   const buckets = new Map<string, EnrichedWorkspace[]>();
   for (const item of filteredWorkspaces) {
-    const key = item.task?.status?.trim() || 'Unlinked';
+    const key = item.task?.status?.trim() ?? '';
     const list = buckets.get(key);
     if (list) list.push(item);
     else buckets.set(key, [item]);
@@ -102,8 +103,8 @@ function groupByStatus(
   const statusOrder = availableStatuses.map((s) => s.toLowerCase());
   return Array.from(buckets.entries())
     .sort(([a], [b]) => {
-      if (a === 'Unlinked') return 1;
-      if (b === 'Unlinked') return -1;
+      if (!a) return 1;
+      if (!b) return -1;
       const aReview = Number(!reviewStatuses.has(a.toLowerCase()));
       const bReview = Number(!reviewStatuses.has(b.toLowerCase()));
       if (aReview !== bReview) return aReview - bReview;
@@ -114,9 +115,9 @@ function groupByStatus(
       if (ib !== -1) return 1;
       return a.localeCompare(b);
     })
-    .map(([label, items]) => ({
-      key: label,
-      label: label.replace(/[-_]/g, ' '),
+    .map(([status, items]) => ({
+      key: status,
+      label: taskStatusLabel(status, tasksSnap?.config) || 'Unlinked',
       tone: 'gray' as const,
       items,
     }));
@@ -225,10 +226,19 @@ export function useWorkspaceList({
     return getOpenTasksWithoutWorkspace(tasksSnap.tasks, snapshot.workspaces, tasksSnap.config);
   }, [snapshot, tasksSnap]);
 
+  const availableStatuses = useMemo(() => {
+    if (!tasksSnap?.config) return [];
+    return taskStatusOptions(tasksSnap.config, tasksSnap.tasks, 'project').map(
+      ({ status }) => status
+    );
+  }, [tasksSnap]);
+  const activeStatusFilter =
+    availableStatuses.find((status) => status.toLowerCase() === statusFilter.toLowerCase()) ?? '';
+
   const matchesStatusAndQuery = useMemo(() => {
     return ({ workspace: ws, task }: EnrichedWorkspace) => {
-      if (statusFilter !== 'all') {
-        if ((task?.status ?? '').toLowerCase() !== statusFilter.toLowerCase()) return false;
+      if (activeStatusFilter) {
+        if (task?.status?.toLowerCase() !== activeStatusFilter.toLowerCase()) return false;
       }
       if (!query) return true;
       const hay = [
@@ -241,6 +251,7 @@ export function useWorkspaceList({
         task?.title,
         task?.assignee,
         task?.status,
+        taskStatusLabel(task?.status, tasksSnap?.config),
         task?.priority,
         ...ws.terminals.map(
           (t) => `${t.title} ${t.handle} ${t.agentIdentity ?? ''} ${t.agentState ?? ''}`
@@ -251,7 +262,7 @@ export function useWorkspaceList({
         .toLowerCase();
       return hay.includes(query);
     };
-  }, [statusFilter, query]);
+  }, [activeStatusFilter, query, tasksSnap?.config]);
 
   const attentionScopedWorkspaces = useMemo(() => {
     return enrichedWorkspaces.filter(
@@ -313,11 +324,6 @@ export function useWorkspaceList({
     );
   }, [availableAssignees, selectedGomindUser]);
 
-  const availableStatuses = useMemo(() => {
-    if (!tasksSnap?.config) return [];
-    return allConfiguredStatuses(tasksSnap.config);
-  }, [tasksSnap]);
-
   const filteredWorkspaces = useMemo(() => {
     if (attentionFilter === 'all') return attentionScopedWorkspaces;
     return attentionScopedWorkspaces.filter((item) => item.attention.kind === attentionFilter);
@@ -336,6 +342,7 @@ export function useWorkspaceList({
     rootWorkspacesCount,
     availableAssignees,
     availableStatuses,
+    activeStatusFilter,
     myWorkspacesCount,
     otherAssignees,
     enrichedWorkspaces,

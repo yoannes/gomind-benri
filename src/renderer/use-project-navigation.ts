@@ -77,7 +77,7 @@ export function useProjectNavigation(projects: ProjectConfig[]) {
   const [search, setSearch] = useState('');
   const [attentionFilter, setAttentionFilter] = useState<'all' | WorkspaceAttentionKind>('all');
   const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState('');
   const [showRoot, setShowRoot] = useState<boolean>(false);
 
   // Each click requests one jump, even if the same workspace was selected before.
@@ -93,7 +93,7 @@ export function useProjectNavigation(projects: ProjectConfig[]) {
     setAttentionFilter('all');
     setAssigneeFilter(id ? readSavedAssigneeFilter(id) : 'all');
     setShowRoot(id ? readSavedShowRoot(id) : false);
-    setStatusFilter('all');
+    setStatusFilter('');
   }, []);
 
   const selectedProject = useMemo(
@@ -115,7 +115,7 @@ export function useProjectNavigation(projects: ProjectConfig[]) {
     setSearch('');
     setAttentionFilter('all');
     setAssigneeFilter('all');
-    setStatusFilter('all');
+    setStatusFilter('');
     const includeRoot = selectedId === project.id ? showRoot : readSavedShowRoot(project.id);
     setShowRoot(includeRoot || isRootWorkspace(workspace, project));
   }

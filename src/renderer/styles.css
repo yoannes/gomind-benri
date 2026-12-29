@@ -1511,11 +1511,26 @@ label.account-row {
 }
 
 /* Mission Control Triage & Gomind Tasks */
+.section-header:has(.triage-header-actions) {
+  flex-wrap: wrap;
+}
+
 .triage-header-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.triage-header-actions .tabs {
+  max-width: 100%;
+}
+
+.triage-header-actions .tab-btn:not(:first-child, :last-child) {
+  overflow-wrap: anywhere;
 }
 
 .triage-bar {
@@ -1536,6 +1551,7 @@ label.account-row {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  max-width: 100%;
 }
 
 .triage-sep {
@@ -1596,6 +1612,7 @@ label.account-row {
 }
 
 .triage-status-select {
+  max-width: 100%;
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -1637,6 +1654,11 @@ label.account-row {
   letter-spacing: 0.04em;
   color: var(--text-secondary);
   padding: 0 2px;
+}
+
+.workspace-group-header[data-group-by="status"] {
+  text-transform: none;
+  overflow-wrap: anywhere;
 }
 
 .workspace-card.idle-warn {
