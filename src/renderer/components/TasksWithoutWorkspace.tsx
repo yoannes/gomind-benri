@@ -1,41 +1,110 @@
 import {
+  Brain,
   ChevronDown,
   CornerDownRight,
   Link2,
+  ListTodo,
   Loader2,
-  Play,
-  Plus,
   RefreshCw,
   Search,
   User,
-  X,
 } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from 'react';
+import { taskStatusLabel } from '../../shared/task-status';
 import type {
   GomindTaskInfo,
   GomindUserInfo,
-  ProjectConfig,
+  ProjectTasksSnapshot,
   WorkflowConfig,
 } from '../../shared/types';
 import {
   canCreateTaskWorkspace,
-  expandPattern,
   findParentTask,
   matchesGomindUserAssignee,
-  taskWorkspaceNames,
 } from '../../shared/workflow';
+import { formatTime } from '../format-time';
+import { CreateTaskWorkspace } from './CreateTaskWorkspace';
 import { TaskPriorityBadge } from './StatusBadge';
+import { TaskFieldLabel, TaskLabels } from './TaskFields';
 import type { WorkspaceCreation } from './use-workspace-creation';
 import './tasks-without-workspace.css';
 
+function TaskSync({ tasksSnap }: { tasksSnap: ProjectTasksSnapshot }) {
+  return (
+    <button
+      type="button"
+      className="btn btn-sm task-sync"
+      disabled={tasksSnap.syncing}
+      onClick={() => void window.benri.syncProjectTasks(tasksSnap.projectId)}
+      aria-label={
+        tasksSnap.syncing ? 'Syncing tasks…' : `Sync tasks from Gomind "${tasksSnap.collection}"`
+      }
+      title={
+        tasksSnap.fetchedAt
+          ? `Gomind "${tasksSnap.collection}" synced at ${formatTime(tasksSnap.fetchedAt)} (${tasksSnap.tasks.length} tasks)`
+          : `Sync tasks from Gomind "${tasksSnap.collection}"`
+      }
+    >
+      <RefreshCw size={11} className={tasksSnap.syncing ? 'spin' : ''} />
+      <Brain size={11} />
+      <span className="task-collection">
+        {tasksSnap.syncing ? 'Syncing tasks…' : tasksSnap.collection}
+      </span>
+      {!tasksSnap.syncing && `(${tasksSnap.tasks.length})`}
+    </button>
+  );
+}
+
+export function TaskActions({
+  toggleRef,
+  tasksSnap,
+  count,
+  pending,
+  overview,
+  expanded,
+  onToggle,
+}: {
+  toggleRef: Ref<HTMLButtonElement>;
+  tasksSnap: ProjectTasksSnapshot;
+  count: number;
+  pending: boolean;
+  overview: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const label = overview ? (expanded ? 'Show less' : 'View all') : 'No workspace';
+  return (
+    <div className="task-actions">
+      <TaskSync tasksSnap={tasksSnap} />
+      {count > 0 && (
+        <button
+          ref={toggleRef}
+          type="button"
+          className="btn btn-sm tasks-without-workspace"
+          aria-expanded={expanded}
+          aria-label={overview ? `${label} · No workspace ${count}` : undefined}
+          onClick={onToggle}
+        >
+          {pending && <Loader2 size={12} className="spin" />}
+          {label}
+          {!overview && <span className="pill-count">{count}</span>}
+          <ChevronDown size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface Props {
   tasks: GomindTaskInfo[];
-  allTasks?: GomindTaskInfo[];
+  allTasks: GomindTaskInfo[];
   user: GomindUserInfo | null;
-  project: ProjectConfig;
+  projectId: string;
   config: WorkflowConfig;
   creation: WorkspaceCreation;
   onChooseSkill: (task: GomindTaskInfo) => void;
+  actions: ReactNode;
+  expanded: boolean;
 }
 
 interface ListedTask {
@@ -80,115 +149,6 @@ function orderUnlinkedTasks(
   return out;
 }
 
-function statusLabel(status: string | null) {
-  return status?.replace(/[-_]/g, ' ');
-}
-
-function creationDetails(task: GomindTaskInfo, config: WorkflowConfig) {
-  const { name, branch } = taskWorkspaceNames(task.id, config);
-  const { statusAfterCreate, worktreeRoot } = config.workspaceCreate;
-  const details = ['Git', `${worktreeRoot.replace(/\/+$/, '')}/${name}`, branch];
-  if (statusAfterCreate) details.push(`Move to ${statusLabel(statusAfterCreate)}`);
-  return details;
-}
-
-function creationAction(pending: boolean, retry: boolean, skillName?: string) {
-  if (pending) return { action: 'Creating…', icon: Loader2 };
-  const action = skillName
-    ? `Create & run ${skillName}`
-    : retry
-      ? 'Retry creation'
-      : 'Create workspace';
-  return { action, icon: retry ? RefreshCw : skillName ? Play : Plus };
-}
-
-function CreateWorkspace({
-  task,
-  config,
-  creation,
-  onChooseSkill,
-}: {
-  task: GomindTaskInfo;
-  config: WorkflowConfig;
-  creation: WorkspaceCreation;
-  onChooseSkill: Props['onChooseSkill'];
-}) {
-  const menuId = useId();
-  const request = creation.requests.find((item) => item.taskId === task.id);
-  const pending = request && !request.result;
-  const failed = request?.result?.ok === false;
-  const { skill } = config.workspaceCreate;
-  const automatic =
-    skill.enabled && skill.autoRun && skill.default
-      ? {
-          name: skill.default,
-          arguments: expandPattern(skill.arguments, task.id),
-          agent: skill.agent,
-        }
-      : undefined;
-  const details = creationDetails(task, config);
-  const retry = failed;
-  const selected = retry ? request.skill : automatic;
-  if (selected) details.push(`${selected.agent} · ${selected.name} ${selected.arguments}`);
-  const disabled = pending || request?.result?.ok;
-  const { action, icon: Icon } = creationAction(Boolean(pending), retry, selected?.name);
-  return (
-    <>
-      <div className="task-create-actions">
-        <button
-          className="btn btn-sm task-workspace-create"
-          type="button"
-          disabled={disabled}
-          aria-label={`${action} for ${task.id}`}
-          title={details.join(' · ')}
-          onClick={() => void creation.create(task.id, selected)}
-        >
-          <Icon size={12} className={pending ? 'spin' : undefined} />
-          <span>{action}</span>
-        </button>
-        {skill.enabled && (
-          <>
-            <button
-              type="button"
-              className="btn btn-sm task-workspace-create task-create-options"
-              disabled={disabled}
-              popoverTarget={menuId}
-              title="Workspace options"
-              aria-label={`Workspace options for ${task.id}`}
-            >
-              <ChevronDown size={13} />
-            </button>
-            <div id={menuId} popover="auto" className="task-create-menu">
-              <button
-                type="button"
-                popoverTarget={menuId}
-                popoverTargetAction="hide"
-                onClick={() => void creation.create(task.id)}
-              >
-                <Plus size={13} /> Create workspace only
-              </button>
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.currentTarget.closest<HTMLElement>('.task-list-popover')?.hidePopover();
-                  onChooseSkill(task);
-                }}
-              >
-                <Play size={13} /> Create &amp; run skill…
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-      {request?.result && !request.result.ok && (
-        <div className="task-workspace-error" role="alert">
-          {request.result.error}
-        </div>
-      )}
-    </>
-  );
-}
-
 const NO_WORKSPACE_MINE_STORAGE_KEY = 'benri:noWorkspaceMine:v1';
 
 function readSavedNoWorkspaceMine(projectId: string): boolean {
@@ -220,49 +180,133 @@ function writeSavedNoWorkspaceMine(projectId: string, enabled: boolean): void {
   }
 }
 
-function TaskRow({
+function priorityRank(task: GomindTaskInfo) {
+  return task.priority && /^p\d+$/i.test(task.priority)
+    ? Number(task.priority.slice(1))
+    : Number.MAX_SAFE_INTEGER;
+}
+
+function matchesSearch(
+  task: GomindTaskInfo,
+  allTasks: GomindTaskInfo[],
+  query: string,
+  config: WorkflowConfig
+) {
+  if (!query) return true;
+  return [
+    task.id,
+    task.title,
+    task.description,
+    task.parentId,
+    findParentTask(task, allTasks)?.title,
+    task.assignee || 'Unassigned',
+    task.status,
+    taskStatusLabel(task.status, config),
+    task.status?.replace(/[-_]/g, ' '),
+    task.priority,
+    ...task.labels,
+    ...task.dependsOn,
+  ].some((field) => field?.toLowerCase().includes(query));
+}
+
+function TaskParent({ task, parent, nested, label }: ListedTask & { label?: string }) {
+  const id = parent?.id ?? task.parentId;
+  if (nested || !id) return null;
+  return (
+    <div className="task-list-parent">
+      <CornerDownRight size={12} />
+      <TaskFieldLabel label={label} />
+      <span className="mono">{id}</span>
+      {parent && parent.title !== id && <span>{parent.title}</span>}
+    </div>
+  );
+}
+
+function TaskMetadata({
+  task,
+  fields,
+  isMine,
+  expanded,
+}: {
+  task: GomindTaskInfo;
+  fields: WorkflowConfig['gomind']['fields'];
+  isMine: boolean;
+  expanded: boolean;
+}) {
+  return (
+    <>
+      <span className="task-meta-pill" title={task.assignee ?? undefined}>
+        <User size={12} />
+        <span>
+          <TaskFieldLabel label={fields.assignee?.label} />
+          {isMine && !expanded ? 'You' : task.assignee || 'Unassigned'}
+        </span>
+        {isMine && expanded && <span className="badge badge-blue">You</span>}
+      </span>
+      {task.dependsOn.length > 0 && (
+        <span className="task-dependencies">
+          <Link2 size={12} />
+          {fields.dependsOn?.label ?? 'Depends on'} {task.dependsOn.join(', ')}
+        </span>
+      )}
+      {expanded && <TaskLabels label={fields.labels?.label} labels={task.labels} />}
+    </>
+  );
+}
+
+function TaskCard({
   item,
+  isMine,
+  expanded,
   config,
   creation,
   onChooseSkill,
-}: {
+}: Pick<Props, 'config' | 'creation' | 'onChooseSkill' | 'expanded'> & {
   item: ListedTask;
-  config: WorkflowConfig;
-  creation: WorkspaceCreation;
-  onChooseSkill: Props['onChooseSkill'];
+  isMine: boolean;
 }) {
-  const { task, parent, nested } = item;
-  const parentId = parent?.id ?? task.parentId;
-  const parentTitle = parent && parent.title !== parent.id ? parent.title : null;
-  const parentLabel = parentId ? (parentTitle ? `${parentId} · ${parentTitle}` : parentId) : null;
+  const { task, nested } = item;
+  const { fields } = config.gomind;
+  const [details, setDetails] = useState(false);
+  const hasDetails = Boolean(
+    task.description || task.updatedAt || (!expanded && task.labels.length)
+  );
   return (
     <li className={nested ? 'task-list-child' : undefined}>
-      {nested && <CornerDownRight size={13} className="task-list-branch" aria-hidden="true" />}
-      <span className="mono workspace-key">{task.id}</span>
-      <div className="task-list-content">
-        {!nested && parentId && (
-          <div className="task-list-parent" title={`Subtask of ${parentLabel}`}>
-            <CornerDownRight size={11} />
-            <span className="mono">{parentId}</span>
-            {parentTitle && <span>{parentTitle}</span>}
-          </div>
-        )}
-        <strong>{task.title}</strong>
-        <div className="task-list-meta">
-          <span className={`task-state ${task.lifecycle}`}>{statusLabel(task.status)}</span>
-          <span>
-            <User size={12} />
-            {task.assignee || 'Unassigned'}
-          </span>
-          <TaskPriorityBadge priority={task.priority} />
-          {task.dependsOn.length > 0 && (
-            <span className="badge badge-gray" title={`Depends on ${task.dependsOn.join(', ')}`}>
-              <Link2 size={11} />
-              {task.dependsOn.join(', ')}
+      {nested && <CornerDownRight size={14} className="task-list-branch" aria-hidden="true" />}
+      <article className="task-card" aria-label={`Task ${task.id}`}>
+        <div className="task-card-heading">
+          <span className="workspace-key mono">{task.id}</span>
+          {task.title !== task.id && (
+            <h3 title={task.title}>
+              <TaskFieldLabel label={fields.title.label} />
+              {task.title}
+            </h3>
+          )}
+          <TaskPriorityBadge priority={task.priority} label={fields.priority?.label} />
+          <span className={`task-state ${task.lifecycle}`}>
+            <span>
+              <TaskFieldLabel label={fields.status.label} />
+              {taskStatusLabel(task.status, config)}
             </span>
+          </span>
+        </div>
+        <TaskParent {...item} label={fields.parent?.label} />
+        <div className="task-card-footer">
+          <TaskMetadata task={task} fields={fields} isMine={isMine} expanded={expanded} />
+          {hasDetails && (
+            <button
+              type="button"
+              className="workspace-details-toggle"
+              aria-label={`Details for ${task.id}`}
+              aria-expanded={details}
+              onClick={() => setDetails(!details)}
+            >
+              Details <ChevronDown size={12} />
+            </button>
           )}
           {canCreateTaskWorkspace(task, config) && (
-            <CreateWorkspace
+            <CreateTaskWorkspace
               task={task}
               config={config}
               creation={creation}
@@ -270,78 +314,150 @@ function TaskRow({
             />
           )}
         </div>
-      </div>
+        {details && hasDetails && (
+          <div className="task-card-details">
+            {task.description && (
+              <p>
+                <TaskFieldLabel label={fields.description?.label} />
+                {task.description}
+              </p>
+            )}
+            {!expanded && <TaskLabels label={fields.labels?.label} labels={task.labels} />}
+            {task.updatedAt && (
+              <span>
+                {fields.updatedAt?.label ?? 'Updated'} {task.updatedAt}
+              </span>
+            )}
+          </div>
+        )}
+      </article>
     </li>
   );
 }
 
-function TaskList({ tasks, allTasks, user, project, config, creation, onChooseSkill }: Props) {
-  const [search, setSearch] = useState('');
+function TaskSearch({
+  search,
+  fields,
+  onSearch,
+  count,
+}: {
+  search: string;
+  fields: WorkflowConfig['gomind']['fields'];
+  onSearch: (query: string) => void;
+  count: number;
+}) {
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    searchInput.current?.focus();
+    searchInput.current?.focus({ preventScroll: true });
   }, []);
-  const [mineOnly, setMineOnly] = useState(() => readSavedNoWorkspaceMine(project.id));
-  const toggleMine = () => {
-    setMineOnly((prev) => {
-      const next = !prev;
-      writeSavedNoWorkspaceMine(project.id, next);
-      return next;
-    });
-  };
-  const lookup = allTasks ?? tasks;
-  const query = search.trim().toLowerCase();
-  const mine = tasks.filter((task) => matchesGomindUserAssignee(task.assignee, user));
-  const visible = (mineOnly && user ? mine : tasks).filter((task) => {
-    if (!query) return true;
-    const parent = findParentTask(task, lookup);
-    const fields = [
-      task.id,
-      task.title,
-      task.parentId,
-      parent?.title,
-      task.assignee || 'Unassigned',
-      task.status,
-      statusLabel(task.status),
-      task.priority,
-    ];
-    return fields.some((field) => field?.toLowerCase().includes(query));
-  });
-  const listed = orderUnlinkedTasks(visible, lookup);
+  return (
+    <div className="task-list-filters">
+      <label className="search-box">
+        <Search size={14} />
+        <input
+          ref={searchInput}
+          type="search"
+          aria-label="Search tasks without a workspace"
+          placeholder={`Search tasks, ${fields.labels?.label ?? 'labels'} or ${fields.assignee?.label ?? 'assignees'}…`}
+          value={search}
+          onChange={(event) => onSearch(event.target.value)}
+        />
+      </label>
+      <span role="status">
+        {count} {count === 1 ? 'task' : 'tasks'}
+      </span>
+    </div>
+  );
+}
+
+export function TasksWithoutWorkspace({
+  tasks,
+  allTasks,
+  user,
+  projectId,
+  config,
+  creation,
+  onChooseSkill,
+  actions,
+  expanded,
+}: Props) {
+  const heading = useId();
+  const list = useRef<HTMLUListElement>(null);
+  function revealResults() {
+    list.current?.firstElementChild?.scrollIntoView({ block: 'nearest' });
+  }
+  const [search, setSearch] = useState('');
+  const [mineOnly, setMineOnly] = useState(() => readSavedNoWorkspaceMine(projectId));
+  const mine = new Set(tasks.filter((task) => matchesGomindUserAssignee(task.assignee, user)));
+  const query = expanded ? search.trim().toLowerCase() : '';
+  const visible = tasks.filter(
+    (task) => (!mineOnly || !user || mine.has(task)) && matchesSearch(task, allTasks, query, config)
+  );
+  // Preserve the collection's order for ties and non-numeric priorities.
+  visible.sort(
+    (a, b) => Number(mine.has(b)) - Number(mine.has(a)) || priorityRank(a) - priorityRank(b)
+  );
+  const listed = expanded
+    ? orderUnlinkedTasks(visible, allTasks)
+    : visible
+        .slice(0, 3)
+        .map((task) => ({ task, parent: findParentTask(task, allTasks), nested: false }));
 
   return (
-    <>
-      <div className="task-list-filters">
-        <label className="search-box">
-          <Search size={14} />
-          <input
-            ref={searchInput}
-            type="search"
-            aria-label="Search tasks without a workspace"
-            placeholder="Search tasks, status or assignee"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+    <section className="section task-section" aria-labelledby={heading}>
+      <div className="task-list-toolbar">
+        <div className="section-header">
+          <div className="triage-group">
+            <h2 className="section-title" id={heading}>
+              <ListTodo size={15} />
+              Tasks without a workspace ({tasks.length})
+            </h2>
+            {user && (
+              <button
+                type="button"
+                className={`filter-pill${mineOnly ? ' active' : ''}`}
+                aria-label={`Mine ${mine.size} · Tasks without a workspace`}
+                aria-pressed={mineOnly}
+                onClick={() => {
+                  revealResults();
+                  writeSavedNoWorkspaceMine(projectId, !mineOnly);
+                  setMineOnly(!mineOnly);
+                }}
+              >
+                Mine <span className="pill-count">{mine.size}</span>
+              </button>
+            )}
+          </div>
+          <div className="task-list-actions">{actions}</div>
+        </div>
+        {expanded && (
+          <TaskSearch
+            fields={config.gomind.fields}
+            search={search}
+            onSearch={(value) => {
+              revealResults();
+              setSearch(value);
+            }}
+            count={listed.length}
           />
-        </label>
-        {user && (
-          <button
-            type="button"
-            className={`filter-pill${mineOnly ? ' active' : ''}`}
-            aria-pressed={mineOnly}
-            onClick={toggleMine}
-          >
-            Mine <span className="pill-count">{mine.length}</span>
-          </button>
         )}
       </div>
       {listed.length === 0 ? (
-        <p role="status">No tasks match these filters.</p>
+        <div className="empty-state-box" role="status">
+          No tasks match these filters.
+        </div>
       ) : (
-        <ul key={`${mineOnly}-${query}`} aria-label="Matching Gomind tasks">
+        <ul
+          ref={list}
+          className={expanded ? 'task-list' : 'task-list task-preview'}
+          aria-label="Matching Gomind tasks"
+        >
           {listed.map((item) => (
-            <TaskRow
+            <TaskCard
               key={item.task.subject}
               item={item}
+              isMine={mine.has(item.task)}
+              expanded={expanded}
               config={config}
               creation={creation}
               onChooseSkill={onChooseSkill}
@@ -349,48 +465,6 @@ function TaskList({ tasks, allTasks, user, project, config, creation, onChooseSk
           ))}
         </ul>
       )}
-    </>
-  );
-}
-
-export function TasksWithoutWorkspace(props: Props) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
-
-  return (
-    <>
-      <button
-        type="button"
-        className="btn btn-sm tasks-without-workspace"
-        popoverTarget={id}
-        title="Open Gomind tasks without a workspace"
-      >
-        {props.creation.requests.some((request) => !request.result) && (
-          <Loader2 size={12} className="spin" />
-        )}
-        No workspace <span className="pill-count">{props.tasks.length}</span>
-        <ChevronDown size={12} />
-      </button>
-      <section
-        id={id}
-        className="task-list-popover"
-        popover="auto"
-        aria-labelledby={`${id}-heading`}
-        onToggle={(event) => setOpen(event.newState === 'open')}
-      >
-        <header>
-          <h3 id={`${id}-heading`}>Open tasks without a workspace</h3>
-          <button
-            type="button"
-            aria-label="Close task list"
-            popoverTarget={id}
-            popoverTargetAction="hide"
-          >
-            <X size={15} />
-          </button>
-        </header>
-        {open && <TaskList {...props} />}
-      </section>
-    </>
+    </section>
   );
 }

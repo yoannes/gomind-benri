@@ -240,7 +240,11 @@ Use `gomind.statusLabels` to give individual status values display names. Here B
 
 ## Create a workspace from a task
 
-In **Overview** or **Workspaces**, open **No workspace** and click **Create workspace** on an eligible task.
+The project **Overview** previews up to three open tasks without a workspace. Your assignments appear first, with numbered priorities ordered from P0 upward. **Mine** limits the cards to your assignments and remembers your choice for this project.
+
+To search tasks, select **View all** or open **No workspace** from the **Workspaces** tab.
+
+Click **Create workspace** on an eligible card. Once Benri finds the matching checkout, the task moves to the worktree list.
 
 Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with lowercase branch names.
 

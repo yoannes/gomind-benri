@@ -1,25 +1,22 @@
-import { AlertTriangle, Brain, Clock, FolderGit2, Layers, RefreshCw, User } from 'lucide-react';
+import { AlertTriangle, Clock, FolderGit2, Layers, User } from 'lucide-react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { githubPullUrl } from '../../shared/pull-request';
 import { taskStatusLabel } from '../../shared/task-status';
 import type { GomindTaskInfo } from '../../shared/types';
 import { findChildTasks, findParentTask } from '../../shared/workflow';
-import { formatTime } from '../format-time';
 import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import type { EnrichedWorkspace } from '../use-workspace-list';
-import { TasksWithoutWorkspace } from './TasksWithoutWorkspace';
+import { TaskActions, TasksWithoutWorkspace } from './TasksWithoutWorkspace';
 import { WorkspaceCard } from './WorkspaceCard';
 
-function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
-  const {
-    filteredWorkspaces,
-    tasksSnap,
-    tasksWithoutWorkspace,
-    selectedGomindUser,
-    workspaceCreation,
-    setSkillRun,
-    groupBy,
-    setGroupBy,
-  } = dashboard;
+function WorkspaceHeading({
+  dashboard,
+  taskActions,
+}: {
+  dashboard: Dashboard;
+  taskActions: ReactNode;
+}) {
+  const { filteredWorkspaces, groupBy, setGroupBy } = dashboard;
   const fields = dashboard.tasksSnap?.config?.gomind.fields;
 
   return (
@@ -30,45 +27,7 @@ function WorkspaceHeading({ dashboard, selectedProject }: ProjectViewProps) {
       </h2>
 
       <div className="triage-header-actions">
-        {tasksSnap?.configured && (
-          <div className="task-actions">
-            <button
-              type="button"
-              className="btn btn-sm task-sync"
-              disabled={tasksSnap.syncing}
-              onClick={() => void window.benri.syncProjectTasks(selectedProject.id)}
-              aria-label={
-                tasksSnap.syncing
-                  ? 'Syncing tasks…'
-                  : `Sync tasks from Gomind "${tasksSnap.collection}"`
-              }
-              title={
-                tasksSnap.fetchedAt
-                  ? `Gomind "${tasksSnap.collection}" synced at ${formatTime(tasksSnap.fetchedAt)} (${tasksSnap.tasks.length} tasks)`
-                  : `Sync tasks from Gomind "${tasksSnap.collection}"`
-              }
-            >
-              <RefreshCw size={11} className={tasksSnap.syncing ? 'spin' : ''} />
-              <Brain size={11} />
-              <span className="task-collection">
-                {tasksSnap.syncing ? 'Syncing tasks…' : tasksSnap.collection}
-              </span>
-              {!tasksSnap.syncing && `(${tasksSnap.tasks.length})`}
-            </button>
-            {tasksWithoutWorkspace.length > 0 && tasksSnap.config && (
-              <TasksWithoutWorkspace
-                key={`${selectedProject.id}:${selectedProject.updatedAt}`}
-                tasks={tasksWithoutWorkspace}
-                allTasks={tasksSnap.tasks}
-                user={selectedGomindUser}
-                project={selectedProject}
-                config={tasksSnap.config}
-                creation={workspaceCreation}
-                onChooseSkill={(task) => setSkillRun({ projectId: selectedProject.id, task })}
-              />
-            )}
-          </div>
-        )}
+        {taskActions}
 
         <fieldset className="tabs" aria-label="Group workspaces by">
           {(
@@ -305,56 +264,110 @@ function EmptyWorkspaces({ dashboard }: { dashboard: Dashboard }) {
 }
 
 export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProps) {
-  const { activeTab, allEnrichedWorkspaces, tasksSnap, setSettings, snapshot, filteredWorkspaces } =
-    dashboard;
+  const {
+    activeTab,
+    allEnrichedWorkspaces,
+    tasksSnap,
+    tasksWithoutWorkspace,
+    selectedGomindUser,
+    workspaceCreation,
+    setSkillRun,
+    setSettings,
+    snapshot,
+    filteredWorkspaces,
+  } = dashboard;
+  const [expandedTab, setExpandedTab] = useState<'overview' | 'workspaces' | null>(null);
+  const taskToggle = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (expandedTab || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    taskToggle.current?.focus({ preventScroll: true });
+    taskToggle.current?.scrollIntoView({ block: 'nearest' });
+  }, [expandedTab]);
+  if (activeTab !== 'overview' && activeTab !== 'workspaces') return null;
 
+  const overview = activeTab === 'overview';
+  const expanded = expandedTab === activeTab;
+  const showTasks =
+    tasksSnap?.configured && tasksWithoutWorkspace.length > 0 && (overview || expanded);
+  const taskList = showTasks &&
+    tasksSnap.config && {
+      allTasks: tasksSnap.tasks,
+      config: tasksSnap.config,
+    };
+  const taskActions = tasksSnap?.configured && (
+    <TaskActions
+      toggleRef={taskToggle}
+      tasksSnap={tasksSnap}
+      count={tasksWithoutWorkspace.length}
+      pending={workspaceCreation.requests.some((request) => !request.result)}
+      overview={overview}
+      expanded={expanded}
+      onToggle={() => {
+        restoreFocus.current = expanded;
+        setExpandedTab(expanded ? null : activeTab);
+      }}
+    />
+  );
   return (
     <>
-      {(activeTab === 'overview' || activeTab === 'workspaces') && (
-        <section className="section">
-          <WorkspaceHeading dashboard={dashboard} selectedProject={selectedProject} />
-
-          {/* Triage & Team Filter Bar */}
-          {allEnrichedWorkspaces.length > 0 && (
-            <div className="triage-bar">
-              <AttentionFilters dashboard={dashboard} />
-
-              <TaskFilters dashboard={dashboard} />
+      {tasksSnap?.error && (
+        <div className="banner banner-warn" role="alert">
+          <div className="banner-body">
+            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+            <div>
+              <div className="banner-title">Gomind tasks sync issue</div>
+              <div className="banner-detail">{tasksSnap.error}</div>
             </div>
-          )}
-
-          {tasksSnap?.error && (
-            <div className="banner banner-warn" style={{ marginBottom: 10 }}>
-              <div className="banner-body">
-                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
-                <div>
-                  <div className="banner-title">Gomind tasks sync issue</div>
-                  <div className="banner-detail">{tasksSnap.error}</div>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setSettings({ project: selectedProject, section: 'workflow' })}
-              >
-                Edit Workflow
-              </button>
-            </div>
-          )}
-
-          {!snapshot ? (
-            <div className="empty-state-box">Connecting to {selectedProject.serverAddress}...</div>
-          ) : filteredWorkspaces.length === 0 ? (
-            <EmptyWorkspaces dashboard={dashboard} />
-          ) : (
-            <WorkspaceGrid
-              key={selectedProject.id}
-              dashboard={dashboard}
-              selectedProject={selectedProject}
-            />
-          )}
-        </section>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setSettings({ project: selectedProject, section: 'workflow' })}
+          >
+            Edit Workflow
+          </button>
+        </div>
       )}
+
+      {taskList && (
+        <TasksWithoutWorkspace
+          key={`${selectedProject.id}:${selectedProject.updatedAt}`}
+          {...taskList}
+          tasks={tasksWithoutWorkspace}
+          user={selectedGomindUser}
+          projectId={selectedProject.id}
+          creation={workspaceCreation}
+          onChooseSkill={(task) => setSkillRun({ projectId: selectedProject.id, task })}
+          actions={taskActions}
+          expanded={expanded}
+        />
+      )}
+      <section className="section">
+        <WorkspaceHeading dashboard={dashboard} taskActions={!taskList && taskActions} />
+
+        {/* Triage & Team Filter Bar */}
+        {allEnrichedWorkspaces.length > 0 && (
+          <div className="triage-bar">
+            <AttentionFilters dashboard={dashboard} />
+
+            <TaskFilters dashboard={dashboard} />
+          </div>
+        )}
+
+        {!snapshot ? (
+          <div className="empty-state-box">Connecting to {selectedProject.serverAddress}...</div>
+        ) : filteredWorkspaces.length === 0 ? (
+          <EmptyWorkspaces dashboard={dashboard} />
+        ) : (
+          <WorkspaceGrid
+            key={selectedProject.id}
+            dashboard={dashboard}
+            selectedProject={selectedProject}
+          />
+        )}
+      </section>
     </>
   );
 }
