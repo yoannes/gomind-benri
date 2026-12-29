@@ -11,6 +11,7 @@ import {
   expandAutopilotArguments,
   hasTaskPlaceholders,
 } from '../../shared/autopilot';
+import { unresolvedDependencyNote } from '../../shared/task-status';
 import {
   type GomindTaskInfo,
   type ProjectConfig,
@@ -83,14 +84,6 @@ function matchDependencyWorkspace(
   );
 }
 
-function unresolvedDepNote(depId: string, depTask: GomindTaskInfo | undefined): string {
-  if (depTask?.lifecycle === 'done') {
-    return `${depTask.id} is already ${depTask.status ?? 'done'} (no active workspace).`;
-  }
-  const suffix = depTask?.status ? ` (${depTask.status})` : '';
-  return `${depId}${suffix} has no active workspace yet.`;
-}
-
 function resolveAutoDependencies(
   task: GomindTaskInfo | null | undefined,
   workspaces: WorkspaceInfo[],
@@ -111,7 +104,7 @@ function resolveAutoDependencies(
     if (matched) {
       if (!workspaceIds.includes(matched.id)) workspaceIds.push(matched.id);
     } else {
-      notes.push(unresolvedDepNote(depId, depTask));
+      notes.push(unresolvedDependencyNote(depId, depTask, config));
     }
   }
   return { workspaceIds, notes };

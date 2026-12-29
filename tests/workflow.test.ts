@@ -8,7 +8,9 @@ import {
   explainAgentFailure,
   extractYamlAndSummary,
 } from '../electron/services/workflow-draft';
+import { taskStatusLabel } from '../src/shared/task-status';
 import {
+  allConfiguredStatuses,
   buildDefaultWorkflowYaml,
   canCreateTaskWorkspace,
   chooseWorkflowYaml,
@@ -59,6 +61,140 @@ describe('benri.yaml workflow parser & task matcher', () => {
     expect(
       parseWorkflowYaml('version: 1\ngomind:\n  collection: c\n  taskIdPattern: "[unclosed"').ok
     ).toBe(false);
+  });
+
+  it('keeps field labels separate from GoMind predicates, locales and status values', () => {
+    const parsed = parseWorkflowYaml(`gomind:
+  collection: board
+  fields:
+    title: { predicate: summary, locale: ja, label: 件名 }
+    status: { predicate: phase, label: "  Delivery Stage  " }
+    assignee: { predicate: assigned_to, label: Owner }
+    labels: { predicate: tags, label: Topics }
+    dependsOn: { predicates: [needs, blocked_by], label: Prerequisites }
+    comments: { linkPredicate: note, label: Discussion }
+  statuses:
+    active: [in_progress]`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { fields } = parsed.config.gomind;
+    expect(fields.title).toEqual({ predicate: 'summary', locale: 'ja', label: '件名' });
+    expect(fields.status).toEqual({ predicate: 'phase', label: 'Delivery Stage' });
+    expect(fields.assignee).toEqual({ predicate: 'assigned_to', label: 'Owner' });
+    expect(fields.labels).toEqual({ predicate: 'tags', label: 'Topics' });
+    expect(fields.dependsOn).toEqual({
+      predicates: ['needs', 'blocked_by'],
+      label: 'Prerequisites',
+    });
+    expect(fields.comments).toMatchObject({ linkPredicate: 'note', label: 'Discussion' });
+    const subject = 'task:Item';
+    const [task] = buildTasksFromFactRows(
+      [
+        { ref: 'a', subject, predicate: 'summary', object: '{"ja":"見出し","en":"Title"}' },
+        { ref: 'b', subject, predicate: 'phase', object: 'in_progress' },
+        { ref: 'c', subject, predicate: 'Delivery Stage', object: 'other' },
+      ],
+      parsed.config
+    );
+    expect(task).toMatchObject({ title: '見出し', status: 'in_progress', lifecycle: 'active' });
+  });
+
+  it('keeps the existing field mappings when labels are absent, blank or disabled', () => {
+    const parsed = parseWorkflowYaml(`gomind:
+  collection: board
+  fields:
+    title: summary
+    status: { predicate: phase, label: " " }
+    priority: { predicate: rank, label: null }
+    updatedAt: { predicate: null, label: Edited }
+    dependsOn: { predicates: [], label: Needs }
+    comments: false`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.config.gomind.fields).toMatchObject({
+      title: { predicate: 'summary' },
+      status: { predicate: 'phase' },
+      priority: { predicate: 'rank' },
+      updatedAt: null,
+      dependsOn: null,
+      comments: null,
+    });
+    expect(parsed.config.gomind.fields.status.label).toBeUndefined();
+    expect(parsed.config.gomind.fields.priority?.label).toBeUndefined();
+  });
+
+  it('identifies the field with an invalid label', () => {
+    for (const label of ['42', '[Stage]', 'false', '"First\\nSecond"']) {
+      const result = parseWorkflowYaml(`gomind:
+  collection: board
+  fields:
+    status: { predicate: phase, label: ${label} }`);
+      expect(result).toEqual({
+        ok: false,
+        error: 'gomind.fields.status.label must be a single line of text.',
+      });
+    }
+  });
+
+  it('labels configured and observed statuses without changing GoMind values or workflow rules', () => {
+    const parsed = parseWorkflowYaml(`gomind:
+  collection: board
+  fields:
+    status: { predicate: phase, label: Stage }
+  statuses:
+    active: [In_Progress]
+    review: [qa]
+  statusLabels:
+    in_progress: "  In Progress  "
+    QA: QA
+    needs_design: デザイン待ち
+    label_only: Unused`);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { config } = parsed;
+    expect(config.gomind.fields.status.label).toBe('Stage');
+    expect(allConfiguredStatuses(config)).toEqual(['In_Progress', 'qa']);
+    expect(config.workspaceCreate.allowedStatuses).toEqual(['In_Progress']);
+    expect(taskStatusLabel('In_Progress', config)).toBe('In Progress');
+    expect(taskStatusLabel('qa', config)).toBe('QA');
+    const [task] = buildTasksFromFactRows(
+      [{ ref: 'a', subject: 'task:A', predicate: 'phase', object: 'needs_design' }],
+      config
+    );
+    expect(task).toMatchObject({ status: 'needs_design', lifecycle: 'unknown' });
+    expect(taskStatusLabel(task.status, config)).toBe('デザイン待ち');
+    expect(canCreateTaskWorkspace(task, config)).toBe(false);
+  });
+
+  it('preserves original status spelling for missing, empty and blank labels', () => {
+    for (const mapping of ['', 'null', '{}', '{Raw_Key: "  ", Other: null}']) {
+      const parsed = parseWorkflowYaml(`gomind:
+  collection: board
+  statusLabels: ${mapping}`);
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect(taskStatusLabel('Raw_Key', parsed.config)).toBe('Raw_Key');
+      expect(taskStatusLabel('Other', parsed.config)).toBe('Other');
+      expect(taskStatusLabel('constructor', parsed.config)).toBe('constructor');
+      expect(taskStatusLabel('__proto__', parsed.config)).toBe('__proto__');
+    }
+    const original = parseWorkflowYaml(mappedWorkflow);
+    if (!original.ok) throw new Error(original.error);
+    expect(taskStatusLabel('in_progress', original.config)).toBe('in_progress');
+  });
+
+  it('reports invalid status label mappings and ambiguous status names', () => {
+    for (const mapping of [
+      '[ready]',
+      'Ready',
+      '{" ": Ready}',
+      '{ready: 42}',
+      '{ready: [Ready]}',
+      '{ready: "First\\nSecond"}',
+      '{ready: Ready, READY: Other}',
+    ]) {
+      const result = parseWorkflowYaml(`gomind:
+  collection: board
+  statusLabels: ${mapping}`);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain('gomind.statusLabels');
+    }
   });
 
   it('handles bilingual JSON and plain strings for read and write formatting', () => {
@@ -523,13 +659,16 @@ gomind:
     expect(template.gomind.taskIdPattern).toBeNull();
     expect(template.gomind.fields.title.predicate).toBeNull();
     expect(template.gomind.fields.comments.bilingualLocales).toEqual([]);
+    expect(template.gomind.statusLabels).toEqual({});
     expect(template.workspaceCreate.allowedStatuses).toEqual([]);
     expect(template.workspaceCreate.skill.arguments).toBe('{id}');
     expect(prompt).not.toMatch(/\b(todo|qa|backlog|in_progress|change_status|[a-z]+-tasks)\b/i);
 
     function fieldPaths(value: unknown, prefix = ''): string[] {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return [prefix];
-      return Object.entries(value).flatMap(([key, child]) =>
+      const entries = Object.entries(value);
+      if (!entries.length) return [prefix];
+      return entries.flatMap(([key, child]) =>
         fieldPaths(child, prefix ? `${prefix}.${key}` : key)
       );
     }

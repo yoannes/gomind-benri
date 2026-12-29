@@ -208,13 +208,16 @@ export type WorkspaceGroupBy = 'attention' | 'assignee' | 'status' | 'none';
 export interface WorkflowFieldMapping {
   predicate: string;
   locale?: string;
+  label?: string;
 }
 
 export interface WorkflowDependsOnMapping {
   predicates: string[];
+  label?: string;
 }
 
 interface WorkflowCommentsConfig {
+  label?: string;
   linkPredicate: string;
   backlinkPredicate: string | null;
   /** A null pattern allows reading existing links without inventing new subjects. */
@@ -257,6 +260,8 @@ export interface WorkflowConfig {
       review: string[];
       done: string[];
     };
+    /** Display text indexed by case-insensitive status name. */
+    statusLabels: Record<string, string>;
     writes: WorkflowWritesConfig;
     assignees: string[];
   };

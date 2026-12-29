@@ -199,13 +199,21 @@ gomind:
   taskIdPattern: '^story:dept/(.+)$'
   fields:
     title: summary
-    status: phase
+    status:
+      predicate: phase
+      label: Stage
+    assignee:
+      predicate: assigned_to
+      label: Owner
     comments: false
     updatedAt: false
   statuses:
     queued: [Proposed, Ready]
     active: [Building]
     done: [Shipped]
+  statusLabels:
+    Ready: Ready to start
+    Building: In Progress
   writes:
     changeStatusPredicate: false
 workspaceLink:
@@ -219,6 +227,10 @@ workspaceCreate:
 ```
 
 This maps the ID to `webLogin` and the branch to `feature/webLogin`. The first capture group preserves the ID's case. Use `{id_lower}` or `{id_upper}` only where the project needs a case conversion. Benri uses the original subject for updates.
+
+Add an optional `label` to any enabled field in `gomind.fields` to choose its display name on cards, in workspace details and in filters. In this example Benri shows **Stage** and **Owner** while GoMind still uses `phase` and `assigned_to`. Use a single line of text. Omit `label` or leave it blank to keep Benri's usual wording. Shorthand mappings such as `title: summary` still work.
+
+Use `gomind.statusLabels` to give individual status values display names. Here Benri shows **In Progress** wherever the task status is `Building`. Keys match without regard to case, including statuses found only on synced GoMind tasks. Missing or blank labels keep the original spelling. Search accepts both the display name and the original value. Workflow rules, saved filters and GoMind updates keep using the original values.
 
 - Map your collection's status names under `gomind.statuses`. Missing groups are empty, including when the whole mapping is absent. Benri uses the mapped queued and active values for `workspaceCreate.allowedStatuses` and the mapped terminal values for `attention.staleStackStatuses` unless you supply explicit lists. An empty list disables that behavior.
 - **Stale workspaces** groups workspaces whose task status appears in `attention.staleStackStatuses`. Statuses mapped to `gomind.statuses.done` qualify even without running containers. Other listed statuses require a running container. Active agents, Autopilot runs and requests for input take priority.

@@ -1,6 +1,7 @@
 import { Bot, GitBranch, Loader2, Play, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { skillPrompt, validSkillArguments } from '../../shared/skills';
+import { taskStatusLabel } from '../../shared/task-status';
 import {
   type BenriApi,
   type GomindTaskInfo,
@@ -312,7 +313,8 @@ export function SkillForm({
         )}
         {!workspace && config.workspaceCreate.statusAfterCreate && (
           <p className="skill-warn">
-            Benri will move this task to {config.workspaceCreate.statusAfterCreate} before launch.
+            Benri will move this task to{' '}
+            {taskStatusLabel(config.workspaceCreate.statusAfterCreate, config)} before launch.
           </p>
         )}
       </>

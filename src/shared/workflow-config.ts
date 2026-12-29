@@ -165,6 +165,14 @@ function parseDependsOnField(raw: unknown): WorkflowDependsOnMapping | null {
   return parseDependsOnObject(asRecord(raw));
 }
 
+function displayLabel(raw: unknown, path: string): string {
+  if (raw == null) return '';
+  if (typeof raw !== 'string' || hasControlCharacters(raw.trim())) {
+    throw new WorkflowError(`${path} must be a single line of text.`);
+  }
+  return raw.trim();
+}
+
 function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind']['fields'] {
   const fields = asRecord(gomind.fields);
   const legacyFields = gomind.fields === undefined;
@@ -174,7 +182,7 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
     if (!raw || asRecord(raw).predicate === null) return null;
     return parseFieldMapping(raw, fallback);
   };
-  return {
+  const mappings: WorkflowConfig['gomind']['fields'] = {
     title: parseFieldMapping(fields.title, 'title'),
     description: optionalField('description'),
     status: parseFieldMapping(fields.status, 'status'),
@@ -187,6 +195,13 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
     dependsOn: parseDependsOnField(fields.dependsOn),
     comments: parseCommentFields(fields, legacyFields),
   };
+  // Apply display names only to enabled mappings, including comments and dependencies.
+  for (const [key, mapping] of Object.entries(mappings)) {
+    if (!mapping) continue;
+    const label = displayLabel(asRecord(fields[key]).label, `gomind.fields.${key}.label`);
+    if (label) mapping.label = label;
+  }
+  return mappings;
 }
 
 function parseStatuses(gomind: Record<string, unknown>): WorkflowConfig['gomind']['statuses'] {
@@ -197,6 +212,25 @@ function parseStatuses(gomind: Record<string, unknown>): WorkflowConfig['gomind'
     review: asStringList(statuses.review, []),
     done: asStringList(statuses.done, []),
   };
+}
+
+function parseStatusLabels(raw: unknown): Record<string, string> {
+  const labels = new Map<string, string>();
+  for (const [name, value] of Object.entries(optionsMap(raw ?? {}, 'gomind.statusLabels'))) {
+    const key = name.trim().toLowerCase();
+    if (!key || hasControlCharacters(key)) {
+      throw new WorkflowError(
+        'gomind.statusLabels keys must be non-empty status names on one line.'
+      );
+    }
+    const label = displayLabel(value, `gomind.statusLabels.${name}`);
+    if (!label) continue;
+    if (labels.has(key)) {
+      throw new WorkflowError('gomind.statusLabels names must be unique ignoring case.');
+    }
+    labels.set(key, label);
+  }
+  return Object.fromEntries(labels);
 }
 
 function parseTaskMapping(
@@ -237,6 +271,7 @@ function parseTaskMapping(
     taskIdPattern,
     fields: parseFields(gomind),
     statuses: parseStatuses(gomind),
+    statusLabels: parseStatusLabels(gomind.statusLabels),
     writes: {
       changeStatusPredicate,
       defaultAuthor,

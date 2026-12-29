@@ -159,6 +159,7 @@ Use the exact predicate names from the collection schema and sample facts. Set t
 - gomind.fields.description.predicate identifies the task description shown in the workspace overview.
 - gomind.fields.description.locale selects a language key in a JSON description. Omit for plain text.
 - gomind.fields.status.predicate identifies the current status Benri reads and updates.
+- gomind.fields.status.label is an optional display name in Benri. Any enabled field under gomind.fields can have a label. Use a short, single-line string only when the project specifies one. Otherwise omit it or leave it null. Keep predicates and status values unchanged.
 - gomind.fields.assignee.predicate identifies the assigned person.
 - gomind.fields.priority.predicate identifies the task priority.
 - gomind.fields.labels.predicate identifies tags stored as a list or comma-separated text.
@@ -182,6 +183,7 @@ Map actual status strings into disjoint lists by meaning, preserving spelling. T
 - gomind.statuses.active covers work underway.
 - gomind.statuses.review covers work awaiting verification or approval.
 - gomind.statuses.done covers terminal outcomes.
+- gomind.statusLabels maps original GoMind statuses to single-line display names in Benri. Use only names specified by the project. Otherwise leave the mapping empty ({}). Keep the original status values in all workflow rules.
 - gomind.writes.changeStatusPredicate names an extra history fact with JSON keys from, to, at and by. Keep false unless the collection uses this exact format.
 - gomind.writes.defaultAuthor is a fallback when no author or signed-in identity is available. Leave it empty unless documented.
 - gomind.assignees lists real names for dashboard filters. Use names from the notes or tasks, or [] if unknown.

@@ -1,3 +1,4 @@
+import { taskStatusLabel } from './task-status';
 import type {
   ContainerInfo,
   GomindTaskInfo,
@@ -40,6 +41,7 @@ gomind:
   entityType: task
   taskIdPattern: '^task:(.+)$'
 
+  # Add an optional label to any field to change its display name in Benri.
   fields:
     title:
       predicate: title
@@ -49,6 +51,7 @@ gomind:
       locale: en
     status:
       predicate: status
+      label: null # For example, "Stage"
     assignee:
       predicate: assignee
     priority:
@@ -79,6 +82,9 @@ gomind:
     active: []
     review: []
     done: []
+
+  # Optional display names keyed by the original GoMind status.
+  statusLabels: {}
 
   writes:
     changeStatusPredicate: change_status
@@ -381,21 +387,22 @@ function taskStatusAttention(
   const runningContainers = countRunningContainers(linkedContainers);
 
   if (isStaleStatus && !hasWorking && (task.lifecycle === 'done' || runningContainers > 0)) {
+    const label = taskStatusLabel(task.status, config);
     return {
       kind: 'stale_stack',
       idleMinutes: null,
       runningContainers,
       reason:
         runningContainers > 0
-          ? `Task is ${task.status} with ${runningContainers} container${runningContainers === 1 ? '' : 's'} still running`
-          : `Task is ${task.status}, but the workspace is still checked out`,
+          ? `Task is ${label} with ${runningContainers} container${runningContainers === 1 ? '' : 's'} still running`
+          : `Task is ${label}, but the workspace is still checked out`,
     };
   }
   if (task.lifecycle === 'review' && !isStaleStatus) {
     return {
       kind: 'in_review',
       idleMinutes: null,
-      reason: `Task is ${task.status ?? 'in review'}`,
+      reason: `Task is ${taskStatusLabel(task.status, config) || 'in review'}`,
     };
   }
   return null;

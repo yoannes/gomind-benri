@@ -26,6 +26,7 @@ import {
   validateAutopilotEnvEntries,
 } from '../../src/shared/autopilot';
 import { validSkillArguments } from '../../src/shared/skills';
+import { unresolvedDependencyNote } from '../../src/shared/task-status';
 import type {
   GomindTaskInfo,
   ProjectConfig,
@@ -75,11 +76,8 @@ function matchDependencyTaskIds(
         );
     if (matched) {
       if (!matchedWorkspaceIds.includes(matched.id)) matchedWorkspaceIds.push(matched.id);
-    } else if (depTask?.lifecycle === 'done') {
-      notes.push(`${depTask.id} is already ${depTask.status ?? 'done'} (no active workspace).`);
     } else {
-      const suffix = depTask?.status ? ` (${depTask.status})` : '';
-      notes.push(`${depId}${suffix} has no active workspace yet.`);
+      notes.push(unresolvedDependencyNote(depId, depTask, config));
     }
   }
   return { matchedWorkspaceIds, notes };
