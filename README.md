@@ -244,7 +244,11 @@ The project **Overview** previews up to three open tasks without a workspace. Yo
 
 Use **All statuses** to choose one or more statuses for both the preview and the full list. The filter lists visible workflow statuses in YAML order, including those with zero tasks, followed by additional names found on synced tasks without a workspace. Benri remembers your selection on this device for each project, GoMind collection and account. Select **All statuses** again to clear the saved filter. To search tasks, select **View all** or open **No workspace** from the **Workspaces** tab.
 
-Click **Create workspace** on an eligible card. Once Benri finds the matching checkout, the task moves to the worktree list.
+Click a card to open the task page. You can read the full description and recent comments, check related tasks and change the status. **Back to tasks** returns to your place in the list. Use **Details** on the card for a quick preview.
+
+On the task page, **Task chat** replaces **Project chat** and shows the task ID. The agent receives the task details and recent comments without a Git summary. Benri runs the agent in the verified project checkout and asks it to stay focused on the task. This conversation history is separate from project chat and from chat in a workspace created later.
+
+Click **Create workspace** on an eligible card or task page. Once Benri finds the matching checkout, the task moves to the worktree list.
 
 Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with lowercase branch names.
 

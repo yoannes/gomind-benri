@@ -82,6 +82,7 @@
 }
 
 .task-card {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -92,6 +93,28 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow-wrap: anywhere;
+}
+
+/* Stretch the task button across the card. Keep quick actions and expanded text usable. */
+.task-open {
+  border: 0;
+  cursor: pointer;
+}
+
+.task-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+}
+
+.task-card :is(.workspace-details-toggle, .task-create-actions, .task-card-details) {
+  position: relative;
+}
+
+.task-card:has(.task-open:hover, .task-open:focus-visible) {
+  border-color: var(--accent-border);
+  background: var(--bg-card-hover);
 }
 
 .task-card-heading,

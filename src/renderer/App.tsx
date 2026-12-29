@@ -3,6 +3,7 @@ import { lazy, Suspense } from 'react';
 import { AutopilotSection } from './components/AutopilotSection';
 import { BenriMark } from './components/BenriBrand';
 import { HostStrip } from './components/HostStrip';
+import { ProjectChat } from './components/ProjectChat';
 import {
   DashboardToolbar,
   ProjectAlerts,
@@ -13,6 +14,7 @@ import { ProjectSidebar } from './components/ProjectSidebar';
 import { SessionCanvas } from './components/SessionCanvas';
 import { SessionDialogs } from './components/SessionDialogs';
 import { SharedActivityProvider } from './components/SharedActivity';
+import { TaskPage } from './components/TaskPage';
 import { UsageFooter } from './components/UsageFooter';
 import { WorkspaceNotices } from './components/WorkspaceCreation';
 import { WorkspaceSection } from './components/WorkspaceSection';
@@ -21,6 +23,40 @@ import { type ProjectViewProps, useDashboard } from './use-dashboard';
 const ProjectSettings = lazy(() =>
   import('./components/ProjectSettings').then((module) => ({ default: module.ProjectSettings }))
 );
+
+function ProjectDashboard({ dashboard, selectedProject }: ProjectViewProps) {
+  const { sessionTabs, taskPage, setSettings } = dashboard;
+  const hidden = !!sessionTabs.view || !!taskPage.active;
+  return (
+    <>
+      <div className="main-scroll" hidden={hidden}>
+        <ProjectAlerts dashboard={dashboard} selectedProject={selectedProject} />
+        <DashboardToolbar dashboard={dashboard} />
+        <WorkspaceSection dashboard={dashboard} selectedProject={selectedProject} />
+        <AutopilotSection dashboard={dashboard} selectedProject={selectedProject} />
+        <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />
+        <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
+      </div>
+      <ProjectChat
+        project={selectedProject}
+        snapshot={dashboard.snapshot}
+        gomindStatus={dashboard.gomindStatuses[selectedProject.id]}
+        tasksConfigured={!!dashboard.tasksSnap?.configured}
+        hidden={hidden}
+        onManageAccounts={() => setSettings({ project: selectedProject, section: 'providers' })}
+        onManageRelay={() => setSettings({ project: selectedProject, section: 'relay' })}
+      />
+      {taskPage.active && (
+        <TaskPage
+          key={taskPage.active.scope}
+          {...taskPage.active}
+          dashboard={dashboard}
+          selectedProject={selectedProject}
+        />
+      )}
+    </>
+  );
+}
 
 function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
   const { workspaceCreation, workspaceRemoval, snapshot, tasksSnap, setSkillRun } = dashboard;
@@ -49,23 +85,7 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
         workspaceId={dashboard.selectedWorkspaceId}
       >
         <SessionCanvas dashboard={dashboard} projectId={selectedProject.id}>
-          {/* Connection / Runtime alerts */}
-          <ProjectAlerts dashboard={dashboard} selectedProject={selectedProject} />
-
-          {/* Navigation Tabs + Search */}
-          <DashboardToolbar dashboard={dashboard} />
-
-          {/* Overview & Workspaces */}
-          <WorkspaceSection dashboard={dashboard} selectedProject={selectedProject} />
-
-          {/* Autopilot Flows & Runs */}
-          <AutopilotSection dashboard={dashboard} selectedProject={selectedProject} />
-
-          {/* Terminals Flat Table */}
-          <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />
-
-          {/* Overview & Containers */}
-          <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
+          <ProjectDashboard dashboard={dashboard} selectedProject={selectedProject} />
         </SessionCanvas>
       </SharedActivityProvider>
     </>

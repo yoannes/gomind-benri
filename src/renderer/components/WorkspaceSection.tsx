@@ -345,6 +345,7 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
           user={selectedGomindUser}
           projectId={selectedProject.id}
           creation={workspaceCreation}
+          onOpenTask={dashboard.taskPage.open}
           onChooseSkill={(task) => setSkillRun({ projectId: selectedProject.id, task })}
           actions={taskActions}
           expanded={expanded}

@@ -21,6 +21,7 @@ import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
 import { useAutopilotConfig } from './use-autopilot-config';
 import { useProjectNavigation } from './use-project-navigation';
 import { useProjectSessions } from './use-project-sessions';
+import { useTaskPage } from './use-task-page';
 import { useWorkspaceList } from './use-workspace-list';
 import { forgetWorkspaceChoices, projectTargetChanged } from './workspace-preferences';
 
@@ -311,6 +312,13 @@ export function useDashboard() {
     groupBy,
   });
   const { filteredWorkspaces } = workspaceList;
+  const taskPage = useTaskPage(
+    sessionTabs.view ? null : selectedProject,
+    workspaceList.tasksWithoutWorkspace,
+    tasksSnap?.collection,
+    selectedGomindStatus,
+    snapshot?.relay?.sharedOwner
+  );
   useEffect(() => {
     if (!cardTargetId) return;
     if (
@@ -398,6 +406,7 @@ export function useDashboard() {
     snapshots,
     ...navigation,
     selectProject: (id: string | null) => {
+      taskPage.close();
       sessionTabs.showDashboard();
       setWorkspaceTarget(null);
       if (id !== selectedId) selectProject(id);
@@ -408,6 +417,7 @@ export function useDashboard() {
     handleToggleAutoRefresh,
     autoRefresh,
     workspaceCreation,
+    taskPage,
     snapshot,
     tasksSnap,
     tasksSnapshots,

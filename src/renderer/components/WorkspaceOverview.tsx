@@ -16,9 +16,9 @@ import type { GomindAuthStatus, ProjectConfig, ProjectTasksSnapshot } from '../.
 import { formatIdleDuration } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
 import { TaskChat } from './TaskChat';
+import { TaskPanel } from './TaskPanel';
 import { workspaceRemovalTitle } from './use-workspace-removal';
 import { WorkspaceCode } from './WorkspaceCode';
-import { WorkspaceTask } from './WorkspaceTask';
 import './workspace-overview.css';
 
 interface Props {
@@ -189,10 +189,12 @@ function OverviewContent(props: Props) {
         {workspace.comment && <p className="overview-note">{workspace.comment}</p>}
         <div className="overview-columns">
           <div className="overview-column">
-            <WorkspaceTask
+            <TaskPanel
               key={JSON.stringify([gomind?.mcpUrl, gomind?.clientId, tasks?.collection])}
               projectId={projectId}
-              current={current}
+              task={current.task}
+              isMine={current.isMine}
+              workspace={workspace}
               tasks={tasks}
               connected={!!gomind?.connected}
               prByUrl={prByUrl}

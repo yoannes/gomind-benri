@@ -426,11 +426,11 @@ describe('task chat boundaries', () => {
     expect(await fs.readFile(file, 'utf8')).toBe(original);
   });
 
-  it('shares task history only with verified agents of the same owner and checkout', async () => {
+  async function chatFixture(linked: boolean) {
     const { parent, root, project, tasks, monitor, service, writes } = await fixture(yaml);
     project.claudeAccountId = 'private';
     project.codexAccountId = 'second';
-    git(root, 'switch', '-c', 'ex-110');
+    if (linked) git(root, 'switch', '-c', 'ex-110');
     const {
       tasks: [task],
       collection,
@@ -465,8 +465,7 @@ describe('task chat boundaries', () => {
     const second = { ...account, id: 'second', provider: 'codex' };
     const sent: string[] = [];
     const sentMcp: Array<{ url: string; token: string } | null | undefined> = [];
-    let synced = 0;
-    let changeOwner = false;
+    const state = { synced: 0, changeOwner: false, connected: true };
     const createChat = () =>
       new TaskChatService({
         history: new TaskChatStore(parent, cipher),
@@ -477,7 +476,7 @@ describe('task chat boundaries', () => {
           getSnapshot: (p) => tasks.getSnapshot(p),
           getTaskComments: (p, id, mode) => tasks.getTaskComments(p, id, mode),
           syncProject: async () => {
-            synced += 1;
+            state.synced += 1;
             return tasks.getSnapshot(project);
           },
         },
@@ -489,7 +488,7 @@ describe('task chat boundaries', () => {
           }),
         },
         relay: {
-          isConnected: () => true,
+          isConnected: () => state.connected,
           sharedOwner: () => null,
           listAccounts: async () =>
             ({
@@ -498,10 +497,11 @@ describe('task chat boundaries', () => {
               ownerUserId: 'one',
               error: null,
             }) as RelayAccountsListResult,
-          runAccountPrompt: async ({ prompt, accountId, gomindMcp }) => {
+          runAccountPrompt: async ({ prompt, accountId, gomindMcp, current }) => {
+            if (!current?.('one') || current('two')) throw new Error('Unexpected prompt owner');
             sent.push(prompt);
             sentMcp.push(gomindMcp);
-            if (changeOwner) user.id = 'two';
+            if (state.changeOwner) user.id = 'two';
             return {
               ok: true,
               provider: accountId === second.id ? 'codex' : 'claude',
@@ -512,6 +512,116 @@ describe('task chat boundaries', () => {
           },
         },
       });
+    return {
+      project,
+      root,
+      parent,
+      monitor,
+      task,
+      collection,
+      ws,
+      user,
+      status,
+      account,
+      second,
+      sent,
+      sentMcp,
+      state,
+      createChat,
+      writes,
+    };
+  }
+
+  it('binds a pre-workspace conversation to its task and owner, without root Git context', async () => {
+    const {
+      project,
+      root,
+      parent,
+      monitor,
+      task,
+      collection,
+      ws,
+      status,
+      account,
+      sent,
+      state,
+      createChat,
+      writes,
+    } = await chatFixture(false);
+    const view = {
+      projectId: project.id,
+      taskSubject: task.subject,
+      viewId: 'unlinked',
+      scope: taskChatScope(project, null, task, collection, status),
+    };
+    const question = {
+      ...view,
+      conversationId: null,
+      message: 'What is left?',
+      provider: 'claude',
+    };
+    const allowed = () => true;
+    const chat = createChat();
+    expect(await chat.open({ ...view, workspaceId: ws.id }, allowed)).toMatchObject({ ok: false });
+    expect(await chat.open({ ...view, taskSubject: 'task:other' }, allowed)).toMatchObject({
+      ok: false,
+    });
+    expect(await chat.open(view, allowed)).toMatchObject({ ok: true, conversations: [] });
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'account' });
+    account.ownerUserId = 'one';
+    state.connected = false;
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'changed' });
+    state.connected = true;
+    await fs.writeFile(path.join(root, 'unrelated-change'), 'unrelated contents');
+    const answer = await chat.send(question, allowed);
+    assert(answer.ok);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(`"id":"${task.id}"`);
+    expect(sent[0]).toContain('"checkout":null');
+    expect(sent[0]).not.toContain('unrelated-change');
+    expect(await createChat().open(view, allowed)).toMatchObject({
+      conversations: [answer.conversation],
+    });
+    status.user.id = 'two';
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'changed' });
+    expect(await chat.open(view, allowed)).toMatchObject({ ok: false });
+    status.user.id = 'one';
+
+    // The workspace can appear before the next monitor poll.
+    git(root, 'worktree', 'add', '-q', '-b', 'ex-110', path.join(parent, 'linked'));
+    expect(await chat.send(question, allowed)).toEqual({ ok: false, code: 'checkout' });
+    const snapshot = await monitor.pollProject(project, true);
+    const linked = snapshot.workspaces.find((item) => item.branch === 'ex-110');
+    assert(linked);
+    expect(await chat.open(view, allowed)).toMatchObject({ ok: false });
+    const workspaceView = {
+      projectId: project.id,
+      workspaceId: linked.id,
+      viewId: 'linked',
+      scope: taskChatScope(project, linked, task, collection, status),
+    };
+    expect(await chat.open(workspaceView, allowed)).toMatchObject({ ok: true, conversations: [] });
+    expect(sent).toHaveLength(1);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('shares task history only with verified agents of the same owner and checkout', async () => {
+    const {
+      project,
+      root,
+      task,
+      collection,
+      ws,
+      user,
+      status,
+      account,
+      second,
+      sent,
+      sentMcp,
+      state,
+      createChat,
+      writes,
+    } = await chatFixture(true);
     let chat = createChat();
     const view = {
       projectId: project.id,
@@ -562,7 +672,7 @@ describe('task chat boundaries', () => {
       url: 'https://api.gominddb.com/mcp',
       token: 'gomind-test-token',
     });
-    expect(synced).toBe(1);
+    expect(state.synced).toBe(1);
     second.ownerUserId = 'one';
     const secondAnswer = await chat.send(followUp, allowed);
     assert(secondAnswer.ok);
@@ -581,7 +691,7 @@ describe('task chat boundaries', () => {
       conversations: [fresh.conversation, secondAnswer.conversation],
       sessionOnly: false,
     });
-    changeOwner = true;
+    state.changeOwner = true;
     expect(await chat.send({ ...question, conversationId }, allowed)).toEqual({
       ok: false,
       code: 'changed',

@@ -106,6 +106,7 @@ interface Props {
   statusFilterKey: string;
   config: WorkflowConfig;
   creation: WorkspaceCreation;
+  onOpenTask: (task: GomindTaskInfo, button: HTMLButtonElement) => void;
   onChooseSkill: (task: GomindTaskInfo) => void;
   actions: ReactNode;
   expanded: boolean;
@@ -264,8 +265,9 @@ function TaskCard({
   expanded,
   config,
   creation,
+  onOpenTask,
   onChooseSkill,
-}: Pick<Props, 'config' | 'creation' | 'onChooseSkill' | 'expanded'> & {
+}: Pick<Props, 'config' | 'creation' | 'onOpenTask' | 'onChooseSkill' | 'expanded'> & {
   item: ListedTask;
   isMine: boolean;
 }) {
@@ -280,7 +282,14 @@ function TaskCard({
       {nested && <CornerDownRight size={14} className="task-list-branch" aria-hidden="true" />}
       <article className="task-card" aria-label={`Task ${task.id}`}>
         <div className="task-card-heading">
-          <span className="workspace-key mono">{task.id}</span>
+          <button
+            type="button"
+            className="task-open workspace-key mono"
+            aria-label={`Open task ${task.id}`}
+            onClick={(event) => onOpenTask(task, event.currentTarget)}
+          >
+            {task.id}
+          </button>
           {task.title !== task.id && (
             <h3 title={task.title}>
               <TaskFieldLabel label={fields.title.label} />
@@ -382,6 +391,7 @@ export function TasksWithoutWorkspace({
   statusFilterKey,
   config,
   creation,
+  onOpenTask,
   onChooseSkill,
   actions,
   expanded,
@@ -489,6 +499,7 @@ export function TasksWithoutWorkspace({
               expanded={expanded}
               config={config}
               creation={creation}
+              onOpenTask={onOpenTask}
               onChooseSkill={onChooseSkill}
             />
           ))}

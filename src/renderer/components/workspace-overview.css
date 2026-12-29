@@ -483,6 +483,34 @@
   }
 }
 
+.task-page .overview-content {
+  max-width: 900px;
+  gap: 16px;
+}
+
+.task-page .overview-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-canvas);
+  margin-block: -12px;
+  padding-block: 12px;
+}
+
+.task-page .overview-panel {
+  padding: clamp(16px, 3cqi, 26px);
+  gap: 16px;
+}
+
+.task-page .overview-panel .overview-task-title {
+  font-size: 21px;
+}
+
+.task-page .task-workspace-create {
+  padding-block: 6px;
+  font-size: 13px;
+}
+
 .overview-page:has(.task-chat-trigger, .task-chat) .overview-content {
   padding-bottom: 80px;
 }

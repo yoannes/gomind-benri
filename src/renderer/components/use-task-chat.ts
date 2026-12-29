@@ -3,6 +3,7 @@ import type {
   TaskChatHistoryResult,
   TaskChatPending,
   TaskChatResult,
+  TaskChatSelection,
   TaskChatView,
 } from '../../shared/task-chat';
 import { PROVIDER_KINDS, type ProjectConfig, type ProviderKind } from '../../shared/types';
@@ -11,7 +12,7 @@ const errors = {
   invalid: 'Check the message or shorten the question and try again.',
   changed: 'The task, workspace or account changed. Refresh Overview before asking again.',
   account: 'Check the selected account in AI providers and sign in again.',
-  checkout: 'Couldn’t verify the checkout. Refresh the working tree and try again.',
+  checkout: 'Couldn’t verify the checkout. Refresh the project and check its workspaces.',
   busy: 'Wait for the current answer before sending another question.',
   failed: 'No answer received. Check the agent connection before sending again.',
   full: 'Task history is full. Delete a conversation in History to make room.',
@@ -19,7 +20,7 @@ const errors = {
 } satisfies Record<Extract<TaskChatResult, { ok: false }>['code'], string>;
 
 const readErrors = {
-  changed: 'Check your GoMind account and refresh this workspace to load its chats.',
+  changed: 'Check your GoMind account and refresh the task to load its chats.',
   unavailable: 'Couldn’t open local chat history. Check that secure storage is unlocked.',
   corrupt: 'Benri can’t read this task’s chat history. The original file is unchanged.',
   unsupported: 'This chat history needs a different version of Benri.',
@@ -32,10 +33,10 @@ interface Composer {
 
 // TaskChat is keyed by the live scope. In-flight turns survive navigation and
 // app restarts via the main process and detached relay prompt workers.
-export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: string) {
+export function useTaskChat(project: ProjectConfig, selection: TaskChatSelection, scope: string) {
   const [view, setView] = useState<TaskChatView>(() => ({
     projectId: project.id,
-    workspaceId,
+    ...selection,
     scope,
     viewId: crypto.randomUUID(),
   }));
@@ -48,7 +49,7 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
 
   function load() {
     setHistory(null);
-    setView({ projectId: project.id, workspaceId, scope, viewId: crypto.randomUUID() });
+    setView({ projectId: project.id, ...selection, scope, viewId: crypto.randomUUID() });
   }
 
   useEffect(() => {
@@ -170,7 +171,6 @@ export function useTaskChat(project: ProjectConfig, workspaceId: string, scope: 
 
   return {
     load,
-    started: true,
     loaded: !!history?.ok,
     loadError: history && !history.ok ? readErrors[history.code] : '',
     sessionOnly: history?.ok && history.sessionOnly,

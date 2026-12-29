@@ -3,6 +3,7 @@ import { isSkillName, skillPrompt, validSkillArguments } from '../../src/shared/
 import type {
   AgentInfo,
   BenriApi,
+  GomindTaskInfo,
   ProjectConfig,
   SkillRunResult,
   SkillSelection,
@@ -122,8 +123,19 @@ export class TaskWorkspaceService {
     project: ProjectConfig,
     workspace: WorkspaceInfo,
     current: () => boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    unlinked?: { task: GomindTaskInfo; config: WorkflowConfig }
   ) {
+    if (unlinked) {
+      if (!project.repositoryPath || !current()) return null;
+      const git = await inspectGitRepository(project, project.repositoryPath, signal);
+      const root = git.workspaces.find((ws) => ws.path === git.root);
+      if (!root || root.path !== workspace.path || root.branch !== workspace.branch || !current())
+        return null;
+      if (git.workspaces.some((ws) => matchTaskToWorkspace(unlinked.task, ws, unlinked.config)))
+        return null;
+      return { git: null };
+    }
     const git = await this.workspaceGit(project, workspace, current, signal);
     return git && { git };
   }

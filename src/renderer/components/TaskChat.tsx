@@ -43,7 +43,7 @@ const ChatText = lazy(() => import('./ChatText').then((module) => ({ default: mo
 interface Props {
   scope: string;
   project: ProjectConfig;
-  workspaceId: string;
+  workspaceId?: string;
   task: GomindTaskInfo;
   connected: boolean;
   onManageAccounts: () => void;
@@ -191,6 +191,32 @@ function AgentPicker({
   );
 }
 
+function TaskChatTrigger({
+  ref,
+  task,
+  workspaceId,
+  pending,
+  onOpen,
+}: Pick<Props, 'task' | 'workspaceId'> & {
+  ref: RefObject<HTMLButtonElement | null>;
+  pending: boolean;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="btn btn-primary task-chat-trigger"
+      aria-haspopup="dialog"
+      ref={ref}
+      onClick={onOpen}
+      title={`Ask an agent about ${task.id}`}
+    >
+      {pending ? <LoaderCircle size={17} className="spin" /> : <MessageCircle size={17} />}
+      {workspaceId ? 'Ask agent' : <span>Task chat · {task.id}</span>}
+    </button>
+  );
+}
+
 export function TaskChat({
   project,
   workspaceId,
@@ -199,7 +225,11 @@ export function TaskChat({
   connected,
   onManageAccounts,
 }: Props) {
-  const chat = useTaskChat(project, workspaceId, scope);
+  const chat = useTaskChat(
+    project,
+    workspaceId === undefined ? { taskSubject: task.subject } : { workspaceId },
+    scope
+  );
   const { pending, deleting, loaded } = chat;
   const [open, setOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -235,20 +265,13 @@ export function TaskChat({
 
   if (!open) {
     return (
-      <button
-        type="button"
-        className="btn btn-primary task-chat-trigger"
-        aria-haspopup="dialog"
+      <TaskChatTrigger
         ref={trigger}
-        onClick={() => {
-          if (!chat.started) chat.load();
-          setOpen(true);
-        }}
-        title={`Ask an agent about ${task.id}`}
-      >
-        {pending ? <LoaderCircle size={17} className="spin" /> : <MessageCircle size={17} />}
-        Ask agent
-      </button>
+        task={task}
+        workspaceId={workspaceId}
+        pending={!!pending}
+        onOpen={() => setOpen(true)}
+      />
     );
   }
 
@@ -353,6 +376,7 @@ export function TaskChat({
         <Discussion
           chat={chat}
           task={task}
+          workspaceId={workspaceId}
           project={project}
           connected={connected}
           input={input}
@@ -373,9 +397,10 @@ function Discussion({
   input,
   project,
   task,
+  workspaceId,
   connected,
   onManageAccounts,
-}: Pick<Props, 'project' | 'task' | 'connected' | 'onManageAccounts'> & {
+}: Pick<Props, 'project' | 'task' | 'workspaceId' | 'connected' | 'onManageAccounts'> & {
   chat: ReturnType<typeof useTaskChat>;
   input: RefObject<HTMLTextAreaElement | null>;
 }) {
@@ -391,7 +416,11 @@ function Discussion({
           <strong>{task.title}</strong>
           {provider && (
             <>
-              <p>The agent gets this task’s details, recent comments and available Git changes.</p>
+              <p>
+                {workspaceId
+                  ? 'The agent gets this task’s details, recent comments and available Git changes.'
+                  : 'The agent gets this task’s details and recent comments. You can chat before creating a workspace.'}
+              </p>
               <div className="task-chat-prompts">
                 {['What’s the latest?', 'What’s left to verify?'].map((prompt) => (
                   <button

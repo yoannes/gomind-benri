@@ -8,10 +8,16 @@
 }
 
 .btn.task-chat-trigger {
+  max-width: calc(100% - 44px);
   padding: 10px 16px;
   gap: 8px;
   font-weight: 600;
   border-radius: 24px;
+}
+
+.task-chat-trigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .task-chat {

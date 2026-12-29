@@ -11,9 +11,13 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { githubPullUrl, type PullRequestStatus } from '../../shared/pull-request';
 import { taskStatusLabel } from '../../shared/task-status';
-import type { GomindTaskComment, GomindTaskInfo, ProjectTasksSnapshot } from '../../shared/types';
+import type {
+  GomindTaskComment,
+  GomindTaskInfo,
+  ProjectTasksSnapshot,
+  WorkspaceInfo,
+} from '../../shared/types';
 import { findChildTasks, findParentTask } from '../../shared/workflow';
-import type { EnrichedWorkspace } from '../use-workspace-list';
 import { PullRequestChip } from './PullRequestChip';
 import { TaskPriorityBadge } from './StatusBadge';
 import { TaskFieldLabel, TaskLabels } from './TaskFields';
@@ -21,14 +25,24 @@ import { TaskStatusSelect } from './TaskStatusSelect';
 
 interface Props {
   projectId: string;
-  current: EnrichedWorkspace;
+  task: GomindTaskInfo | null;
+  isMine: boolean;
+  workspace?: WorkspaceInfo;
   connected: boolean;
   tasks: ProjectTasksSnapshot | null;
   prByUrl: Record<string, PullRequestStatus>;
 }
 
-function TaskText({ text, label }: { text: string; label?: string }) {
-  const [expanded, setExpanded] = useState(false);
+function TaskText({
+  text,
+  label,
+  showFull = false,
+}: {
+  text: string;
+  label?: string;
+  showFull?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(showFull);
   const long = text.length > 450 || text.split('\n').length > 6;
   const preview = text.slice(0, 450).split('\n', 6).join('\n');
   return (
@@ -172,10 +186,14 @@ function Dependencies({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTas
 
 function TaskDetails({
   task,
-  current,
+  isMine,
+  workspace,
   prByUrl,
   tasks,
-}: Pick<Props, 'current' | 'prByUrl'> & { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
+}: Pick<Props, 'isMine' | 'workspace' | 'prByUrl'> & {
+  task: GomindTaskInfo;
+  tasks: ProjectTasksSnapshot;
+}) {
   const url = task.prUrl && githubPullUrl(task.prUrl);
   const fields = tasks.config?.gomind.fields;
   return (
@@ -200,9 +218,10 @@ function TaskDetails({
             onOpen={(link) => void window.benri.openExternalUrl(link)}
           />
         ) : (
-          current.workspace.prNumber !== null && (
+          workspace &&
+          workspace.prNumber !== null && (
             <span>
-              <GitPullRequest size={12} /> PR #{current.workspace.prNumber}
+              <GitPullRequest size={12} /> PR #{workspace.prNumber}
             </span>
           )
         )}
@@ -220,7 +239,7 @@ function TaskDetails({
               <User size={13} /> {fields.assignee.label ?? 'Assignee'}
               <strong>
                 {task.assignee || 'Unassigned'}
-                {current.isMine && ' (you)'}
+                {isMine && ' (you)'}
               </strong>
             </span>
           )}
@@ -231,7 +250,13 @@ function TaskDetails({
           )}
         </div>
       )}
-      {task.description && <TaskText text={task.description} label={fields?.description?.label} />}
+      {task.description && (
+        <TaskText
+          text={task.description}
+          label={fields?.description?.label}
+          showFull={!workspace}
+        />
+      )}
       {task.labels.length > 0 && (
         <div className="overview-inline">
           <TaskLabels label={fields?.labels?.label} labels={task.labels} />
@@ -277,8 +302,16 @@ function useTaskRefresh(projectId: string, tasks: ProjectTasksSnapshot | null, e
   return { refresh, failed, busy: pending || tasks?.syncing };
 }
 
-export function WorkspaceTask({ current, projectId, tasks, connected, prByUrl }: Props) {
-  const task = connected && tasks?.fetchedAt ? current.task : null;
+export function TaskPanel({
+  task: selected,
+  isMine,
+  workspace,
+  projectId,
+  tasks,
+  connected,
+  prByUrl,
+}: Props) {
+  const task = connected && tasks?.fetchedAt ? selected : null;
   const sync = connected && !!tasks?.configured;
   const { refresh, failed, busy } = useTaskRefresh(projectId, tasks, sync);
   const error = connected && (failed || !!tasks?.error);
@@ -311,7 +344,13 @@ export function WorkspaceTask({ current, projectId, tasks, connected, prByUrl }:
       {task && tasks ? (
         <>
           <ParentTask task={task} tasks={tasks} />
-          <TaskDetails task={task} current={current} prByUrl={prByUrl} tasks={tasks} />
+          <TaskDetails
+            task={task}
+            isMine={isMine}
+            workspace={workspace}
+            prByUrl={prByUrl}
+            tasks={tasks}
+          />
           <Subtasks task={task} tasks={tasks} />
           <Dependencies task={task} tasks={tasks} />
           {tasks.config?.gomind.fields.comments && (

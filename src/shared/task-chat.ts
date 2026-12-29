@@ -12,19 +12,21 @@ export const taskReplyLimit = 32_000;
 // Only this many exchanges from the selected conversation go into an agent prompt.
 export const taskChatHistoryLimit = 6;
 
-export interface TaskChatView {
+export type TaskChatSelection =
+  { workspaceId: string; taskSubject?: never } | { taskSubject: string; workspaceId?: never };
+
+export type TaskChatView = TaskChatSelection & {
   projectId: string;
-  workspaceId: string;
   viewId: string;
   scope: string;
-}
+};
 
-export interface TaskChatRequest extends TaskChatView {
+export type TaskChatRequest = TaskChatView & {
   /** A null ID explicitly starts a new conversation. */
   conversationId: string | null;
   provider: ProviderKind;
   message: string;
-}
+};
 
 export interface TaskChatTurn {
   id: string;
@@ -76,7 +78,7 @@ export interface TaskChatUpdateEvent {
 // reauthentication and settings edits as long as the owner and target match.
 export function taskChatScope(
   project: ProjectConfig,
-  workspace: WorkspaceInfo,
+  workspace: WorkspaceInfo | null,
   task: GomindTaskInfo,
   collection: string,
   auth: GomindAuthStatus,
@@ -87,11 +89,12 @@ export function taskChatScope(
     lifetime === 'view' ? [project.updatedAt, auth.clientId] : projectTarget(project),
     project.id,
     project.createdAt,
-    workspace.id,
-    workspace.repoId,
-    workspace.path,
-    workspace.branch,
-    workspace.kind,
+    // Empty checkout slots isolate pre-workspace chats without changing existing keys.
+    workspace?.id,
+    workspace?.repoId,
+    workspace?.path,
+    workspace?.branch,
+    workspace?.kind,
     auth.mcpUrl,
     auth.user?.id,
     auth.user?.orgId,
