@@ -475,8 +475,10 @@ function SessionPageContent({
       <AutopilotRunView
         row={row}
         projectId={projectId}
+        active={active}
         workspaceAgents={workspaceAgents}
         projectWorkspaces={projectWorkspaces}
+        accountForHarness={(harness) => projectAccountId(dashboard.selectedProject, harness)}
         onOpenAgent={tabs.openSession}
         onSelectWorkspace={(wsId) => dashboard.selectWorkspace(projectId, wsId)}
         onArchived={() => tabs.close(row.key)}

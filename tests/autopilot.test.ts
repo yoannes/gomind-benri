@@ -14,6 +14,19 @@ import {
   snapshotToEnvDrafts,
 } from '../src/renderer/components/autopilot-env-draft';
 import {
+  findStepAgent,
+  followupReplyPreview,
+  resolveStepFollowupState,
+} from '../src/renderer/components/step-followup';
+import {
+  COMMIT_AND_PUSH_PROMPT,
+  COMMIT_AND_PUSH_TITLE,
+  findReviewCommitAgent,
+  isDirtyReviewFailure,
+  isStaleReviewHeadFailure,
+  resolveDirtyReviewState,
+} from '../src/renderer/components/use-dirty-review';
+import {
   type AutopilotConfig,
   autopilotProviders,
   effectiveEvaluatorHarness,
@@ -26,7 +39,7 @@ import {
   validAutopilotEnvName,
   validateAutopilotEnvEntries,
 } from '../src/shared/autopilot';
-import type { ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
+import type { AgentInfo, ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
 import { parseWorkflowYaml } from '../src/shared/workflow';
 
 afterEach(() => mock.restore());
@@ -209,6 +222,46 @@ describe('Autopilot benri.yaml parsing and AST updates', () => {
     expect(read(3, 2)).toBeUndefined();
     expect(read(1, 4)).toBeUndefined();
     expect(read('1', 2)).toBeUndefined();
+  });
+
+  it('parses legacy and status-enriched code review reports with strict bounds', () => {
+    const hash = 'a'.repeat(40);
+    const sid = 'benri-agent-0123456789abcdef';
+    const baseFile = {
+      path: 'src/sync.ts',
+      rules: ['code-review/error-handling.md'],
+      sessions: [sid],
+      commit: null,
+      finalEdit: false,
+    };
+    const read = (file: Record<string, unknown>) =>
+      relayAutopilotRun({
+        steps: [{ stepType: 'code_review', review: { base: hash, head: hash, files: [file] } }],
+      }).steps[0].review;
+
+    expect(read(baseFile)).toEqual({
+      base: hash,
+      head: hash,
+      files: [baseFile],
+    });
+    expect(
+      read({ ...baseFile, status: 'blocked', error: '  API requires nullable field  ' })
+    ).toEqual({
+      base: hash,
+      head: hash,
+      files: [{ ...baseFile, status: 'blocked', error: 'API requires nullable field' }],
+    });
+    expect(
+      read({ ...baseFile, status: 'no_violation', note: '  Already scoped by org_id  ' })
+    ).toEqual({
+      base: hash,
+      head: hash,
+      files: [{ ...baseFile, status: 'no_violation', note: 'Already scoped by org_id' }],
+    });
+    expect(read({ ...baseFile, status: 'unknown' })).toBeUndefined();
+    expect(read({ ...baseFile, error: 'x'.repeat(1025) })).toBeUndefined();
+    expect(read({ ...baseFile, note: 'x'.repeat(1025) })).toBeUndefined();
+    expect(read({ ...baseFile, error: 42 })).toBeUndefined();
   });
 
   it('round-trips native code review and only requests accounts that can run', () => {
@@ -1015,3 +1068,137 @@ describe('Autopilot relay environment variables', () => {
   });
 });
 
+describe('Dirty code review recovery state', () => {
+  const makeAgent = (overrides: Partial<AgentInfo>): AgentInfo => ({
+    sessionId: 'benri-agent-0123456789abcdef',
+    kind: 'chat',
+    agentType: 'claude',
+    state: 'done',
+    title: COMMIT_AND_PUSH_TITLE,
+    worktreeId: 'wt-1',
+    worktreePath: '/tmp/wt',
+    terminalHandle: null,
+    paneKey: null,
+    lastPrompt: null,
+    lastReply: null,
+    createdAt: 2000,
+    updatedAt: 2010,
+    ...overrides,
+  });
+
+  it('transitions from dirty to running to clean once changes are committed', () => {
+    const step = relayAutopilotRun({
+      steps: [
+        {
+          stepType: 'code_review',
+          state: 'failed',
+          error: 'Code review requires a clean checkout (4 uncommitted files).',
+          finishedAt: 1990,
+        },
+      ],
+    }).steps[0];
+
+    expect(isDirtyReviewFailure(step)).toBe(true);
+    expect(COMMIT_AND_PUSH_PROMPT).toContain('fix(pr-review): ');
+    const oldAgent = makeAgent({ sessionId: 'benri-agent-aaaaaaaaaaaaaaaa', createdAt: 1000 });
+    const recentAgent = makeAgent({ state: 'working', createdAt: 2000 });
+
+    // Ignores commit chats from older failures.
+    expect(findReviewCommitAgent([oldAgent], step)).toBeNull();
+    expect(findReviewCommitAgent([oldAgent, recentAgent], step)?.sessionId).toBe(
+      recentAgent.sessionId
+    );
+
+    expect(resolveDirtyReviewState(4, null)).toEqual({
+      kind: 'dirty',
+      changedFiles: 4,
+      commitAgent: null,
+    });
+    expect(resolveDirtyReviewState(4, recentAgent)).toEqual({
+      kind: 'running',
+      commitAgent: recentAgent,
+    });
+    const doneAgent = { ...recentAgent, state: 'done' as const };
+    expect(resolveDirtyReviewState(0, doneAgent)).toEqual({
+      kind: 'clean',
+      commitAgent: doneAgent,
+    });
+    expect(resolveDirtyReviewState(2, doneAgent)).toEqual({
+      kind: 'dirty',
+      changedFiles: 2,
+      commitAgent: doneAgent,
+    });
+  });
+
+  it('tracks live follow-up turns on failed skill steps for Autopilot feedback', () => {
+    const sid = 'benri-agent-0123456789abcdef';
+    const step = {
+      ...relayAutopilotRun({
+        steps: [
+          {
+            stepType: 'skill',
+            state: 'failed',
+            stepSessionId: sid,
+            finishedAt: 2000,
+          },
+        ],
+      }).steps[0],
+      recheckAvailable: true,
+    };
+
+    const initial = makeAgent({ sessionId: sid, state: 'done', updatedAt: 1995 });
+    expect(findStepAgent(step, [initial])?.sessionId).toBe(sid);
+    expect(resolveStepFollowupState(step, initial)).toBeNull();
+
+    const working = makeAgent({
+      sessionId: sid,
+      state: 'working',
+      updatedAt: 2010,
+      lastReply: '  Running Go packages\n  and API suite...  ',
+    });
+    expect(resolveStepFollowupState({ ...step, recheckAvailable: false }, working)).toEqual({
+      kind: 'working',
+      agent: working,
+    });
+    expect(followupReplyPreview(working)).toBe('Running Go packages and API suite...');
+
+    const replied = makeAgent({ sessionId: sid, state: 'done', updatedAt: 2050 });
+    expect(resolveStepFollowupState(step, replied)).toEqual({
+      kind: 'ready',
+      agent: replied,
+      updatedAt: 2050,
+    });
+    // Clears after a subsequent Recheck updates step.finishedAt.
+    expect(resolveStepFollowupState({ ...step, finishedAt: 2060 }, replied)).toBeNull();
+
+    const errored = makeAgent({ sessionId: sid, state: 'exited', updatedAt: 2050 });
+    expect(resolveStepFollowupState({ ...step, recheckAvailable: false }, errored)).toEqual({
+      kind: 'error',
+      agent: errored,
+    });
+  });
+
+  it('detects stale HEAD failures on verification steps following Code review', () => {
+    const run = relayAutopilotRun({
+      steps: [
+        { stepType: 'code_review', state: 'passed' },
+        {
+          stepType: 'skill',
+          state: 'failed',
+          error: 'The workspace, branch or HEAD changed during review. Inspect it before retrying.',
+        },
+      ],
+    });
+    expect(isStaleReviewHeadFailure(run.steps[1], run.steps[0])).toBe(true);
+    expect(
+      isStaleReviewHeadFailure(
+        { ...run.steps[1], error: 'HEAD changed after Code review (reviewed aaa, now at bbb).' },
+        run.steps[0]
+      )
+    ).toBe(true);
+    expect(isStaleReviewHeadFailure(run.steps[1], null)).toBe(false);
+    expect(
+      isStaleReviewHeadFailure({ ...run.steps[1], error: 'Tests failed.' }, run.steps[0])
+    ).toBe(false);
+  });
+});

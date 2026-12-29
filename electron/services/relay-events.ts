@@ -6,6 +6,8 @@ import {
   type AutopilotStepAttempt,
   type AutopilotStepRun,
   type AutopilotStepState,
+  type CodeReviewFileReport,
+  type CodeReviewFileStatus,
   type CodeReviewReport,
   isAutopilotHarness,
 } from '../../src/shared/autopilot';
@@ -202,6 +204,70 @@ function reviewHash(value: unknown): value is string {
   return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 }
 
+function reviewFileStatus(value: unknown): CodeReviewFileStatus | undefined {
+  if (
+    value === 'pending' ||
+    value === 'fixed' ||
+    value === 'no_violation' ||
+    value === 'blocked' ||
+    value === 'failed'
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function validStringList(value: unknown, maxItems: number, maxLen: number): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= maxItems &&
+    value.every((v: unknown) => typeof v === 'string' && v.length <= maxLen)
+  );
+}
+
+function validReviewSessions(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 6 &&
+    value.every((v: unknown) => typeof v === 'string' && /^benri-agent-[a-f0-9]{16}$/.test(v))
+  );
+}
+
+function parseReviewFileText(value: unknown): { ok: true; value?: string } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true };
+  if (typeof value !== 'string' || value.length > 1024) return { ok: false };
+  const trimmed = value.trim();
+  return trimmed ? { ok: true, value: trimmed } : { ok: true };
+}
+
+function parseReviewFile(raw: unknown): CodeReviewFileReport | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Message;
+  if (
+    typeof item.path !== 'string' ||
+    item.path.length > 1024 ||
+    !validStringList(item.rules, 512, 1024) ||
+    !validReviewSessions(item.sessions) ||
+    (item.commit !== null && !reviewHash(item.commit))
+  )
+    return null;
+  const status = reviewFileStatus(item.status);
+  if (item.status !== undefined && item.status !== null && !status) return null;
+  const error = parseReviewFileText(item.error);
+  const note = parseReviewFileText(item.note);
+  if (!error.ok || !note.ok) return null;
+  return {
+    path: item.path,
+    rules: item.rules,
+    sessions: item.sessions,
+    commit: item.commit,
+    finalEdit: item.finalEdit === true,
+    ...(status ? { status } : {}),
+    ...(error.value ? { error: error.value } : {}),
+    ...(note.value ? { note: note.value } : {}),
+  };
+}
+
 function reviewReport(raw: unknown): CodeReviewReport | undefined {
   if (
     !raw ||
@@ -217,29 +283,9 @@ function reviewReport(raw: unknown): CodeReviewReport | undefined {
     return;
   const files: CodeReviewReport['files'] = [];
   for (const item of raw.files) {
-    if (
-      !item ||
-      typeof item !== 'object' ||
-      typeof item.path !== 'string' ||
-      item.path.length > 1024 ||
-      !Array.isArray(item.rules) ||
-      item.rules.length > 512 ||
-      !item.rules.every((v: unknown) => typeof v === 'string' && v.length <= 1024) ||
-      !Array.isArray(item.sessions) ||
-      item.sessions.length > 6 ||
-      !item.sessions.every(
-        (v: unknown) => typeof v === 'string' && /^benri-agent-[a-f0-9]{16}$/.test(v)
-      ) ||
-      (item.commit !== null && !reviewHash(item.commit))
-    )
-      return;
-    files.push({
-      path: item.path,
-      rules: item.rules,
-      sessions: item.sessions,
-      commit: item.commit,
-      finalEdit: item.finalEdit === true,
-    });
+    const parsed = parseReviewFile(item);
+    if (!parsed) return;
+    files.push(parsed);
   }
   return { base: raw.base, head: raw.head, files };
 }

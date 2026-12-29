@@ -7,6 +7,7 @@ import {
   Clock,
   ExternalLink,
   FastForward,
+  GitCommitHorizontal,
   Link2,
   Loader2,
   MessagesSquare,
@@ -23,20 +24,42 @@ import type {
   AutopilotRunInfo,
   AutopilotStepRun,
 } from '../../shared/autopilot';
-import { type AgentInfo, providerLabel, type WorkspaceInfo } from '../../shared/types';
+import {
+  type AgentInfo,
+  type ProviderKind,
+  providerLabel,
+  type WorkspaceInfo,
+} from '../../shared/types';
 import { formatTime } from '../format-time';
 import type { AutopilotRow } from '../workspace-sessions';
 import { JobList } from './JobList';
 import { ProviderIcon } from './ProviderIcon';
 import { ReviewDetails } from './ReviewDetails';
 import { StepProgress } from './StepProgress';
+import {
+  findStepAgent,
+  followupReplyPreview,
+  hasActiveFollowup,
+  resolveStepFollowupState,
+  type StepFollowupState,
+} from './step-followup';
+import {
+  COMMIT_AND_PUSH_PROMPT,
+  COMMIT_AND_PUSH_TITLE,
+  type DirtyReviewState,
+  findDirtyReviewStep,
+  findStaleReviewStep,
+  useDirtyReviewState,
+} from './use-dirty-review';
 import './autopilot.css';
 
 interface Props {
   row: AutopilotRow;
   projectId: string;
+  active?: boolean;
   workspaceAgents: AgentInfo[];
   projectWorkspaces: WorkspaceInfo[];
+  accountForHarness?: (harness: ProviderKind) => string | undefined;
   onOpenAgent: (agent: AgentInfo, workspaceName: string, workspaceId: string | null) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onArchived: () => void;
@@ -136,12 +159,14 @@ interface StepCardProps {
   step: AutopilotStepRun;
   run: AutopilotRunInfo;
   busy: boolean;
+  dirtyReview: DirtyReviewState | null;
   workspaceName: string;
   workspaceAgents: AgentInfo[];
   projectWorkspaces: WorkspaceInfo[];
   onOpenAgent: Props['onOpenAgent'];
   onSelectWorkspace?: (workspaceId: string) => void;
   onResume: (mode: AutopilotResumeRequest['mode'], step: AutopilotStepRun) => void;
+  onCommitAndPush?: (step: AutopilotStepRun) => void;
 }
 
 function passVerdictHeading(step: AutopilotStepRun): string {
@@ -156,14 +181,53 @@ function passVerdictHeading(step: AutopilotStepRun): string {
 function failVerdictHeading(step: AutopilotStepRun): string {
   if (step.stepType === 'code_review') return 'Code review stopped';
   if (step.stepType === 'depend_on') return 'Dependency failed';
-  if (step.evaluatorSessionId) {
+  if (step.evaluatorSessionId && step.verdictReason) {
     return `Judge (${providerLabel(step.evaluatorHarness)}): ${step.needsInput ? 'NEEDS INPUT' : 'FAIL'}`;
   }
   const exitNote = step.exitCode !== null && step.exitCode !== 0 ? ` (exit ${step.exitCode})` : '';
   return `Step failed${exitNote}`;
 }
 
-function StepVerdictBox({ step }: { step: AutopilotStepRun }) {
+function FailingReviewActions({
+  step,
+  onOpenReviewEditor,
+}: {
+  step: AutopilotStepRun;
+  onOpenReviewEditor?: (sessionId: string, path: string) => void;
+}) {
+  if (step.stepType !== 'code_review' || !step.review || !onOpenReviewEditor) return null;
+  const failingEditors = step.review.files.filter(
+    (file) => (file.status === 'failed' || file.status === 'blocked') && file.sessions.length > 0
+  );
+  if (failingEditors.length === 0) return null;
+  return (
+    <div className="autopilot-verdict-actions">
+      {failingEditors.slice(0, 2).map((file) => {
+        const sessionId = file.sessions[file.sessions.length - 1];
+        const name = file.path.split('/').pop() || file.path;
+        return (
+          <button
+            type="button"
+            key={file.path}
+            className="btn btn-sm"
+            title={file.path}
+            onClick={() => onOpenReviewEditor(sessionId, file.path)}
+          >
+            <MessagesSquare size={12} /> Open editor · {name}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function StepVerdictBox({
+  step,
+  onOpenReviewEditor,
+}: {
+  step: AutopilotStepRun;
+  onOpenReviewEditor?: (sessionId: string, path: string) => void;
+}) {
   if (step.stepType === 'code_review' && step.state === 'running' && step.waitSummary) {
     return (
       <div role="status" className="autopilot-verdict-box info">
@@ -199,6 +263,7 @@ function StepVerdictBox({ step }: { step: AutopilotStepRun }) {
       <div className="autopilot-verdict-box fail" role="alert">
         <strong>{failVerdictHeading(step)}</strong>
         <span>{step.verdictReason || step.error || 'Step failed without details.'}</span>
+        <FailingReviewActions step={step} onOpenReviewEditor={onOpenReviewEditor} />
       </div>
     );
   }
@@ -310,20 +375,239 @@ function StepAttemptsDetails({
   );
 }
 
+function DirtyReviewNotice({
+  step,
+  dirtyReview,
+}: {
+  step: AutopilotStepRun;
+  dirtyReview: DirtyReviewState | null;
+}) {
+  if (!dirtyReview) return null;
+  if (dirtyReview.kind === 'running') {
+    return (
+      <div role="status" className="autopilot-verdict-box info">
+        <span>
+          {providerLabel(step.harness)} is committing and pushing changes… Retry Step{' '}
+          {step.index + 1} once it finishes.
+        </span>
+      </div>
+    );
+  }
+  if (dirtyReview.kind === 'clean') {
+    const prefix = dirtyReview.commitAgent
+      ? 'Changes committed — checkout is clean.'
+      : 'Checkout is now clean.';
+    return (
+      <div role="status" className="autopilot-verdict-box pass">
+        <strong>Ready to retry</strong>
+        <span>
+          {prefix} Click Retry Step {step.index + 1} to continue Code review.
+        </span>
+      </div>
+    );
+  }
+  if (dirtyReview.commitAgent && dirtyReview.changedFiles && dirtyReview.changedFiles > 0) {
+    const count = dirtyReview.changedFiles;
+    return (
+      <div role="status" className="autopilot-verdict-box warn">
+        <span>
+          Commit agent finished, but {count} uncommitted{' '}
+          {count === 1 ? 'file remains' : 'files remain'}. Inspect its chat or commit the remaining
+          changes before retrying.
+        </span>
+      </div>
+    );
+  }
+  return null;
+}
+
+function DirtyReviewAction({
+  step,
+  busy,
+  dirtyReview,
+  onCommitAndPush,
+  onOpenCommitChat,
+}: {
+  step: AutopilotStepRun;
+  busy: boolean;
+  dirtyReview: DirtyReviewState | null;
+  onCommitAndPush?: StepCardProps['onCommitAndPush'];
+  onOpenCommitChat?: (agent: AgentInfo) => void;
+}) {
+  if (!dirtyReview) return null;
+  if (dirtyReview.kind === 'running') {
+    if (!onOpenCommitChat) return null;
+    return (
+      <button
+        type="button"
+        className="btn btn-sm btn-primary"
+        onClick={() => onOpenCommitChat(dirtyReview.commitAgent)}
+      >
+        <Loader2 size={12} className="spin" /> View commit chat (Running…)
+      </button>
+    );
+  }
+  if (dirtyReview.kind === 'clean') {
+    const commitAgent = dirtyReview.commitAgent;
+    if (!commitAgent || !onOpenCommitChat) return null;
+    return (
+      <button type="button" className="btn btn-sm" onClick={() => onOpenCommitChat(commitAgent)}>
+        <MessagesSquare size={12} /> View commit chat
+      </button>
+    );
+  }
+  if (!onCommitAndPush) return null;
+  const count = dirtyReview.changedFiles;
+  const commitAgent = dirtyReview.commitAgent;
+  const label =
+    count && count > 0
+      ? `Commit & push ${count} ${count === 1 ? 'file' : 'files'} with ${providerLabel(step.harness)}`
+      : `Commit & push with ${providerLabel(step.harness)}`;
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn-sm btn-primary"
+        disabled={busy}
+        title="Launch an agent in this workspace to create logical commits and push changes"
+        onClick={() => onCommitAndPush(step)}
+      >
+        <GitCommitHorizontal size={12} /> {label}
+      </button>
+      {commitAgent && onOpenCommitChat && (
+        <button type="button" className="btn btn-sm" onClick={() => onOpenCommitChat(commitAgent)}>
+          <MessagesSquare size={12} /> View commit chat
+        </button>
+      )}
+    </>
+  );
+}
+
+function StepFollowupNotice({
+  step,
+  hasNextStep,
+  followup,
+}: {
+  step: AutopilotStepRun;
+  hasNextStep: boolean;
+  followup: StepFollowupState | null;
+}) {
+  if (!followup) return null;
+  if (followup.kind === 'working') {
+    const preview = followupReplyPreview(followup.agent);
+    return (
+      <div role="status" className="autopilot-verdict-box info">
+        <strong>Follow-up in progress</strong>
+        <span>
+          {providerLabel(step.harness)} is working on your follow-up in the step chat. Recheck will
+          be available once it finishes.
+        </span>
+        {preview && <span className="autopilot-chain-sub">Latest: {preview}</span>}
+      </div>
+    );
+  }
+  if (followup.kind === 'ready') {
+    const stamp = formatTime(new Date(followup.updatedAt * 1000).toISOString());
+    const action = hasNextStep ? 'Recheck & continue' : `Recheck Step ${step.index + 1}`;
+    return (
+      <div role="status" className="autopilot-verdict-box pass">
+        <strong>Follow-up reply ready</strong>
+        <span>
+          {providerLabel(step.harness)} finished replying in the step chat ({stamp}). Click {action}{' '}
+          to let the judge re-evaluate.
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div role="status" className="autopilot-verdict-box warn">
+      <strong>Follow-up ended with an error</strong>
+      <span>
+        The follow-up turn in the step chat stopped with an error. Inspect the agent chat or retry
+        Step {step.index + 1}.
+      </span>
+    </div>
+  );
+}
+
+function StaleReviewNotice({
+  step,
+  reviewStep,
+}: {
+  step: AutopilotStepRun;
+  reviewStep: AutopilotStepRun | null;
+}) {
+  if (!reviewStep) return null;
+  return (
+    <div role="status" className="autopilot-verdict-box warn">
+      <strong>New commits need Code review first</strong>
+      <span>
+        The branch HEAD changed after Step {reviewStep.index + 1} (Code review) completed, so
+        rechecking or retrying Step {step.index + 1} alone will keep failing. Re-run from Step{' '}
+        {reviewStep.index + 1} to review the updated commit.
+      </span>
+    </div>
+  );
+}
+
+function retryDisabledTitle(followupWorking: boolean, commitRunning: boolean): string | undefined {
+  if (followupWorking) {
+    return 'Wait for the follow-up turn in the step chat to finish before retrying';
+  }
+  if (commitRunning) {
+    return 'Wait for the commit agent to finish before retrying';
+  }
+  return undefined;
+}
+
 function StepRecovery({
   step,
   hasNextStep,
   busy,
+  dirtyReview,
+  staleReviewStep,
+  followup,
   onResume,
+  onCommitAndPush,
+  onOpenCommitChat,
+  onOpenStepChat,
 }: {
   step: AutopilotStepRun;
   hasNextStep: boolean;
   busy: boolean;
+  dirtyReview: DirtyReviewState | null;
+  staleReviewStep: AutopilotStepRun | null;
+  followup: StepFollowupState | null;
   onResume: StepCardProps['onResume'];
+  onCommitAndPush?: StepCardProps['onCommitAndPush'];
+  onOpenCommitChat?: (agent: AgentInfo) => void;
+  onOpenStepChat?: () => void;
 }) {
-  const recheck = step.recheckAvailable === true;
+  const recheck = step.recheckAvailable === true && !staleReviewStep;
+  const needsCommit = dirtyReview?.kind === 'dirty' && Boolean(onCommitAndPush);
+  const commitRunning = dirtyReview?.kind === 'running';
+  const followupWorking = followup?.kind === 'working';
+  const retryBlocked = commitRunning || followupWorking;
+  const retryPrimary = !recheck && !staleReviewStep && !needsCommit && !retryBlocked;
+  const retryTitle = retryDisabledTitle(followupWorking, commitRunning);
   return (
     <div className="autopilot-recovery-bar">
+      {followupWorking && onOpenStepChat && (
+        <button type="button" className="btn btn-sm btn-primary" onClick={onOpenStepChat}>
+          <Loader2 size={12} className="spin" /> Open Agent Chat (Working…)
+        </button>
+      )}
+      {staleReviewStep && (
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={busy || retryBlocked}
+          title="Re-run Code review on the updated branch HEAD before running verification again"
+          onClick={() => onResume('retry', staleReviewStep)}
+        >
+          <RotateCcw size={12} /> Retry from Step {staleReviewStep.index + 1} (Code review)
+        </button>
+      )}
       {recheck && (
         <button
           type="button"
@@ -336,14 +620,32 @@ function StepRecovery({
           {hasNextStep ? 'Recheck & continue' : `Recheck Step ${step.index + 1}`}
         </button>
       )}
+      {dirtyReview?.kind !== 'clean' && (
+        <DirtyReviewAction
+          step={step}
+          busy={busy}
+          dirtyReview={dirtyReview}
+          onCommitAndPush={onCommitAndPush}
+          onOpenCommitChat={onOpenCommitChat}
+        />
+      )}
       <button
         type="button"
-        className={`btn btn-sm${recheck ? '' : ' btn-primary'}`}
-        disabled={busy}
+        className={`btn btn-sm${retryPrimary ? ' btn-primary' : ''}`}
+        disabled={busy || retryBlocked}
+        title={retryTitle}
         onClick={() => onResume('retry', step)}
       >
         <RotateCcw size={12} /> Retry Step {step.index + 1}
       </button>
+      {dirtyReview?.kind === 'clean' && (
+        <DirtyReviewAction
+          step={step}
+          busy={busy}
+          dirtyReview={dirtyReview}
+          onOpenCommitChat={onOpenCommitChat}
+        />
+      )}
       {hasNextStep && (
         <button
           type="button"
@@ -390,17 +692,35 @@ function StepTitle({ step }: { step: AutopilotStepRun }) {
   );
 }
 
+function StepChatButton({ working, onClick }: { working: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="btn btn-sm" onClick={onClick}>
+      {working ? (
+        <>
+          <Loader2 size={12} className="spin" /> Agent Chat · Working…
+        </>
+      ) : (
+        <>
+          <MessagesSquare size={12} /> Open Agent Chat
+        </>
+      )}
+    </button>
+  );
+}
+
 function StepCard({
   projectId,
   step,
   run,
   busy,
+  dirtyReview,
   workspaceName,
   workspaceAgents,
   projectWorkspaces,
   onOpenAgent,
   onSelectWorkspace,
   onResume,
+  onCommitAndPush,
 }: StepCardProps) {
   const canRecover =
     !run.readOnly &&
@@ -412,11 +732,23 @@ function StepCard({
     step.stepType === 'depend_on' &&
     step.state === 'waiting';
   const hasNextStep = step.index + 1 < run.steps.length;
+  const staleReviewStep = findStaleReviewStep(run, step, canRecover);
+  const followup = canRecover
+    ? resolveStepFollowupState(step, findStepAgent(step, workspaceAgents))
+    : null;
 
   const openChat = (sessionId: string, label: string, harness: string) => {
     const ref = makeAgentSessionRef(sessionId, label, harness, run, workspaceAgents);
     onOpenAgent(ref, workspaceName, run.worktreeId ?? null);
   };
+  const openStepChat = step.stepSessionId
+    ? () =>
+        openChat(
+          step.stepSessionId ?? '',
+          `[Autopilot] ${run.flowName} · ${step.skill}`,
+          step.harness
+        )
+    : undefined;
 
   return (
     <article className={`autopilot-step-card state-${step.state}`}>
@@ -439,20 +771,8 @@ function StepCard({
               <FastForward size={12} /> Skip wait &amp; continue
             </button>
           )}
-          {step.stepSessionId && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() =>
-                openChat(
-                  step.stepSessionId ?? '',
-                  `[Autopilot] ${run.flowName} · ${step.skill}`,
-                  step.harness
-                )
-              }
-            >
-              <MessagesSquare size={12} /> Open Agent Chat
-            </button>
+          {openStepChat && (
+            <StepChatButton working={followup?.kind === 'working'} onClick={openStepChat} />
           )}
           {step.evaluatorSessionId && (
             <button
@@ -490,7 +810,15 @@ function StepCard({
         jobs={step.jobs}
         readOnly={busy || run.readOnly || step.state !== 'running'}
       />
-      <StepVerdictBox step={step} />
+      <StepVerdictBox
+        step={step}
+        onOpenReviewEditor={(id, path) => openChat(id, `[Code review] ${path}`, step.harness)}
+      />
+      <StaleReviewNotice step={step} reviewStep={staleReviewStep} />
+      {canRecover && (
+        <StepFollowupNotice step={step} hasNextStep={hasNextStep} followup={followup} />
+      )}
+      {canRecover && <DirtyReviewNotice step={step} dirtyReview={dirtyReview} />}
       {step.review && (
         <ReviewDetails
           report={step.review}
@@ -499,7 +827,18 @@ function StepCard({
       )}
 
       {canRecover && (
-        <StepRecovery step={step} hasNextStep={hasNextStep} busy={busy} onResume={onResume} />
+        <StepRecovery
+          step={step}
+          hasNextStep={hasNextStep}
+          busy={busy}
+          dirtyReview={dirtyReview}
+          staleReviewStep={staleReviewStep}
+          followup={followup}
+          onResume={onResume}
+          onCommitAndPush={onCommitAndPush}
+          onOpenCommitChat={(agent) => onOpenAgent(agent, workspaceName, run.worktreeId ?? null)}
+          onOpenStepChat={openStepChat}
+        />
       )}
 
       <StepAttemptsDetails step={step} onOpenChat={openChat} />
@@ -510,8 +849,10 @@ function StepCard({
 export function AutopilotRunView({
   row,
   projectId,
+  active = true,
   workspaceAgents,
   projectWorkspaces,
+  accountForHarness,
   onOpenAgent,
   onSelectWorkspace,
   onArchived,
@@ -564,6 +905,14 @@ export function AutopilotRunView({
   }, [projectId, runId, applyRunSnapshot]);
 
   const run = liveRun && liveRun.runId === runId ? liveRun : row.run;
+  const dirtyReviewStep = findDirtyReviewStep(run);
+  const dirtyReview = useDirtyReviewState({
+    projectId,
+    workspaceId,
+    active,
+    step: dirtyReviewStep,
+    workspaceAgents,
+  });
 
   const handleStop = async () => {
     if (actionBusy || run.readOnly) return;
@@ -600,6 +949,34 @@ export function AutopilotRunView({
     }
   };
 
+  const handleCommitAndPush = async (step: AutopilotStepRun) => {
+    if (actionBusy || run.readOnly || !workspaceId) return;
+    const accountId =
+      accountForHarness?.(step.harness) ||
+      workspaceAgents.find((agent) => agent.agentType === step.harness && agent.accountId)
+        ?.accountId ||
+      undefined;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const res = await window.benri.createWorkspaceAgent({
+        projectId,
+        workspaceId,
+        runtime: 'benri',
+        agent: step.harness,
+        title: COMMIT_AND_PUSH_TITLE,
+        prompt: COMMIT_AND_PUSH_PROMPT,
+        accountId,
+      });
+      if (!res.ok) setActionError(res.error);
+      else if (res.surface === 'chat') onOpenAgent(res.agent, row.workspaceName, workspaceId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleArchive = async () => {
     if (actionBusy || run.readOnly || run.status === 'running') return;
     setActionBusy(true);
@@ -615,6 +992,8 @@ export function AutopilotRunView({
     }
   };
 
+  const activeFollowup = hasActiveFollowup(run, workspaceAgents);
+
   return (
     <div className="autopilot-run-page">
       <header className="autopilot-run-header">
@@ -623,6 +1002,11 @@ export function AutopilotRunView({
             <Workflow size={18} style={{ color: 'var(--accent-hover)' }} />
             <h2>{run.flowName}</h2>
             {runStatusBadge(run.status)}
+            {activeFollowup && (
+              <span className="badge badge-blue">
+                <Loader2 size={11} className="spin" /> Follow-up working
+              </span>
+            )}
             {run.readOnly && <span className="badge badge-gray">Read-only</span>}
           </div>
           <div className="autopilot-run-sub">
@@ -697,12 +1081,14 @@ export function AutopilotRunView({
             step={step}
             run={run}
             busy={actionBusy}
+            dirtyReview={dirtyReviewStep?.index === step.index ? dirtyReview : null}
             workspaceName={row.workspaceName}
             workspaceAgents={workspaceAgents}
             projectWorkspaces={projectWorkspaces}
             onOpenAgent={onOpenAgent}
             onSelectWorkspace={onSelectWorkspace}
             onResume={(mode, step) => void handleResume(mode, step)}
+            onCommitAndPush={workspaceId ? (s) => void handleCommitAndPush(s) : undefined}
           />
         ))}
       </div>

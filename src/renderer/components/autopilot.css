@@ -118,6 +118,21 @@
   gap: 8px;
 }
 
+.review-report {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.review-issues {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 10px;
+  border-radius: 7px;
+  background: var(--bg-input);
+  border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));
+}
+
 .review-details {
   font-size: 12px;
   color: var(--text-secondary);
@@ -128,9 +143,41 @@
   cursor: pointer;
 }
 
+.review-files-list {
+  max-height: 360px;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+
 .review-file {
   padding: 8px 0;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.review-file:last-child {
+  border-bottom: none;
+}
+
+.review-file.is-issue .review-file-path {
+  color: var(--text-primary);
+}
+
+.review-file-error {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+.review-file-error.is-blocked {
+  color: var(--amber);
+}
+
+.review-file-note {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .autopilot-step-col-headers,
@@ -258,6 +305,86 @@
   cursor: pointer;
   color: var(--text-primary);
   font-size: 12px;
+}
+
+.autopilot-env-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.autopilot-env-scope {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.autopilot-env-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.autopilot-env-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autopilot-env-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.5fr) auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.autopilot-env-row input[type="text"],
+.autopilot-env-row input[type="password"] {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.autopilot-env-secret {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.autopilot-env-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.autopilot-env-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 640px) {
+  .autopilot-env-row {
+    grid-template-columns: 1fr auto;
+  }
 }
 
 /* Workspace launcher Autopilot tab */
@@ -457,6 +584,14 @@
 .autopilot-verdict-box.fail {
   background: var(--red-soft);
   color: var(--red);
+}
+
+.autopilot-verdict-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
 .autopilot-verdict-box.info {

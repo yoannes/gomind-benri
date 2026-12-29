@@ -84,16 +84,23 @@ export interface AutopilotStepAttempt {
   finishedAt: number | null;
 }
 
+export type CodeReviewFileStatus = 'pending' | 'fixed' | 'no_violation' | 'blocked' | 'failed';
+
+export interface CodeReviewFileReport {
+  path: string;
+  rules: string[];
+  sessions: string[];
+  commit: string | null;
+  finalEdit: boolean;
+  status?: CodeReviewFileStatus;
+  error?: string;
+  note?: string;
+}
+
 export interface CodeReviewReport {
   base: string;
   head: string;
-  files: Array<{
-    path: string;
-    rules: string[];
-    sessions: string[];
-    commit: string | null;
-    finalEdit: boolean;
-  }>;
+  files: CodeReviewFileReport[];
 }
 
 export interface AutopilotStepRun {
