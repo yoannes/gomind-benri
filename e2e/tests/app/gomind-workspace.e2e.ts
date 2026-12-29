@@ -53,7 +53,14 @@ function installSkills(repo: string, bin: string) {
     path.join(bin, 'codex'),
     `#!/bin/sh
 set -eu
-[ "$1" = exec ] || exit 1
+# The relay passes GoMind MCP settings as global -c key=value pairs before exec.
+while [ "$#" -ge 2 ] && [ "$1" = -c ]; do
+  case "$2" in
+    ?*=?*) shift 2 ;;
+    *) exit 1 ;;
+  esac
+done
+[ "$#" -gt 0 ] && [ "$1" = exec ] || exit 1
 cat >> skill-prompt
 echo '{"type":"thread.started","thread_id":"demo-thread"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"Inspection finished"}}'
