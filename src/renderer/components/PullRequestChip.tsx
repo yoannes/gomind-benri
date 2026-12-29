@@ -13,6 +13,7 @@ import './pull-request.css';
 
 interface Props {
   url: string;
+  label?: string;
   status?: PullRequestStatus | null;
   onOpen: (url: string) => void;
 }
@@ -46,7 +47,7 @@ function GithubMark() {
   );
 }
 
-export function PullRequestChip({ url, status, onOpen }: Props) {
+export function PullRequestChip({ url, label, status, onOpen }: Props) {
   const anchor = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const popover = useRef<HTMLDialogElement>(null);
@@ -117,7 +118,7 @@ export function PullRequestChip({ url, status, onOpen }: Props) {
         ref={anchor}
         type="button"
         className={`workspace-details-toggle pr-chip ${tone}`}
-        aria-label={`${summary}. ${title}`}
+        aria-label={`${label ? `${label} · ` : ''}${summary}. ${title}`}
         onMouseEnter={show}
         onMouseLeave={hide}
         onFocus={show}
@@ -125,7 +126,8 @@ export function PullRequestChip({ url, status, onOpen }: Props) {
         onClick={() => onOpen(url)}
       >
         <GitPullRequest size={12} />
-        PR{status?.number ? ` #${status.number}` : ''}
+        {label ?? 'PR'}
+        {status?.number ? ` #${status.number}` : ''}
         <Mark tone={tone} />
       </button>
       {open &&

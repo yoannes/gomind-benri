@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { type Ref, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
+import { taskStatusLabel } from '../../shared/task-status';
 import type {
   AgentInfo,
   AgentState,
@@ -45,15 +46,13 @@ import type {
   WorkflowConfig,
   WorkspaceInfo,
 } from '../../shared/types';
-import {
-  allConfiguredStatuses,
-  formatIdleDuration,
-  type WorkspaceAttentionInfo,
-} from '../../shared/workflow';
+import { formatIdleDuration, type WorkspaceAttentionInfo } from '../../shared/workflow';
 import { sessionTitle, standaloneAgents } from '../workspace-sessions';
 import { PullRequestChip } from './PullRequestChip';
 import { SharedActivityButton } from './SharedActivity';
 import { ContainerHealthBadge, TaskPriorityBadge } from './StatusBadge';
+import { TaskFieldLabel } from './TaskFields';
+import { TaskStatusSelect } from './TaskStatusSelect';
 import { workspaceRemovalTitle } from './use-workspace-removal';
 
 interface Props {
@@ -109,28 +108,31 @@ const sessionStates: Record<
 function ParentBreadcrumb({
   task,
   parentTask,
+  fieldLabel,
 }: {
   task?: GomindTaskInfo | null;
   parentTask?: GomindTaskInfo | null;
+  fieldLabel?: string;
 }) {
   if (!task?.parentId) return null;
   const id = parentTask?.id ?? task.parentId;
   const title = parentTask && parentTask.title !== parentTask.id ? parentTask.title : null;
   const label = title ? `${id} · ${title}` : id;
   return (
-    <div className="workspace-parent" title={`Subtask of ${label}`}>
+    <div className="workspace-parent" title={`${fieldLabel ?? 'Subtask of'} ${label}`}>
       <CornerDownRight size={12} />
+      <TaskFieldLabel label={fieldLabel} />
       <span className="mono">{id}</span>
       {title && <span className="workspace-parent-title">{title}</span>}
     </div>
   );
 }
 
-function SubtasksBadge({ subtasks }: { subtasks?: GomindTaskInfo[] }) {
+function SubtasksBadge({ subtasks, workflowConfig }: Pick<Props, 'subtasks' | 'workflowConfig'>) {
   if (!subtasks?.length) return null;
   const done = subtasks.filter((child) => child.lifecycle === 'done').length;
   const summary = subtasks
-    .map((child) => `${child.id} (${child.status ?? 'no status'})`)
+    .map((child) => `${child.id} (${taskStatusLabel(child.status, workflowConfig) || 'no status'})`)
     .join(', ');
   return (
     <span className="badge badge-gray" title={`Subtasks: ${summary}`}>
@@ -439,14 +441,14 @@ export function WorkspaceCard({
   const [comments, setComments] = useState<GomindTaskComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentsLoadedFor, setCommentsLoadedFor] = useState<string | null>(null);
-  const [statusSaving, setStatusSaving] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [commentSaving, setCommentSaving] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
 
   const issueKey = task?.id;
   const title = task?.title || workspace.name;
-  const commentConfig = workflowConfig?.gomind.fields.comments;
+  const fields = workflowConfig?.gomind.fields;
+  const commentConfig = fields?.comments;
 
   const handleToggleTaskPanel = async () => {
     const next = !taskPanelOpen;
@@ -467,26 +469,6 @@ export function WorkspaceCard({
       } finally {
         setCommentsLoading(false);
       }
-    }
-  };
-
-  const handleStatusChange = async (newStatus: string) => {
-    if (!task || !newStatus || newStatus === task.status) return;
-    setStatusSaving(true);
-    setTaskError(null);
-    try {
-      const res = await window.benri.updateTaskStatus({
-        projectId,
-        taskId: task.id,
-        newStatus,
-      });
-      if (!res.ok) {
-        setTaskError(res.error ?? 'Failed to update task status.');
-      }
-    } catch (err) {
-      setTaskError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setStatusSaving(false);
     }
   };
 
@@ -660,7 +642,12 @@ export function WorkspaceCard({
       <>
         {task ? (
           <>
-            {renderTaskStatus(task)}
+            <TaskStatusSelect
+              key={task.subject}
+              projectId={projectId}
+              task={task}
+              config={workflowConfig}
+            />
             {onRunSkill && (
               <button
                 type="button"
@@ -678,16 +665,21 @@ export function WorkspaceCard({
               onCreateTerminal={onCreateTerminal}
             />
             {task.assignee && (
-              <span className="task-meta-pill" title="Assignee in Gomind">
+              <span
+                className="task-meta-pill"
+                title={`${fields?.assignee?.label ?? 'Assignee'} in Gomind`}
+              >
                 <User size={12} />
+                <TaskFieldLabel label={fields?.assignee?.label} />
                 {task.assignee}
                 {isMine && <span className="badge badge-blue">You</span>}
               </span>
             )}
-            <TaskPriorityBadge priority={task.priority} />
+            <TaskPriorityBadge priority={task.priority} label={fields?.priority?.label} />
             {task.prUrl && (
               <PullRequestChip
                 url={task.prUrl}
+                label={fields?.prUrl?.label}
                 status={prStatus}
                 onOpen={(url) => void window.benri.openExternalUrl(url)}
               />
@@ -712,32 +704,6 @@ export function WorkspaceCard({
     );
   }
 
-  function renderTaskStatus(task: GomindTaskInfo) {
-    const statusOptions = workflowConfig ? allConfiguredStatuses(workflowConfig) : [];
-    if (task.status && !statusOptions.includes(task.status)) {
-      statusOptions.unshift(task.status);
-    }
-    return (
-      <span className="task-status-wrap" title="Gomind task status (click to change)">
-        {statusSaving ? <Loader2 size={12} className="spin" /> : <CircleDot size={12} />}
-        <select
-          className="task-status-select"
-          aria-label={`Status for ${task.id}`}
-          value={task.status ?? ''}
-          disabled={statusSaving}
-          onChange={(e) => void handleStatusChange(e.target.value)}
-        >
-          {!task.status && <option value="">No status</option>}
-          {statusOptions.map((st) => (
-            <option key={st} value={st}>
-              {st.replace(/[-_]/g, ' ')}
-            </option>
-          ))}
-        </select>
-      </span>
-    );
-  }
-
   function renderTitle() {
     return (
       <h3 className="workspace-title" title={workspace.name}>
@@ -746,7 +712,10 @@ export function WorkspaceCard({
         ) : (
           <FolderGit2 size={16} />
         )}
-        <span className="workspace-name">{title}</span>
+        <span className="workspace-name">
+          {task && task.title !== task.id && <TaskFieldLabel label={fields?.title.label} />}
+          {title}
+        </span>
         {workspace.unread && (
           <span className="dot dot-amber" role="img" aria-label="Unread" title="Unread" />
         )}
@@ -780,7 +749,8 @@ export function WorkspaceCard({
             onClick={() => void handleToggleTaskPanel()}
           >
             <MessageSquare size={12} />
-            Comments{task.commentSubjects.length > 0 ? ` (${task.commentSubjects.length})` : ''}
+            {commentConfig.label ?? 'Comments'}
+            {task.commentSubjects.length > 0 ? ` (${task.commentSubjects.length})` : ''}
             <ChevronDown size={13} />
           </button>
         )}
@@ -800,6 +770,7 @@ export function WorkspaceCard({
   }
 
   function renderWorkspaceLinks() {
+    const dependsOn = fields?.dependsOn?.label ?? 'Depends on';
     return (
       <>
         {(workspace.repoName || workspace.branch) && (
@@ -820,12 +791,12 @@ export function WorkspaceCard({
         )}
         {workspace.issueRef && workspace.issueRef !== issueKey && <span>{workspace.issueRef}</span>}
         {task && task.dependsOn.length > 0 && (
-          <span className="badge badge-gray" title={`Depends on ${task.dependsOn.join(', ')}`}>
+          <span className="badge badge-gray" title={`${dependsOn} ${task.dependsOn.join(', ')}`}>
             <Link2 size={11} />
-            Depends on {task.dependsOn.join(', ')}
+            {dependsOn} {task.dependsOn.join(', ')}
           </span>
         )}
-        <SubtasksBadge subtasks={subtasks} />
+        <SubtasksBadge subtasks={subtasks} workflowConfig={workflowConfig} />
         {workspace.ports.length > 0 && (
           <span>
             <Globe size={12} />
@@ -849,7 +820,11 @@ export function WorkspaceCard({
     >
       <div className="workspace-card-header">
         <div>
-          <ParentBreadcrumb task={task} parentTask={parentTask} />
+          <ParentBreadcrumb
+            task={task}
+            parentTask={parentTask}
+            fieldLabel={fields?.parent?.label}
+          />
           {renderTitle()}
 
           <div className="workspace-meta">

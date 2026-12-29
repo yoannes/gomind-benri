@@ -17,11 +17,18 @@ export function ProjectHealthDot({ health }: { health: ProjectOverallHealth }) {
   return <span className={`dot ${cls}`} title={health} />;
 }
 
-export function TaskPriorityBadge({ priority }: { priority: string | null }) {
+export function TaskPriorityBadge({
+  priority,
+  label,
+}: {
+  priority: string | null;
+  label?: string;
+}) {
   if (!priority) return null;
   const tone = priority === 'p0' ? 'red' : priority === 'p1' ? 'amber' : 'gray';
   return (
     <span className={`badge badge-${tone}`}>
+      {label && `${label} `}
       {/^p\d+$/.test(priority) ? priority.toUpperCase() : priority}
     </span>
   );

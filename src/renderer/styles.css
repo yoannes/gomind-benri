@@ -561,6 +561,10 @@ select {
   flex-shrink: 0;
 }
 
+.workspace-meta > .badge {
+  white-space: normal;
+}
+
 .workspace-status {
   color: var(--purple);
 }
@@ -1643,26 +1647,49 @@ label.account-row {
   border-color: color-mix(in srgb, var(--purple) 35%, transparent);
 }
 
+.task-field-label {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+:is(.task-card h3, .workspace-name, .task-card-details p, .overview-note) .task-field-label {
+  margin-inline-end: 4px;
+}
+
+.task-status-control,
 .task-status-wrap {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   gap: 4px;
   color: var(--text-secondary);
 }
 
+.task-status-control {
+  flex-wrap: wrap;
+}
+
 .task-status-select {
+  min-width: 0;
+  text-overflow: ellipsis;
   background: var(--gray-soft);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 1px 6px;
   color: var(--text-primary);
   font-size: 11.5px;
-  text-transform: capitalize;
   cursor: pointer;
 }
 
 .task-status-select:hover:not(:disabled) {
   border-color: var(--accent);
+}
+
+.task-status-error {
+  order: 1;
+  flex-basis: 100%;
+  color: var(--red);
 }
 
 .task-meta-pill {

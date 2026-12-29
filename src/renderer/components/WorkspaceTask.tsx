@@ -1,6 +1,5 @@
 import {
   Brain,
-  CircleDot,
   CornerDownRight,
   GitPullRequest,
   Link2,
@@ -11,11 +10,14 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { githubPullUrl, type PullRequestStatus } from '../../shared/pull-request';
+import { taskStatusLabel } from '../../shared/task-status';
 import type { GomindTaskComment, GomindTaskInfo, ProjectTasksSnapshot } from '../../shared/types';
 import { findChildTasks, findParentTask } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
 import { PullRequestChip } from './PullRequestChip';
 import { TaskPriorityBadge } from './StatusBadge';
+import { TaskFieldLabel, TaskLabels } from './TaskFields';
+import { TaskStatusSelect } from './TaskStatusSelect';
 
 interface Props {
   projectId: string;
@@ -25,13 +27,16 @@ interface Props {
   prByUrl: Record<string, PullRequestStatus>;
 }
 
-function TaskText({ text }: { text: string }) {
+function TaskText({ text, label }: { text: string; label?: string }) {
   const [expanded, setExpanded] = useState(false);
   const long = text.length > 450 || text.split('\n').length > 6;
   const preview = text.slice(0, 450).split('\n', 6).join('\n');
   return (
     <div>
-      <p className="overview-note">{long && !expanded ? `${preview}…` : text}</p>
+      <p className="overview-note">
+        <TaskFieldLabel label={label} />
+        {long && !expanded ? `${preview}…` : text}
+      </p>
       {long && (
         <button
           type="button"
@@ -47,10 +52,12 @@ function TaskText({ text }: { text: string }) {
 }
 
 function RecentComments({
+  label,
   projectId,
   taskId,
   fetchedAt,
 }: {
+  label?: string;
   projectId: string;
   taskId: string;
   fetchedAt: string | null;
@@ -73,7 +80,7 @@ function RecentComments({
   return (
     <div className="overview-comments">
       <h4>
-        <MessageSquare size={13} /> Recent comments
+        <MessageSquare size={13} /> {label ?? 'Recent comments'}
       </h4>
       {comments === undefined && <p role="status">Loading comments…</p>}
       {comments === null && (
@@ -102,11 +109,12 @@ function ParentTask({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasks
   return (
     <div className="overview-parent">
       <CornerDownRight size={13} />
+      <TaskFieldLabel label={tasks.config?.gomind.fields.parent?.label} />
       <span className="mono">{id}</span>
       {parent && parent.title !== parent.id && <span>{parent.title}</span>}
       {parent?.status && (
         <span className={`badge badge-${parent.lifecycle === 'done' ? 'green' : 'gray'}`}>
-          {parent.status}
+          {taskStatusLabel(parent.status, tasks.config)}
         </span>
       )}
     </div>
@@ -128,7 +136,7 @@ function Subtasks({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSn
           {child.title !== child.id && child.title}
           {child.status && (
             <span className={`badge badge-${child.lifecycle === 'done' ? 'green' : 'gray'}`}>
-              {child.status}
+              {taskStatusLabel(child.status, tasks.config)}
             </span>
           )}
         </div>
@@ -142,7 +150,7 @@ function Dependencies({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTas
   return (
     <div className="overview-dependencies">
       <h4>
-        <Link2 size={13} /> Depends on
+        <Link2 size={13} /> {tasks.config?.gomind.fields.dependsOn?.label ?? 'Depends on'}
       </h4>
       {task.dependsOn.map((id) => {
         const dependency = tasks.tasks.find((other) => other.id === id);
@@ -150,7 +158,11 @@ function Dependencies({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTas
           <div key={id} className="overview-inline">
             <span className="mono">{id}</span>
             {dependency && dependency.title !== id && dependency.title}
-            {dependency?.status && <span className="badge badge-gray">{dependency.status}</span>}
+            {dependency?.status && (
+              <span className="badge badge-gray">
+                {taskStatusLabel(dependency.status, tasks.config)}
+              </span>
+            )}
           </div>
         );
       })}
@@ -162,23 +174,28 @@ function TaskDetails({
   task,
   current,
   prByUrl,
-  showAssignee,
-}: Pick<Props, 'current' | 'prByUrl'> & { task: GomindTaskInfo; showAssignee: boolean }) {
+  tasks,
+}: Pick<Props, 'current' | 'prByUrl'> & { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
   const url = task.prUrl && githubPullUrl(task.prUrl);
+  const fields = tasks.config?.gomind.fields;
   return (
     <>
       <div className="overview-inline">
         <strong className="mono">{task.id}</strong>
-        {task.status && (
-          <span className={`badge badge-${task.lifecycle === 'done' ? 'green' : 'blue'}`}>
-            <CircleDot size={11} />
-            {task.status}
-          </span>
-        )}
-        <TaskPriorityBadge priority={task.priority} />
+        <TaskStatusSelect
+          key={task.subject}
+          projectId={tasks.projectId}
+          task={task}
+          config={tasks.config}
+          fetchedAt={tasks.fetchedAt}
+          badge
+          disabled={tasks.syncing || !!tasks.error}
+        />
+        <TaskPriorityBadge priority={task.priority} label={fields?.priority?.label} />
         {url ? (
           <PullRequestChip
             url={url}
+            label={fields?.prUrl?.label}
             status={prByUrl[url]}
             onOpen={(link) => void window.benri.openExternalUrl(link)}
           />
@@ -190,29 +207,34 @@ function TaskDetails({
           )
         )}
       </div>
-      {task.title !== task.id && <h4 className="overview-task-title">{task.title}</h4>}
-      {(showAssignee || task.updatedAt) && (
+      {task.title !== task.id && (
+        <h4 className="overview-task-title">
+          <TaskFieldLabel label={fields?.title.label} />
+          {task.title}
+        </h4>
+      )}
+      {(fields?.assignee || task.updatedAt) && (
         <div className="overview-inline">
-          {showAssignee && (
+          {fields?.assignee && (
             <span className="overview-inline">
-              <User size={13} /> Assignee
+              <User size={13} /> {fields.assignee.label ?? 'Assignee'}
               <strong>
                 {task.assignee || 'Unassigned'}
                 {current.isMine && ' (you)'}
               </strong>
             </span>
           )}
-          {task.updatedAt && <span>Updated {task.updatedAt}</span>}
+          {task.updatedAt && (
+            <span>
+              {fields?.updatedAt?.label ?? 'Updated'} {task.updatedAt}
+            </span>
+          )}
         </div>
       )}
-      {task.description && <TaskText text={task.description} />}
+      {task.description && <TaskText text={task.description} label={fields?.description?.label} />}
       {task.labels.length > 0 && (
         <div className="overview-inline">
-          {task.labels.map((label) => (
-            <span key={label} className="badge badge-gray">
-              {label}
-            </span>
-          ))}
+          <TaskLabels label={fields?.labels?.label} labels={task.labels} />
         </div>
       )}
     </>
@@ -289,17 +311,13 @@ export function WorkspaceTask({ current, projectId, tasks, connected, prByUrl }:
       {task && tasks ? (
         <>
           <ParentTask task={task} tasks={tasks} />
-          <TaskDetails
-            task={task}
-            current={current}
-            prByUrl={prByUrl}
-            showAssignee={!!tasks.config?.gomind.fields.assignee}
-          />
+          <TaskDetails task={task} current={current} prByUrl={prByUrl} tasks={tasks} />
           <Subtasks task={task} tasks={tasks} />
           <Dependencies task={task} tasks={tasks} />
           {tasks.config?.gomind.fields.comments && (
             <RecentComments
               key={task.subject}
+              label={tasks.config.gomind.fields.comments.label}
               projectId={projectId}
               taskId={task.id}
               fetchedAt={tasks.fetchedAt}
