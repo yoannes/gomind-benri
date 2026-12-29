@@ -158,6 +158,16 @@ pub(super) fn failure_head<'a>(
         .strip_prefix(MARKER)
 }
 
+pub(super) fn verify_before_recheck(ctx: &WorkerCtx<'_>, index: usize) -> Result<(), String> {
+    if !is_verification(&ctx.plan.steps, index) {
+        return Ok(());
+    }
+    let meta = read_run_meta(ctx.dir).ok_or(STALE)?;
+    let current = round(&meta, index - 1)?;
+    let head = verified_head(&meta, index, current)?;
+    review::verify_head(ctx, head)
+}
+
 pub(super) fn decide(
     ctx: &WorkerCtx<'_>,
     index: usize,

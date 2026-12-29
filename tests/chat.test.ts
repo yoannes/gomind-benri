@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { GomindAuthService } from '../electron/services/gomind-auth';
 import { mcpAuthorization } from '../electron/services/mcp-login';
 import { ProjectChatService } from '../electron/services/project-chat-tools';
 import { relayStreamEvent } from '../electron/services/relay-events';
@@ -580,5 +584,160 @@ describe('project chat workspace tools and session isolation', () => {
       deleteBranch: true,
       force: false,
     });
+  });
+
+  it('exports persisted GoMind relay credentials and excludes session-only credentials', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-gomind-relay-creds-'));
+    try {
+      const cipher = {
+        encrypt: async (plain: string) => Buffer.from(plain, 'utf8').toString('base64'),
+        decrypt: async (data: string) => Buffer.from(data, 'base64').toString('utf8'),
+      };
+      const encryptedTokens = await cipher.encrypt(
+        JSON.stringify({
+          accessToken: 'acc-live',
+          refreshToken: 'ref-live',
+          clientSecret: 'sec-live',
+        })
+      );
+      const record = {
+        mcpUrl: 'https://mcp.gominddb.com',
+        collection: 'GO',
+        clientId: 'benri-client',
+        resource: 'https://mcp.gominddb.com',
+        tokenEndpoint: 'https://mcp.gominddb.com/oauth/token',
+        revocationEndpoint: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        scopes: [],
+        hasRefreshToken: true,
+        serverName: 'gomind',
+        serverVersion: '1.0.0',
+        tools: [],
+        lastVerifiedAt: new Date().toISOString(),
+        encryptedTokens,
+      };
+      await fs.writeFile(
+        path.join(dir, 'gomind-auth.json'),
+        JSON.stringify({ 'proj-1': record }),
+        'utf8'
+      );
+
+      const auth = new GomindAuthService(dir, async () => {}, cipher);
+      await auth.ready;
+
+      const creds = await auth.getRelayCredentials('proj-1', 'https://mcp.gominddb.com/');
+      expect(creds).toMatchObject({
+        mcpUrl: 'https://mcp.gominddb.com',
+        resource: 'https://mcp.gominddb.com',
+        tokenEndpoint: 'https://mcp.gominddb.com/oauth/token',
+        clientId: 'benri-client',
+        clientSecret: 'sec-live',
+        accessToken: 'acc-live',
+        refreshToken: 'ref-live',
+      });
+      expect(await auth.getRelayCredentials('proj-1', 'https://other.gominddb.com')).toBeNull();
+      expect(
+        await auth.getRelayCredentials('proj-1', '  HTTPS://MCP.GomindDB.com/  ')
+      ).toMatchObject({
+        accessToken: 'acc-live',
+        refreshToken: 'ref-live',
+      });
+
+      // Adopting fresher relay tokens updates stored credentials, persists tokenUpdatedAt across restart,
+      // and rejects mismatched clientId or mcpUrl.
+      const futureExp = Math.floor(Date.now() / 1000) + 7200;
+      const newerUpdatedAt = Math.floor(Date.now() / 1000) + 60;
+      expect(
+        await auth.adoptRelayTokens('proj-1', {
+          mcpUrl: 'https://mcp.gominddb.com',
+          clientId: 'wrong-client',
+          accessToken: 'acc-wrong',
+          refreshToken: 'ref-wrong',
+          expiresAtSecs: futureExp,
+          updatedAt: newerUpdatedAt,
+        })
+      ).toBe(false);
+      expect(
+        await auth.adoptRelayTokens('proj-1', {
+          mcpUrl: 'https://mcp.gominddb.com',
+          clientId: 'benri-client',
+          accessToken: 'acc-rotated',
+          refreshToken: 'ref-rotated',
+          expiresAtSecs: futureExp,
+          updatedAt: newerUpdatedAt,
+        })
+      ).toBe(true);
+
+      const reloaded = new GomindAuthService(dir, async () => {}, cipher);
+      await reloaded.ready;
+      const afterRestart = await reloaded.getRelayCredentials('proj-1');
+      expect(afterRestart).toMatchObject({
+        accessToken: 'acc-rotated',
+        refreshToken: 'ref-rotated',
+        clientSecret: 'sec-live',
+      });
+      expect(afterRestart?.updatedAt).toBeGreaterThanOrEqual(newerUpdatedAt - 1);
+
+      // When local access token is expired, pullRelayAuth lets Electron adopt a relay-refreshed token
+      // instead of reusing a rotated refresh token against the OAuth server.
+      await fs.writeFile(
+        path.join(dir, 'gomind-auth.json'),
+        JSON.stringify({
+          'proj-1': {
+            ...record,
+            expiresAt: new Date(Date.now() - 60_000).toISOString(),
+            tokenUpdatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+          },
+        }),
+        'utf8'
+      );
+      const expiredAuth = new GomindAuthService(dir, async () => {}, cipher);
+      await expiredAuth.ready;
+      expiredAuth.setRelayAuthPuller(async () => ({
+        mcpUrl: 'https://mcp.gominddb.com',
+        clientId: 'benri-client',
+        accessToken: 'acc-from-relay',
+        refreshToken: 'ref-from-relay',
+        expiresAtSecs: futureExp,
+        updatedAt: Math.floor(Date.now() / 1000),
+      }));
+      expect(await expiredAuth.getMcpConnection('proj-1')).toEqual({
+        url: 'https://mcp.gominddb.com',
+        token: 'acc-from-relay',
+      });
+
+      // When encryption is unavailable, loaded plaintext migrates to sessionOnly and must not export to relay disk.
+      const memDir = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-gomind-session-only-'));
+      try {
+        const { encryptedTokens: _drop, ...metaOnly } = record;
+        await fs.writeFile(
+          path.join(memDir, 'gomind-auth.json'),
+          JSON.stringify({
+            'proj-mem': {
+              ...metaOnly,
+              plainTokens: { accessToken: 'mem-only', refreshToken: 'mem-ref', clientSecret: null },
+            },
+          }),
+          'utf8'
+        );
+        const unavailableCipher = {
+          encrypt: async () => null,
+          decrypt: async () => '',
+        };
+        const memAuth = new GomindAuthService(memDir, async () => {}, unavailableCipher);
+        await memAuth.ready;
+        expect(
+          await memAuth.getRelayCredentials('proj-mem', 'https://mcp.gominddb.com')
+        ).toBeNull();
+        expect(await memAuth.getMcpConnection('proj-mem', 'https://mcp.gominddb.com')).toEqual({
+          url: 'https://mcp.gominddb.com',
+          token: 'mem-only',
+        });
+      } finally {
+        await fs.rm(memDir, { recursive: true, force: true });
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

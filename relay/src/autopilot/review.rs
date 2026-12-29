@@ -5,6 +5,7 @@ mod git;
 mod jev;
 mod paths;
 mod queue;
+mod reply;
 mod score;
 
 use super::worker::{is_cancelled_or_stale, WorkerCtx};
@@ -13,7 +14,7 @@ use super::{
     AutopilotStepMeta, DirLock,
 };
 use crate::protocol::unix_ts_secs;
-use crate::sessions::{provider_cli_name, write_json_atomic};
+use crate::sessions::{force_stop_agent_session, provider_cli_name, write_json_atomic};
 use git::{Git, Snapshot};
 use paths::Rule;
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) use jev::{capture_key, pass_key};
+pub(crate) use jev::{capture_key, pass_key, valid_key};
 
 const INVALID: &str =
     "Invalid code review settings. Check the base branch, edit limit and Code Rules.";
@@ -77,8 +78,8 @@ pub(super) fn verify_head(ctx: &WorkerCtx<'_>, expected: &str) -> Result<(), Str
     git.verify_head(&scope.branch, expected)
 }
 
-pub(super) fn check_server() -> Result<(), String> {
-    jev::key()?;
+pub(super) fn check_server(repo_root: &str) -> Result<(), String> {
+    jev::key_for(repo_root)?;
     if !crate::protocol::is_executable(Path::new("/usr/bin/curl")) {
         return Err("Code review requires /usr/bin/curl on the project server.".into());
     }
@@ -122,6 +123,16 @@ pub(super) fn validate(step: &mut AutopilotPlanStep, scope: Option<&Scope>) -> R
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FileStatus {
+    Pending,
+    Fixed,
+    NoViolation,
+    Blocked,
+    Failed,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
@@ -138,10 +149,31 @@ struct FileReport {
     sessions: Vec<String>,
     commit: Option<String>,
     final_edit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<FileStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 fn report_path(dir: &Path, index: usize, attempt: usize) -> PathBuf {
     dir.join(format!("review-{index}-{attempt}.json"))
+}
+
+fn candidate_report_attempts(step: &AutopilotStepMeta) -> Vec<usize> {
+    let current = step.attempts.len() + 1;
+    let mut attempts = vec![current];
+    if step.state == "running" {
+        return attempts;
+    }
+    for (idx, prior) in step.attempts.iter().enumerate().rev() {
+        if prior.outcome == "passed" {
+            break;
+        }
+        attempts.push(idx + 1);
+    }
+    attempts
 }
 
 pub(super) fn enrich(meta: &AutopilotRunMeta, owner: &str, wire: &mut Value) {
@@ -157,10 +189,13 @@ pub(super) fn enrich(meta: &AutopilotRunMeta, owner: &str, wire: &mut Value) {
         .enumerate()
         .filter(|(_, s)| s.step_type == "code_review")
     {
-        let path = report_path(&dir, index, step.attempts.len() + 1);
-        if let Ok(raw) = fs::read(path) {
-            if let Ok(report) = serde_json::from_slice::<Report>(&raw) {
-                wire["steps"][index]["review"] = serde_json::json!(report);
+        for attempt in candidate_report_attempts(step) {
+            let path = report_path(&dir, index, attempt);
+            if let Ok(raw) = fs::read(path) {
+                if let Ok(report) = serde_json::from_slice::<Report>(&raw) {
+                    wire["steps"][index]["review"] = serde_json::json!(report);
+                    break;
+                }
             }
         }
     }
@@ -223,9 +258,47 @@ impl Coordinator<'_> {
         .map_err(|_| STORAGE.into())
     }
 
+    fn set_file_outcome(
+        &self,
+        path: &str,
+        status: FileStatus,
+        error: Option<String>,
+    ) -> Result<(), String> {
+        let cleaned = error.and_then(|msg| reply::sanitize_text(&msg, 600));
+        self.record(|report| {
+            if let Some(item) = report.files.iter_mut().find(|f| f.path == path) {
+                item.status = Some(status);
+                item.error = cleaned;
+                item.note = None;
+            }
+        })
+    }
+
+    fn set_file_no_violation(&self, path: &str, reason: Option<String>) -> Result<(), String> {
+        let cleaned = reason.and_then(|msg| reply::sanitize_text(&msg, 600));
+        self.record(|report| {
+            if let Some(item) = report.files.iter_mut().find(|f| f.path == path) {
+                item.status = Some(FileStatus::NoViolation);
+                item.error = None;
+                item.note = cleaned;
+            }
+        })
+    }
+
+    fn stop_active_editors(&self, note: &str) {
+        let active = DirLock::lock(self.ctx.dir)
+            .ok()
+            .and_then(|_lock| read_run_meta(self.ctx.dir))
+            .and_then(|meta| meta.steps.get(self.index).map(|s| s.review_active.clone()))
+            .unwrap_or_default();
+        for id in active {
+            let _ = force_stop_agent_session(&id, Some(note));
+        }
+    }
+
     fn classify<'a>(
         &self,
-        snap: &'a Snapshot,
+        snap: &Snapshot,
         rules: &'a [Rule],
     ) -> Result<(usize, Vec<editor::Job<'a>>), String> {
         let files: Vec<_> = snap.files.iter().collect();
@@ -242,7 +315,7 @@ impl Coordinator<'_> {
                 }
                 let hits = score::misses(&self.client, path, &body, &assigned)?;
                 Ok(Some(editor::Job {
-                    path,
+                    path: (*path).clone(),
                     rules: hits,
                     extra: Vec::new(),
                 }))
@@ -260,7 +333,7 @@ impl Coordinator<'_> {
 
     fn run(&self, since: Option<&str>) -> Result<(String, String), String> {
         self.progress("Checking the branch and Code Rules…".into())?;
-        check_server()?;
+        check_server(&self.ctx.plan.repo_root)?;
         let mut snap = self.git.snapshot(
             &self.ctx.plan.repo_root,
             self.step.review_options.base_branch.as_deref(),
@@ -278,17 +351,25 @@ impl Coordinator<'_> {
         if misses > 4000 {
             return Err("Over 4,000 rule violations. Split the change and retry.".into());
         }
+        let initial_status = self
+            .step
+            .review_options
+            .auto_fix()
+            .then_some(FileStatus::Pending);
         self.record(|report| {
             report.base = snap.base.clone();
             report.head = snap.tip.clone();
             report.files = jobs
                 .iter()
                 .map(|job| FileReport {
-                    path: job.path.to_owned(),
+                    path: job.path.clone(),
                     rules: job.rules.iter().map(|r| r.path.clone()).collect(),
                     sessions: Vec::new(),
                     commit: None,
                     final_edit: false,
+                    status: initial_status,
+                    error: None,
+                    note: None,
                 })
                 .collect();
         })?;
@@ -311,18 +392,23 @@ impl Coordinator<'_> {
                 "{summary} Found {findings}. Review only was selected."
             ));
         }
-        let fixes = self.repair(&snap, &jobs)?;
+        let outcome = self.repair_and_commit(&mut snap, &jobs)?;
         drop(jobs);
-        let commits = self.commit(&mut snap, fixes)?;
         self.git.verify(&snap)?;
         self.git.clean()?;
-        Ok((
-            format!(
-                "{summary} Found {findings}. Created {commits} local fix {}.",
-                plural(commits, "commit", "commits")
+        let detail = match (outcome.commits, outcome.no_violation) {
+            (0, n) if n > 0 => format!(
+                "{n} {} had no justified violations; no edits needed.",
+                plural(n, "file", "files")
             ),
-            snap.tip,
-        ))
+            (c, n) if n > 0 => format!(
+                "Created {c} local fix {}; {n} {} had no justified violations.",
+                plural(c, "commit", "commits"),
+                plural(n, "file", "files")
+            ),
+            (c, _) => format!("Created {c} local fix {}.", plural(c, "commit", "commits")),
+        };
+        Ok((format!("{summary} Found {findings}. {detail}"), snap.tip))
     }
 }
 
@@ -355,8 +441,73 @@ pub(super) fn execute(
         git: Git {
             root: &ctx.plan.worktree_path,
         },
-        client: jev::Client::default(),
+        client: jev::Client::for_repo(&ctx.plan.repo_root)?,
         report: Mutex::default(),
     }
     .run(since)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::autopilot::AutopilotStepAttempt;
+
+    fn sample_step(state: &str, outcomes: &[&str]) -> AutopilotStepMeta {
+        AutopilotStepMeta {
+            review_round: None,
+            review_active: Vec::new(),
+            index: 2,
+            step_type: "code_review".into(),
+            harness: "claude".into(),
+            skill: "Code review".into(),
+            arguments: String::new(),
+            expected_output: None,
+            evaluator_harness: String::new(),
+            depends_on: Vec::new(),
+            wait_summary: None,
+            state: state.into(),
+            step_session_id: None,
+            evaluator_session_id: None,
+            exit_code: None,
+            verdict_reason: None,
+            needs_input: false,
+            error: None,
+            started_at: None,
+            finished_at: None,
+            attempts: outcomes
+                .iter()
+                .enumerate()
+                .map(|(i, outcome)| AutopilotStepAttempt {
+                    attempt: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                    step_session_id: None,
+                    evaluator_session_id: None,
+                    outcome: (*outcome).into(),
+                    reason: None,
+                    exit_code: None,
+                    started_at: None,
+                    finished_at: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn falls_back_to_prior_failed_reports_without_crossing_passed_rounds() {
+        assert_eq!(
+            candidate_report_attempts(&sample_step("failed", &["failed"])),
+            vec![2, 1]
+        );
+        assert_eq!(
+            candidate_report_attempts(&sample_step("running", &["failed"])),
+            vec![2]
+        );
+        assert_eq!(
+            candidate_report_attempts(&sample_step("failed", &["passed", "failed"])),
+            vec![3, 2]
+        );
+        assert_eq!(
+            candidate_report_attempts(&sample_step("failed", &["passed"])),
+            vec![2]
+        );
+    }
 }

@@ -49,6 +49,7 @@ pub enum Action {
     Lookup(String),
     Stop(String),
     HostTool { action: String, params: Value },
+    GomindMcp(Value),
 }
 
 pub struct Request {
@@ -227,7 +228,36 @@ fn parse_mcp_call(action: &str, raw_params: &str) -> Result<Action> {
     })
 }
 
+fn parse_gomind_mcp_call(raw_payload: &str) -> Result<Action> {
+    let payload: Value = serde_json::from_str(raw_payload).map_err(|_| Error::Invalid)?;
+    if !payload.is_object() || !payload.get("request").is_some_and(Value::is_object) {
+        return Err(Error::Invalid);
+    }
+    Ok(Action::GomindMcp(payload))
+}
+
+fn query_mcp_or_workspace(args: &[String]) -> Option<Result<Action>> {
+    match args {
+        [a, b] if a == "workspace" && b == "list" => Some(Ok(Action::HostTool {
+            action: "list_workspaces".into(),
+            params: json!({}),
+        })),
+        [a, b, rest @ ..] if a == "workspace" && b == "create" => {
+            Some(parse_workspace_create(rest))
+        }
+        [a, b, rest @ ..] if a == "workspace" && b == "remove" => {
+            Some(parse_workspace_remove(rest))
+        }
+        [a, action, raw_params] if a == "mcp-call" => Some(parse_mcp_call(action, raw_params)),
+        [a, raw_payload] if a == "mcp-gomind" => Some(parse_gomind_mcp_call(raw_payload)),
+        _ => None,
+    }
+}
+
 fn query(args: &[String]) -> Result<Action> {
+    if let Some(action) = query_mcp_or_workspace(args) {
+        return action;
+    }
     match args {
         [a] if a == "context" => Ok(Action::Context),
         [a, b] if a == "autopilot" && b == "list" => Ok(Action::Runs),
@@ -250,13 +280,6 @@ fn query(args: &[String]) -> Result<Action> {
             Ok(Action::Show(id.clone()))
         }
         [a, b, id] if a == "job" && b == "stop" && valid_job_id(id) => Ok(Action::Stop(id.clone())),
-        [a, b] if a == "workspace" && b == "list" => Ok(Action::HostTool {
-            action: "list_workspaces".into(),
-            params: json!({}),
-        }),
-        [a, b, rest @ ..] if a == "workspace" && b == "create" => parse_workspace_create(rest),
-        [a, b, rest @ ..] if a == "workspace" && b == "remove" => parse_workspace_remove(rest),
-        [a, action, raw_params] if a == "mcp-call" => parse_mcp_call(action, raw_params),
         _ => Err(Error::Invalid),
     }
 }

@@ -20,6 +20,10 @@ pub(super) struct Scope {
     worker: Option<i32>,
     #[serde(default)]
     pub project_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gomind_mcp_url: Option<String>,
+    #[serde(default)]
+    pub prompt_job: bool,
 }
 
 impl Scope {
@@ -45,6 +49,29 @@ impl Scope {
             worker: i32::try_from(std::process::id()).ok(),
             parent_job: None,
             project_chat: meta.project_chat,
+            gomind_mcp_url: meta.gomind_mcp_url.clone(),
+            prompt_job: false,
+        }
+    }
+
+    pub fn prompt(owner: &str, workspace: &str, gomind_mcp_url: String) -> Self {
+        let project = crate::shared::repository()
+            .map(str::to_owned)
+            .unwrap_or_else(|| workspace.to_owned());
+        Self {
+            project,
+            workspace: workspace.to_owned(),
+            owner: owner.to_owned(),
+            session: None,
+            tag: None,
+            turn: None,
+            worker: i32::try_from(std::process::id()).ok(),
+            provider: None,
+            account: None,
+            parent_job: None,
+            project_chat: false,
+            gomind_mcp_url: Some(gomind_mcp_url),
+            prompt_job: true,
         }
     }
 
@@ -61,6 +88,8 @@ impl Scope {
             account: None,
             parent_job: None,
             project_chat: false,
+            gomind_mcp_url: None,
+            prompt_job: false,
         }
     }
 
@@ -85,13 +114,33 @@ impl Scope {
         Ok(())
     }
 
-    pub fn active(&self) -> Result<()> {
+    fn active_base(&self) -> Result<()> {
         if crate::shared::revoked() || crate::shared::owner().is_some_and(|o| o != self.owner) {
             return Err(Error::Denied);
+        }
+        if self.prompt_job {
+            return if self.worker.is_some_and(sessions::is_pid_alive) {
+                Ok(())
+            } else {
+                Err(Error::Stale)
+            };
         }
         if let Some(id) = &self.session {
             self.check_session(id)?;
         }
+        Ok(())
+    }
+
+    pub fn active_job(&self) -> Result<()> {
+        self.active_base()?;
+        if let Some(t) = &self.tag {
+            self.check_job_run(t)?;
+        }
+        Ok(())
+    }
+
+    pub fn active(&self) -> Result<()> {
+        self.active_base()?;
         if let Some(t) = &self.tag {
             self.current_run(t)?;
         }
@@ -108,7 +157,7 @@ impl Scope {
             .map_err(|_| Error::Storage)
     }
 
-    pub fn check(&self) -> Result<()> {
+    fn check_workspace_access(&self) -> Result<()> {
         let path = Path::new(&self.workspace);
         if !path.is_absolute() || !path.is_dir() {
             return Err(Error::Denied);
@@ -118,6 +167,41 @@ impl Scope {
             autopilot::preflight::verify_worktree_belongs_to_repo(Path::new(&self.project), path)
                 .map_err(|_| Error::Denied)?;
         }
+        Ok(())
+    }
+
+    pub fn check_gomind_mcp(&self) -> Result<()> {
+        if self.prompt_job {
+            return self.active();
+        }
+        self.check_workspace_access()?;
+        if crate::shared::revoked() || crate::shared::owner().is_some_and(|o| o != self.owner) {
+            return Err(Error::Denied);
+        }
+        if let Some(id) = &self.session {
+            self.check_session(id)?;
+        }
+        Ok(())
+    }
+
+    pub fn check_job(&self) -> Result<()> {
+        if self.prompt_job {
+            return self.active_job();
+        }
+        self.check_workspace_access()?;
+        let _run = self.lock_run()?;
+        self.active_job()?;
+        if let Some(parent) = &self.parent_job {
+            super::jobs::check_parent(self, parent)?;
+        }
+        Ok(())
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if self.prompt_job {
+            return self.active();
+        }
+        self.check_workspace_access()?;
         // The worker spawns the step before publishing its session ID under
         // the run lock. Even a CLI call at startup must see the new attempt.
         let _run = self.lock_run()?;
@@ -126,6 +210,41 @@ impl Scope {
             super::jobs::check_parent(self, parent)?;
         }
         Ok(())
+    }
+
+    fn matches_run_scope(&self, tag: &AgentAutopilotTag, meta: &AutopilotRunMeta) -> bool {
+        tag.role == "step"
+            && meta.run_id == tag.run_id
+            && meta.flow_id == tag.flow_id
+            && meta.worktree_path == self.workspace
+            && meta.owner_user_id.as_deref().unwrap_or("") == self.owner
+            && self.session.is_some()
+            && meta.steps.get(tag.step_index).is_some_and(|s| {
+                s.index == tag.step_index
+                    && (s.step_type == "code_review"
+                        || s.step_session_id == self.session
+                        || s.attempts.iter().any(|a| a.step_session_id == self.session))
+            })
+    }
+
+    fn check_job_run(&self, tag: &AgentAutopilotTag) -> Result<AutopilotRunMeta> {
+        let dir = autopilot::run_dir_for(&tag.run_id).map_err(|_| Error::Stale)?;
+        let control = autopilot::read_control(&dir).ok_or(Error::Stale)?;
+        let meta = autopilot::read_run_meta(&dir).ok_or(Error::Stale)?;
+        if meta.status == "running" {
+            if control.cancelled
+                || meta.archived
+                || !meta.pid.is_some_and(sessions::is_pid_alive)
+                || !self.matches_attempt(tag, &meta)
+            {
+                return Err(Error::Stale);
+            }
+            return Ok(meta);
+        }
+        if !self.matches_run_scope(tag, &meta) {
+            return Err(Error::Stale);
+        }
+        Ok(meta)
     }
 
     pub fn current_run(&self, tag: &AgentAutopilotTag) -> Result<AutopilotRunMeta> {
@@ -174,7 +293,7 @@ impl Scope {
         );
         let mut autopilot = json!(null);
         if let Some(tag) = &self.tag {
-            let meta = self.current_run(tag)?;
+            let meta = self.check_job_run(tag)?;
             autopilot = json!(tag);
             autopilot["flowName"] = json!(meta.flow_name);
             autopilot["skill"] = json!(meta.steps[tag.step_index].skill);
@@ -234,5 +353,29 @@ mod tests {
         meta.owner_user_id = Some(scope.owner.clone());
         meta.steps[0].step_session_id = Some("benri-agent-replacement".into());
         assert!(!scope.matches_attempt(&tag, &meta));
+    }
+
+    #[test]
+    fn paused_autopilot_followup_matches_job_scope_but_not_live_attempt() {
+        let mut scope = Scope::shell("/repo", "/worktree", "ssh-test".into());
+        scope.session = Some("benri-agent-one".into());
+        let tag = AgentAutopilotTag {
+            run_id: "benri-auto-paused".into(),
+            flow_id: "review".into(),
+            role: "step".into(),
+            attempt: 1,
+            step_index: 0,
+        };
+        let mut meta: AutopilotRunMeta = serde_json::from_value(json!({
+            "runId":tag.run_id,"flowId":tag.flow_id,"flowName":"Review",
+            "ownerUserId":scope.owner,"worktreePath":scope.workspace,
+            "status":"failed","currentStepIndex":0,"createdAt":1,"updatedAt":1,
+            "steps":[{"index":0,"state":"failed","stepSessionId":scope.session}]
+        }))
+        .unwrap();
+        assert!(!scope.matches_attempt(&tag, &meta));
+        assert!(scope.matches_run_scope(&tag, &meta));
+        meta.owner_user_id = Some("ssh-other".into());
+        assert!(!scope.matches_run_scope(&tag, &meta));
     }
 }

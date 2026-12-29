@@ -39,8 +39,19 @@ const RESERVED: [&str; 12] = [
 pub(crate) struct Endpoint {
     stop: Arc<AtomicBool>,
     path: PathBuf,
+    key: String,
     listener: Option<thread::JoinHandle<()>>,
     owned_temp: Option<PathBuf>,
+}
+
+impl Endpoint {
+    pub(crate) fn socket_path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
 }
 
 impl Drop for Endpoint {
@@ -67,13 +78,21 @@ pub(super) fn same_user(stream: &UnixStream) -> io::Result<()> {
 
 // The dispatcher supervises its own child even when a session is forcibly
 // killed. It checks the session and control files until the child is reaped.
-fn serve(socket: &UnixStream, mut cmd: Command, scope: &Scope) -> io::Result<()> {
+fn serve(
+    socket: &UnixStream,
+    mut cmd: Command,
+    scope: &Scope,
+    fallback_token: Option<&str>,
+) -> io::Result<()> {
     cmd.arg(DISPATCH)
         .env(SCOPE, serde_json::to_string(scope)?)
         .stdin(Stdio::from(OwnedFd::from(socket.try_clone()?)))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
+    if let Some(token) = fallback_token {
+        cmd.env(crate::accounts::GOMIND_MCP_TOKEN_ENV, token);
+    }
     cmd.spawn()?.wait()?;
     Ok(())
 }
@@ -85,10 +104,15 @@ pub(crate) fn serve_shell(
     workspace: &str,
     owner: String,
 ) -> io::Result<()> {
-    serve(socket, cmd, &Scope::shell(project, workspace, owner))
+    serve(socket, cmd, &Scope::shell(project, workspace, owner), None)
 }
 
-fn authorize(mut socket: UnixStream, scope: &Scope, key: &str) -> io::Result<()> {
+fn authorize(
+    mut socket: UnixStream,
+    scope: &Scope,
+    key: &str,
+    fallback_token: Option<&str>,
+) -> io::Result<()> {
     same_user(&socket)?;
     // BSD may inherit the listener’s non-blocking mode on accept.
     socket.set_nonblocking(false)?;
@@ -99,10 +123,21 @@ fn authorize(mut socket: UnixStream, scope: &Scope, key: &str) -> io::Result<()>
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     socket.set_read_timeout(None)?;
-    serve(&socket, Command::new(std::env::current_exe()?), scope)
+    serve(
+        &socket,
+        Command::new(crate::protocol::relay_exe()?),
+        scope,
+        fallback_token,
+    )
 }
 
-fn listen(listener: UnixListener, scope: Scope, key: String, stop: Arc<AtomicBool>) {
+fn listen(
+    listener: UnixListener,
+    scope: Scope,
+    key: String,
+    fallback_token: Option<String>,
+    stop: Arc<AtomicBool>,
+) {
     let mut calls = Vec::new();
     while !stop.load(Ordering::Acquire) {
         let Ok((socket, _)) = listener.accept() else {
@@ -113,9 +148,9 @@ fn listen(listener: UnixListener, scope: Scope, key: String, stop: Arc<AtomicBoo
         if calls.len() >= 64 {
             continue;
         }
-        let (scope, key) = (scope.clone(), key.clone());
+        let (scope, key, fallback_token) = (scope.clone(), key.clone(), fallback_token.clone());
         if let Ok(handle) = thread::Builder::new().spawn(move || {
-            let _ = authorize(socket, &scope, &key);
+            let _ = authorize(socket, &scope, &key, fallback_token.as_deref());
         }) {
             calls.push(handle)
         }
@@ -123,7 +158,7 @@ fn listen(listener: UnixListener, scope: Scope, key: String, stop: Arc<AtomicBoo
 }
 
 pub(crate) fn command_path() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
+    let exe = crate::protocol::relay_disk_exe()?;
     let key = sha256_hex(exe.as_os_str().as_encoded_bytes());
     let bin = term_socket_dir().join(format!("cli-{}", &key[..16]));
     fs::create_dir_all(&bin)?;
@@ -146,19 +181,22 @@ fn turn_temp(turn: &str) -> io::Result<PathBuf> {
 // A killed worker doesn't run the endpoint's Drop implementation.
 pub(crate) fn cleanup_turn(meta: &SessionMeta) {
     if cfg!(target_os = "linux") && meta.kind == "agent" {
-        if let Some(dir) = meta
-            .turn_id
-            .as_deref()
-            .and_then(|turn| turn_temp(turn).ok())
-        {
-            if ensure_socket_dir().is_ok() {
-                let _ = fs::remove_dir_all(dir);
+        if let Some(turn) = meta.turn_id.as_deref() {
+            crate::gomind::cleanup_antigravity_overlay(turn);
+            if let Ok(dir) = turn_temp(turn) {
+                if ensure_socket_dir().is_ok() {
+                    let _ = fs::remove_dir_all(dir);
+                }
             }
         }
     }
 }
 
-fn open(scope: Scope, env: &mut HashMap<String, String>) -> io::Result<Endpoint> {
+fn open(
+    scope: Scope,
+    env: &mut HashMap<String, String>,
+    fallback_token: Option<String>,
+) -> io::Result<Endpoint> {
     ensure_socket_dir().map_err(io::Error::other)?;
     let link = command_path()?;
     let dir = link.parent().ok_or(io::ErrorKind::NotFound)?;
@@ -197,6 +235,7 @@ fn open(scope: Scope, env: &mut HashMap<String, String>) -> io::Result<Endpoint>
     let mut endpoint = Endpoint {
         stop: stop.clone(),
         path,
+        key: key.clone(),
         listener: None,
         owned_temp: None,
     };
@@ -210,14 +249,15 @@ fn open(scope: Scope, env: &mut HashMap<String, String>) -> io::Result<Endpoint>
         }
         env.insert("TMPDIR".into(), dir.to_string_lossy().into_owned());
     }
-    endpoint.listener =
-        Some(thread::Builder::new().spawn(move || listen(listener, scope, key, stop))?);
+    endpoint.listener = Some(
+        thread::Builder::new().spawn(move || listen(listener, scope, key, fallback_token, stop))?,
+    );
     Ok(endpoint)
 }
 
 pub(super) fn bind_job(cmd: &mut Command, scope: Scope) -> io::Result<Endpoint> {
     let mut env = HashMap::new();
-    let endpoint = open(scope, &mut env)?;
+    let endpoint = open(scope, &mut env, None)?;
     clean(cmd);
     cmd.envs(env);
     Ok(endpoint)
@@ -229,17 +269,48 @@ fn clean(cmd: &mut Command) {
     }
 }
 
-pub(crate) fn bind_agent(
-    cmd: &mut Command,
+pub(crate) fn open_agent_endpoint(
     meta: &SessionMeta,
     eval_only: bool,
-) -> io::Result<Option<Endpoint>> {
+    fallback_token: Option<String>,
+) -> io::Result<Option<(Endpoint, HashMap<String, String>)>> {
     if eval_only || meta.autopilot.as_ref().is_some_and(|t| t.role != "step") {
-        clean(cmd);
-        cmd.env("BENRI_CLI_DISABLED", "1");
         return Ok(None);
     }
-    bind_job(cmd, Scope::managed(meta)).map(Some)
+    let mut env = HashMap::new();
+    let endpoint = open(Scope::managed(meta), &mut env, fallback_token)?;
+    Ok(Some((endpoint, env)))
+}
+
+pub(crate) fn apply_agent_endpoint(cmd: &mut Command, env: Option<&HashMap<String, String>>) {
+    clean(cmd);
+    if let Some(vars) = env {
+        cmd.envs(vars);
+    } else {
+        cmd.env("BENRI_CLI_DISABLED", "1");
+    }
+}
+
+pub(crate) fn bind_gomind_prompt(
+    cmd: &mut Command,
+    owner: &str,
+    workspace: &str,
+    gomind_mcp_url: String,
+    fallback_token: Option<String>,
+) -> io::Result<Endpoint> {
+    let mut env = HashMap::new();
+    let endpoint = open(
+        Scope::prompt(owner, workspace, gomind_mcp_url),
+        &mut env,
+        fallback_token,
+    )?;
+    clean(cmd);
+    for key in ["BENRI_CLI_COMMAND", SOCKET, KEY] {
+        if let Some(val) = env.get(key) {
+            cmd.env(key, val);
+        }
+    }
+    Ok(endpoint)
 }
 
 pub(crate) fn bind_terminal(meta: &SessionMeta) -> io::Result<(Endpoint, HashMap<String, String>)> {
@@ -247,7 +318,7 @@ pub(crate) fn bind_terminal(meta: &SessionMeta) -> io::Result<(Endpoint, HashMap
     for k in RESERVED {
         env.remove(k);
     }
-    let endpoint = open(Scope::managed(meta), &mut env)?;
+    let endpoint = open(Scope::managed(meta), &mut env, None)?;
     Ok((endpoint, env))
 }
 

@@ -141,7 +141,7 @@ export interface AutopilotRunInfo {
   updatedAt: number | null;
 }
 
-export type AutopilotConfigSource = 'benri' | 'repo' | 'both' | 'none';
+export type AutopilotConfigSource = 'benri' | 'repo' | 'none';
 
 export interface AutopilotConfigSnapshot {
   ok: boolean;
@@ -151,9 +151,6 @@ export interface AutopilotConfigSnapshot {
   repoPath: string | null;
   benriHash: string | null;
   repoHash: string | null;
-  drift: boolean;
-  benriConfig: AutopilotConfig | null;
-  repoConfig: AutopilotConfig | null;
   error: string | null;
 }
 
@@ -165,7 +162,6 @@ export interface AutopilotSaveRequest {
   target?: AutopilotSaveTarget;
   expectedBenriHash: string | null;
   expectedRepoHash: string | null;
-  allowDriftOverwrite?: boolean;
 }
 
 export type AutopilotSaveResult =
@@ -173,11 +169,10 @@ export type AutopilotSaveResult =
       ok: true;
       updated: Array<'benri' | 'repo'>;
       snapshot: AutopilotConfigSnapshot;
-      warning?: string;
     }
   | {
       ok: false;
-      code: 'invalid' | 'conflict' | 'drift' | 'failed';
+      code: 'invalid' | 'conflict' | 'failed';
       error: string;
       snapshot?: AutopilotConfigSnapshot;
     };
@@ -188,6 +183,32 @@ export interface AutopilotCatalogResult {
   skills: RepoSkill[];
   harnesses: ProviderKind[];
   error: string | null;
+}
+
+export interface AutopilotEnvEntry {
+  name: string;
+  secret: boolean;
+  hasValue: boolean;
+  value?: string;
+}
+
+export interface AutopilotEnvWriteEntry {
+  name: string;
+  secret: boolean;
+  value?: string;
+  keepExisting?: boolean;
+}
+
+export interface AutopilotEnvSnapshot {
+  ok: boolean;
+  canEdit: boolean;
+  entries: AutopilotEnvEntry[];
+  error: string | null;
+}
+
+export interface AutopilotEnvSaveRequest {
+  projectId: string;
+  entries: AutopilotEnvWriteEntry[];
 }
 
 export interface AutopilotStartRequest {
@@ -246,6 +267,100 @@ export function validExpectedOutput(value: unknown): value is string {
   return (
     typeof value === 'string' && value.length <= MAX_EXPECTED_OUTPUT && !hasControlCharacters(value)
   );
+}
+
+const AUTOPILOT_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const AUTOPILOT_ENV_RESERVED_EXACT = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TMPDIR',
+  'TERM',
+  'TZ',
+  'EDITOR',
+  'BROWSER',
+  'DISPLAY',
+  'PWD',
+  'OLDPWD',
+  'SHLVL',
+  'IFS',
+  'ENV',
+  'BASH_ENV',
+  'ZDOTDIR',
+  'NODE_OPTIONS',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'RUBYOPT',
+  'PERL5OPT',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'JETSKI_APP_DATA_DIR',
+  'ANTIGRAVITY_GEMINI_DIR',
+  'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GOOGLE_GEMINI_BASE_URL',
+  'DOCKER_HOST',
+  'LISTEN_PID',
+  'LISTEN_FDS',
+]);
+const AUTOPILOT_ENV_RESERVED_PREFIXES = ['BENRI_', 'LD_', 'DYLD_', 'GIT_', 'SSH_'];
+const TYPESAFE_KEY_RE = /^[A-Za-z0-9\-_.~+/=]{1,1024}$/;
+
+export function validAutopilotEnvName(name: string): boolean {
+  return AUTOPILOT_ENV_NAME_RE.test(name);
+}
+
+export function isReservedAutopilotEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return (
+    AUTOPILOT_ENV_RESERVED_EXACT.has(upper) ||
+    AUTOPILOT_ENV_RESERVED_PREFIXES.some((prefix) => upper.startsWith(prefix))
+  );
+}
+
+function validateSingleEnvEntry(item: AutopilotEnvWriteEntry, seen: Set<string>): string | null {
+  const name = typeof item.name === 'string' ? item.name.trim() : '';
+  if (!validAutopilotEnvName(name)) {
+    return `Invalid variable name "${name}". Use letters, numbers, and underscores.`;
+  }
+  if (isReservedAutopilotEnvName(name)) {
+    return `${name} is reserved by Benri and cannot be overridden.`;
+  }
+  if (seen.has(name)) return `Duplicate environment variable: ${name}.`;
+  seen.add(name);
+  if (item.keepExisting) {
+    return item.secret ? null : `Enter a new value when turning off Secret for ${name}.`;
+  }
+  const value = typeof item.value === 'string' ? item.value : '';
+  if (value.length > 16_384 || value.includes('\0')) {
+    return `Invalid value for ${name}.`;
+  }
+  if (item.secret && !value) {
+    return `Enter a value for secret variable ${name}.`;
+  }
+  if (name === 'TYPESAFE_API_KEY' && !TYPESAFE_KEY_RE.test(value)) {
+    return 'TYPESAFE_API_KEY must be 1–1024 characters using letters, numbers, or -_.~+/=.';
+  }
+  return null;
+}
+
+export function validateAutopilotEnvEntries(entries: AutopilotEnvWriteEntry[]): string | null {
+  if (!Array.isArray(entries)) return 'Invalid environment variable list.';
+  if (entries.length > 64) return 'Autopilot supports up to 64 environment variables.';
+  const seen = new Set<string>();
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || typeof item.secret !== 'boolean') {
+      return 'Invalid environment variable entry.';
+    }
+    const err = validateSingleEnvEntry(item, seen);
+    if (err) return err;
+  }
+  return null;
 }
 
 export function validFlowName(value: unknown): value is string {
@@ -595,13 +710,4 @@ export function updateAutopilotInYaml(
   doc.set('autopilot', doc.createNode(serializeAutopilot(validated)));
   const output = doc.toString();
   return output.endsWith('\n') ? output : `${output}\n`;
-}
-
-export function autopilotConfigsEqual(
-  left: AutopilotConfig | null,
-  right: AutopilotConfig | null
-): boolean {
-  if (!left && !right) return true;
-  if (!left || !right) return false;
-  return JSON.stringify(serializeAutopilot(left)) === JSON.stringify(serializeAutopilot(right));
 }

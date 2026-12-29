@@ -186,10 +186,10 @@ fn open_request(request: &Request, raw: &[String]) -> Result<UnixStream> {
             Error::Unavailable
         });
     }
-    let read_timeout = if matches!(request.action, args::Action::HostTool { .. }) {
-        Duration::from_secs(135)
-    } else {
-        Duration::from_secs(60)
+    let read_timeout = match request.action {
+        args::Action::HostTool { .. } => Duration::from_secs(135),
+        args::Action::GomindMcp(_) => Duration::from_secs(120),
+        _ => Duration::from_secs(60),
     };
     socket.set_read_timeout(Some(read_timeout))?;
     write_bytes(&mut socket, &data).map_err(|_| Error::Unknown)?;

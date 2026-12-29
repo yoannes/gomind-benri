@@ -91,9 +91,7 @@ fn fail_run(ctx: &WorkerCtx<'_>, step_idx: Option<usize>, failure: StepFailure) 
         if let Some(step) = meta.steps.get_mut(idx) {
             step.state = "failed".to_string();
             step.error = Some(failure.reason.clone());
-            if failure.verdict_reason.is_some() {
-                step.verdict_reason = failure.verdict_reason;
-            }
+            step.verdict_reason = failure.verdict_reason;
             step.needs_input = failure.needs_input;
             if failure.exit_code.is_some() {
                 step.exit_code = failure.exit_code;
@@ -412,6 +410,8 @@ fn start_step_agent(
             project_chat: false,
             system_prompt: None,
             gomind_mcp: None,
+            gomind_mcp_url: ctx.plan.gomind_mcp_url.clone(),
+            autopilot_env_repo: Some(ctx.plan.repo_root.clone()),
         },
     )?;
     let now = unix_ts_secs();
@@ -479,6 +479,8 @@ fn start_evaluator_agent(
             project_chat: false,
             system_prompt: None,
             gomind_mcp: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
         },
     )?;
     if let Some(s) = meta.steps.get_mut(step_idx) {
@@ -723,6 +725,10 @@ fn execute_recheck(ctx: &WorkerCtx<'_>, step_idx: usize, check: &Recheck) -> boo
     let Some(step) = ctx.plan.steps.get(step_idx) else {
         return false;
     };
+    if let Err(err) = rounds::verify_before_recheck(ctx, step_idx) {
+        fail_run(ctx, Some(step_idx), simple_failure(err, None));
+        return false;
+    }
     let evidence = check
         .verify_workspace(&ctx.plan.worktree_path)
         .and_then(|()| check.with_chat(|dir, session| Ok(StepEvidence::read(dir, session))));

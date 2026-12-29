@@ -217,7 +217,8 @@ fn resumed_spec(meta: &SessionMeta, limit: &UsageLimit) -> Result<AgentTurnSpec,
         exec_cwd: None,
         project_chat: meta.project_chat,
         system_prompt: meta.system_prompt.clone(),
-        gomind_mcp_url: None,
+        gomind_mcp_url: meta.gomind_mcp_url.clone(),
+        autopilot_env_repo: meta.autopilot_env_repo.clone(),
     })
 }
 

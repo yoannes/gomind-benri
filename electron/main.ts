@@ -12,6 +12,7 @@ import {
   systemPreferences,
 } from 'electron';
 import type {
+  AutopilotEnvSaveRequest,
   AutopilotResumeRequest,
   AutopilotSaveRequest,
   AutopilotStartRequest,
@@ -257,6 +258,60 @@ function resolveWorkspace(projectId: string, workspaceId: string) {
 }
 
 type ResolvedWorkspace = NonNullable<ReturnType<typeof resolveWorkspace>>;
+async function syncProjectGomindAuth(projectId: string, force = false): Promise<void> {
+  if (!relayManager || !gomindAuth || !store) return;
+  const project = store.get(projectId);
+  if (!project || !relayManager.isConnected(projectId)) return;
+  const creds = await gomindAuth
+    .getRelayCredentials(projectId, project.gomind?.mcpUrl)
+    .catch(() => null);
+  if (!creds) return;
+  const res = await relayManager
+    .syncGomindAuth(projectId, creds, { force })
+    .catch(() => ({ synced: false, relayAuth: null }));
+  if (res.relayAuth) {
+    await gomindAuth.adoptRelayTokens(projectId, res.relayAuth).catch(() => false);
+  }
+}
+
+async function prepareProjectGomindMcp(
+  project: ProjectConfig
+): Promise<{ url: string; token: string } | null> {
+  if (!gomindAuth) return null;
+  const creds = await gomindAuth
+    .getRelayCredentials(project.id, project.gomind?.mcpUrl)
+    .catch(() => null);
+  if (creds) {
+    let token = creds.accessToken;
+    if (relayManager?.isConnected(project.id)) {
+      const res = await relayManager
+        .syncGomindAuth(project.id, creds)
+        .catch(() => ({ synced: false, relayAuth: null }));
+      if (res.relayAuth) {
+        await gomindAuth.adoptRelayTokens(project.id, res.relayAuth).catch(() => false);
+        token = res.relayAuth.accessToken;
+      }
+    }
+    return { url: creds.mcpUrl, token };
+  }
+  return gomindAuth.getMcpConnection(project.id, project.gomind?.mcpUrl).catch(() => null);
+}
+
+async function prepareProjectGomindMcpUrl(project: ProjectConfig): Promise<string | null> {
+  if (!gomindAuth || !relayManager?.isConnected(project.id)) return null;
+  const creds = await gomindAuth
+    .getRelayCredentials(project.id, project.gomind?.mcpUrl)
+    .catch(() => null);
+  if (!creds) return null;
+  const res = await relayManager
+    .syncGomindAuth(project.id, creds)
+    .catch(() => ({ synced: false, relayAuth: null }));
+  if (res.relayAuth) {
+    await gomindAuth.adoptRelayTokens(project.id, res.relayAuth).catch(() => false);
+  }
+  return res.synced ? creds.mcpUrl : null;
+}
+
 async function startBenriWorkspaceAgent(
   { project, workspace }: ResolvedWorkspace,
   agent: string,
@@ -281,6 +336,7 @@ async function startBenriWorkspaceAgent(
     }
   }
   const title = request.title?.trim() || prompt.split('\n', 1)[0].slice(0, 80);
+  const gomindMcp = await prepareProjectGomindMcp(project);
   const started = await relayManager.startBenriAgent({
     projectId: project.id,
     provider: agent,
@@ -288,6 +344,7 @@ async function startBenriWorkspaceAgent(
     title,
     prompt,
     accountId: request.accountId,
+    gomindMcp,
   });
   if (!started.ok) return started;
   const createdAgent: AgentInfo = {
@@ -353,6 +410,7 @@ function registerAutopilotIpcHandlers(): void {
     monitor,
     relay: relayManager,
     tasks: gomindTasks,
+    prepareGomindMcpUrl: prepareProjectGomindMcpUrl,
   });
 
   ipcMain.handle('autopilot:get-config', (event, projectId: string) => {
@@ -365,9 +423,6 @@ function registerAutopilotIpcHandlers(): void {
         repoPath: null,
         benriHash: null,
         repoHash: null,
-        drift: false,
-        benriConfig: null,
-        repoConfig: null,
         error: 'Unauthorized request.',
       };
     }
@@ -379,6 +434,30 @@ function registerAutopilotIpcHandlers(): void {
       return { ok: false, code: 'invalid', error: 'Invalid Autopilot save request.' };
     }
     return autopilot.saveConfig(request);
+  });
+
+  ipcMain.handle('autopilot:get-env', (event, projectId: string) => {
+    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
+      return { ok: false, canEdit: false, entries: [], error: 'Unauthorized request.' };
+    }
+    return autopilot.getEnv(projectId);
+  });
+
+  ipcMain.handle('autopilot:save-env', (event, request: AutopilotEnvSaveRequest) => {
+    if (
+      !isAuthorizedFrame(event) ||
+      !request ||
+      typeof request.projectId !== 'string' ||
+      !Array.isArray(request.entries)
+    ) {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: 'Invalid Autopilot environment request.',
+      };
+    }
+    return autopilot.saveEnv(request);
   });
 
   ipcMain.handle('autopilot:list-catalog', (event, projectId: string) => {
@@ -1139,19 +1218,27 @@ function registerIpcHandlers(history: TaskChatStore): void {
   });
 
   ipcMain.handle('projects:update', (_event, id: string, input: ProjectInput) => {
+    const previous = store.get(id);
+    const previousOwner = gomindAuth.getOwnerUser(id)?.id ?? null;
     github.cancel(id);
     const updated = store.update(id, input);
     relayManager.syncProjects(store.list());
     monitor.syncSchedules();
     gomindTasks.syncSchedules();
+    if (previous?.gomind?.mcpUrl && previous.gomind.mcpUrl !== updated.gomind?.mcpUrl) {
+      void relayManager.clearGomindAuth(id, previous.gomind.mcpUrl, previousOwner);
+    }
+    void syncProjectGomindAuth(id, false);
     void monitor.pollProject(updated, true);
     void gomindTasks.syncProject(updated);
     return updated;
   });
 
   ipcMain.handle('projects:delete', (_event, id: string) => {
+    const previousOwner = gomindAuth.getOwnerUser(id)?.id ?? null;
     github.cancel(id);
     const ok = store.delete(id);
+    void relayManager.clearGomindAuth(id, undefined, previousOwner);
     gomindAuth.deleteProject(id);
     relayManager.syncProjects(store.list());
     monitor.syncSchedules();
@@ -1171,7 +1258,8 @@ function registerIpcHandlers(history: TaskChatStore): void {
     (id) => store.get(id),
     gomindTasks,
     monitor,
-    relayManager
+    relayManager,
+    prepareProjectGomindMcp
   );
   registerCodeRules(history, taskWorkspaces);
   taskChat = new TaskChatService({
@@ -1182,6 +1270,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
     tasks: gomindTasks,
     workspaces: taskWorkspaces,
     relay: relayManager,
+    prepareGomindMcp: prepareProjectGomindMcp,
     onUpdate: (event) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('workspaces:task-chat-update', event);
@@ -1233,6 +1322,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
     taskWorkspaces,
     workspaceRemove: workspaceRemovals,
     relay: relayManager,
+    prepareGomindMcp: prepareProjectGomindMcp,
   });
   ipcMain.handle('workspaces:start-project-chat', (event, request: ProjectChatStartRequest) =>
     isAuthorizedFrame(event)
@@ -1269,7 +1359,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
     if (!project) {
       return { ok: false, error: 'This chat is no longer available in the selected project.' };
     }
-    const gomindMcp = await projectChats.gomindMcpForSession(project.id, request.sessionId);
+    const gomindMcp = await prepareProjectGomindMcp(project);
     const result = await relayManager.sendBenriAgentMessage(
       project.id,
       request.sessionId,
@@ -1531,10 +1621,14 @@ function registerIpcHandlers(history: TaskChatStore): void {
 
   ipcMain.handle(
     'gomind:connect',
-    (
+    async (
       _event,
       params: { projectId: string; projectName?: string; mcpUrl: string; collection?: string }
-    ) => gomindAuth.connect(params)
+    ) => {
+      const status = await gomindAuth.connect(params);
+      if (status.connected) void syncProjectGomindAuth(params.projectId, true);
+      return status;
+    }
   );
 
   ipcMain.handle('gomind:cancel-connect', (_event, projectId: string) => {
@@ -1544,13 +1638,23 @@ function registerIpcHandlers(history: TaskChatStore): void {
 
   ipcMain.handle(
     'gomind:verify',
-    (_event, projectId: string, mcpUrl?: string, collection?: string) =>
-      gomindAuth.verify(projectId, mcpUrl, collection)
+    async (_event, projectId: string, mcpUrl?: string, collection?: string) => {
+      const status = await gomindAuth.verify(projectId, mcpUrl, collection);
+      if (status.connected) void syncProjectGomindAuth(projectId, false);
+      return status;
+    }
   );
 
-  ipcMain.handle('gomind:disconnect', (_event, projectId: string) =>
-    gomindAuth.disconnect(projectId)
-  );
+  ipcMain.handle('gomind:disconnect', async (_event, projectId: string) => {
+    const previousOwner = gomindAuth.getOwnerUser(projectId)?.id ?? null;
+    const previousUrl = gomindAuth.getStatus(
+      projectId,
+      store.get(projectId)?.gomind?.mcpUrl
+    ).mcpUrl;
+    const status = await gomindAuth.disconnect(projectId);
+    void relayManager.clearGomindAuth(projectId, previousUrl, previousOwner);
+    return status;
+  });
 
   ipcMain.handle('gomind:list-collections', (_event, projectId: string) =>
     gomindTasks.listCollections(projectId)
@@ -1851,6 +1955,9 @@ function startApplication(): void {
         gomindTasks?.syncSchedules();
         broadcastGomindStatus(projectId, status);
         relayManager?.onProjectOwnerChanged(projectId);
+      },
+      (projectId) => {
+        void syncProjectGomindAuth(projectId, true);
       }
     );
     try {
@@ -1866,7 +1973,12 @@ function startApplication(): void {
     gomindTasks = new GomindTasksService(() => store.list(), gomindAuth, broadcastTasksSnapshot);
     monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState);
     relayManager = new RelayManager({
-      onStatus: (projectId, status) => monitor.applyRelayStatus(projectId, status),
+      onStatus: (projectId, status) => {
+        monitor.applyRelayStatus(projectId, status);
+        if (status.state === 'connected') {
+          void syncProjectGomindAuth(projectId, false);
+        }
+      },
       onHostContainers: (projectId, payload) =>
         monitor.applyRelayHostContainers(projectId, payload),
       onStreamEvent: broadcastStreamEvent,
@@ -1879,6 +1991,9 @@ function startApplication(): void {
         (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
       getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
     });
+    gomindAuth.setRelayAuthPuller((projectId, mcpUrl, clientId) =>
+      relayManager.getRelayGomindAuth(projectId, mcpUrl, clientId)
+    );
     monitor.setBenriSessionsProvider((projectId) =>
       relayManager.listBenriSessions(projectId, { activeOnly: true })
     );

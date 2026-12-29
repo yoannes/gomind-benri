@@ -5,6 +5,8 @@ import type {
   AutopilotConfig,
   AutopilotConfigSnapshot,
   AutopilotDependencyLookupResult,
+  AutopilotEnvSaveRequest,
+  AutopilotEnvSnapshot,
   AutopilotResumeRequest,
   AutopilotRunInfo,
   AutopilotSaveRequest,
@@ -1138,6 +1140,8 @@ export interface BenriApi {
   runWorkspaceSkill: (request: WorkspaceSkillRequest) => Promise<SkillRunResult>;
   getAutopilotConfig: (projectId: string) => Promise<AutopilotConfigSnapshot>;
   saveAutopilotConfig: (request: AutopilotSaveRequest) => Promise<AutopilotSaveResult>;
+  getAutopilotEnv: (projectId: string) => Promise<AutopilotEnvSnapshot>;
+  saveAutopilotEnv: (request: AutopilotEnvSaveRequest) => Promise<AutopilotEnvSnapshot>;
   listAutopilotCatalog: (projectId: string) => Promise<AutopilotCatalogResult>;
   listAutopilotRuns: (projectId: string) => Promise<{
     ok: boolean;

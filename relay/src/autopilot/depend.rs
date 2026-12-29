@@ -430,6 +430,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             created_at: updated - 10.0,
             updated_at: updated,
         }

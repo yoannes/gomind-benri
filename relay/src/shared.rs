@@ -163,6 +163,30 @@ impl Context {
             .join(sha256_hex(self.repository.as_bytes()))
     }
 
+    fn is_admin(&self) -> bool {
+        if !self.allowed() {
+            return false;
+        }
+        let Some(admin_file) = self
+            .policy
+            .parent()
+            .and_then(Path::parent)
+            .map(|p| p.join("admin"))
+        else {
+            return false;
+        };
+        let Ok(meta) = fs::symlink_metadata(&admin_file) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() > 64 {
+            return false;
+        }
+        fs::read_to_string(&admin_file)
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            == Some(self.uid)
+    }
+
     fn check_workspace(&self, path: &Path) -> Result<(), String> {
         let root = Path::new(&self.repository);
         if root == path && root.is_dir() {
@@ -201,6 +225,40 @@ pub fn storage(kind: &str) -> PathBuf {
         Some(c) => c.root().join(c.owner()).join(kind),
         None => home_dir().join(".local/share/benri").join(kind),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SandboxScope {
+    Personal,
+    HostOwner,
+    IsolatedMember(PathBuf),
+}
+
+impl Context {
+    fn sandbox_scope_for_euid(&self, euid: u32) -> SandboxScope {
+        if self.uid == euid {
+            SandboxScope::HostOwner
+        } else {
+            SandboxScope::IsolatedMember(self.root().join(self.owner()))
+        }
+    }
+}
+
+pub(crate) fn sandbox_scope() -> SandboxScope {
+    let Some(c) = MEMBER.get() else {
+        return SandboxScope::Personal;
+    };
+    // SAFETY: geteuid takes no parameters and has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    c.sandbox_scope_for_euid(euid)
+}
+
+pub(crate) fn project_storage(file_name: &str) -> Option<PathBuf> {
+    MEMBER.get().map(|c| c.root().join(file_name))
+}
+
+pub(crate) fn is_admin() -> bool {
+    MEMBER.get().is_none_or(Context::is_admin)
 }
 
 pub fn check_workspace(path: &Path) -> Result<(), String> {
@@ -396,5 +454,76 @@ mod tests {
             raw[key] = json!(bad);
             assert!(!serde_json::from_value::<Profile>(raw).unwrap().valid());
         }
+    }
+
+    #[test]
+    fn admin_check_requires_matching_uid_and_regular_admin_file() {
+        let base = std::env::temp_dir().join(format!("benri-admin-{}", random_hex(10)));
+        let projects = base.join("projects");
+        fs::create_dir_all(&projects).unwrap();
+        let p = profile();
+        let policy_file = projects.join(sha256_hex(p.repository.as_bytes()));
+        fs::write(&policy_file, "/projects/sample\n1001 host\n1002 teammate\n").unwrap();
+
+        let policy_str = projects.to_str().unwrap();
+        let host = Context::authorize(policy_str, 1001, &p).unwrap();
+        let teammate = Context::authorize(policy_str, 1002, &p).unwrap();
+
+        // Missing admin file denies edit access.
+        assert!(!host.is_admin());
+        assert!(!teammate.is_admin());
+
+        // Matching regular admin file grants only the host UID.
+        let admin_file = base.join("admin");
+        fs::write(&admin_file, "1001\n").unwrap();
+        assert!(host.is_admin());
+        assert!(!teammate.is_admin());
+
+        // Revoking the host from the project policy revokes admin immediately.
+        fs::write(&policy_file, "/projects/sample\n1002 teammate\n").unwrap();
+        assert!(!host.is_admin());
+        fs::write(&policy_file, "/projects/sample\n1001 host\n1002 teammate\n").unwrap();
+        assert!(host.is_admin());
+
+        // A symlink admin file must be rejected.
+        let target = base.join("real-admin");
+        fs::write(&target, "1001\n").unwrap();
+        fs::remove_file(&admin_file).unwrap();
+        std::os::unix::fs::symlink(&target, &admin_file).unwrap();
+        assert!(!host.is_admin());
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn sandbox_scope_distinguishes_host_owner_from_teammates_and_service_account() {
+        let base = std::env::temp_dir().join(format!("benri-scope-{}", random_hex(10)));
+        fs::create_dir_all(&base).unwrap();
+        let p = profile();
+        let policy_file = base.join(sha256_hex(p.repository.as_bytes()));
+        fs::write(&policy_file, "/projects/sample\n1001 host\n1002 teammate\n").unwrap();
+
+        let policy_str = base.to_str().unwrap();
+        let host = Context::authorize(policy_str, 1001, &p).unwrap();
+        let teammate = Context::authorize(policy_str, 1002, &p).unwrap();
+
+        // Host-account shared mode (relay runs as host UID 1001):
+        assert_eq!(host.sandbox_scope_for_euid(1001), SandboxScope::HostOwner);
+        assert_eq!(
+            teammate.sandbox_scope_for_euid(1001),
+            SandboxScope::IsolatedMember(teammate.root().join("ssh-1002"))
+        );
+
+        // System service-account mode (relay runs as benri UID 999): everyone is isolated.
+        assert_eq!(
+            host.sandbox_scope_for_euid(999),
+            SandboxScope::IsolatedMember(host.root().join("ssh-1001"))
+        );
+        assert_eq!(
+            teammate.sandbox_scope_for_euid(999),
+            SandboxScope::IsolatedMember(teammate.root().join("ssh-1002"))
+        );
+
+        fs::remove_dir_all(base).unwrap();
     }
 }

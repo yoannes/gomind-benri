@@ -31,6 +31,46 @@ fn oid(value: &str) -> Result<String, String> {
     Ok(hash.into())
 }
 
+fn dirty_paths(raw: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut entries = raw.split_terminator('\0');
+    while let Some(row) = entries.next() {
+        let Some(xy) = row.get(..2) else {
+            continue;
+        };
+        if let Some(path) = row.get(3..).filter(|p| !p.is_empty()) {
+            paths.push(path.to_owned());
+        }
+        if xy.bytes().any(|b| matches!(b, b'R' | b'C')) {
+            let _ = entries.next();
+        }
+    }
+    paths
+}
+
+fn dirty_error(paths: &[String]) -> String {
+    match paths.len() {
+        0 => DIRTY.into(),
+        1 => format!(
+            "Code review requires a clean checkout. Uncommitted changes in {}. Resolve or commit them before retrying.",
+            paths[0]
+        ),
+        count => {
+            let shown: Vec<&str> = paths.iter().take(3).map(String::as_str).collect();
+            let extra = count.saturating_sub(shown.len());
+            let suffix = if extra > 0 {
+                format!(", +{extra} more")
+            } else {
+                String::new()
+            };
+            format!(
+                "Code review requires a clean checkout ({count} uncommitted files: {}{suffix}). Resolve or commit them before retrying.",
+                shown.join(", ")
+            )
+        }
+    }
+}
+
 impl Git<'_> {
     pub fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut cmd = vec!["-C", self.root];
@@ -63,11 +103,9 @@ impl Git<'_> {
     }
 
     pub fn clean(&self) -> Result<(), String> {
-        if !self
-            .run(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?
-            .is_empty()
-        {
-            return Err(DIRTY.into());
+        let status = self.run(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+        if !status.is_empty() {
+            return Err(dirty_error(&dirty_paths(&status)));
         }
         Ok(())
     }
@@ -83,8 +121,19 @@ impl Git<'_> {
 
     pub fn verify_head(&self, branch: &str, expected: &str) -> Result<(), String> {
         self.clean()?;
-        if self.branch()? != branch || self.head()? != expected {
-            return Err(STALE.into());
+        let current_branch = self.branch()?;
+        if current_branch != branch {
+            return Err(format!(
+                "Branch changed during review (expected {branch}, now on {current_branch}). Switch back or re-run Code review."
+            ));
+        }
+        let current_head = self.head()?;
+        if current_head != expected {
+            let exp = &expected[..expected.len().min(8)];
+            let cur = &current_head[..current_head.len().min(8)];
+            return Err(format!(
+                "HEAD changed after Code review (reviewed {exp}, now at {cur}). Re-run Code review to verify the new commit."
+            ));
         }
         Ok(())
     }
@@ -272,6 +321,15 @@ impl Git<'_> {
         Ok(paths)
     }
 
+    pub fn restore_tracked(&self, snap: &Snapshot, path: &str) -> Result<(), String> {
+        self.verify(snap)?;
+        paths::regular(self.root, path, true)?;
+        self.run(&["--literal-pathspecs", "checkout", "HEAD", "--", path])
+            .map_err(|_| format!("Could not restore partial edits in {path}."))?;
+        paths::regular(self.root, path, false)?;
+        self.verify(snap)
+    }
+
     pub fn commit(
         &self,
         snap: &mut Snapshot,
@@ -295,7 +353,14 @@ impl Git<'_> {
         }
         commit.push("--");
         commit.extend(changes);
-        self.run(&commit).map_err(|_| failure)?;
+        if self.run(&commit).is_err() {
+            if self.head().ok().as_deref() == Some(snap.tip.as_str()) {
+                let mut reset = vec!["--literal-pathspecs", "reset", "-q", "HEAD", "--"];
+                reset.extend(changes);
+                let _ = self.run(&reset);
+            }
+            return Err(failure.into());
+        }
         let new = self.head()?;
         if oid(&self.run(&["rev-parse", "--verify", &format!("{new}^")])?)? != snap.tip {
             return Err(STALE.into());
@@ -360,5 +425,67 @@ mod tests {
         assert!(changed_files(&entry("120000", "alias"), "rules").is_err());
         assert!(changed_files(&entry("100644", ".env.dev"), "rules").is_err());
         assert!(changed_files("broken\0", "rules").is_err());
+    }
+
+    #[test]
+    fn formats_dirty_checkout_paths_and_skips_rename_sources() {
+        let raw = " M src/a.ts\0R  src/new.ts\0src/old.ts\0?? src/untracked.ts\0 M src/d.ts\0";
+        let paths = dirty_paths(raw);
+        assert_eq!(
+            paths,
+            ["src/a.ts", "src/new.ts", "src/untracked.ts", "src/d.ts"]
+        );
+        let multi = dirty_error(&paths);
+        assert!(multi.starts_with("Code review requires a clean checkout (4 uncommitted files:"));
+        assert!(multi.contains("src/a.ts, src/new.ts, src/untracked.ts, +1 more"));
+        let single = dirty_error(&["src/only.ts".into()]);
+        assert!(single.contains("Uncommitted changes in src/only.ts."));
+    }
+
+    #[test]
+    fn restore_tracked_discards_only_target_file_edits() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!(
+            "benri-review-restore-{}",
+            crate::protocol::random_hex(6)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let root_str = root.to_str().unwrap();
+        let git = Git { root: root_str };
+        git.run(&["init", "-b", "main"]).unwrap();
+        git.run(&["config", "user.name", "Tester"]).unwrap();
+        git.run(&["config", "user.email", "tester@example.invalid"])
+            .unwrap();
+        fs::write(root.join("a.txt"), "orig-a\n").unwrap();
+        fs::write(root.join("b.txt"), "orig-b\n").unwrap();
+        git.run(&["add", "a.txt", "b.txt"]).unwrap();
+        git.run(&["commit", "-m", "initial"]).unwrap();
+
+        let head = git.head().unwrap();
+        let snap = Snapshot {
+            identity: workspace_identity(root_str).unwrap(),
+            base: head.clone(),
+            tip: head,
+            files: BTreeMap::new(),
+        };
+
+        fs::write(root.join("a.txt"), "edited-a\n").unwrap();
+        fs::write(root.join("b.txt"), "edited-b\n").unwrap();
+        git.restore_tracked(&snap, "a.txt").unwrap();
+
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "orig-a\n");
+        assert_eq!(
+            fs::read_to_string(root.join("b.txt")).unwrap(),
+            "edited-b\n"
+        );
+        let allowed = BTreeSet::from(["a.txt".to_owned(), "b.txt".to_owned()]);
+        assert_eq!(
+            git.edits(&allowed).unwrap(),
+            BTreeSet::from(["b.txt".into()])
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

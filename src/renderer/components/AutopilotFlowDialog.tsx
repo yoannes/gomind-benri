@@ -11,12 +11,15 @@ import {
   type AutopilotStep,
   reviewRoundError,
   slugifyFlowId,
+  validateAutopilotEnvEntries,
   validExpectedOutput,
   validFlowName,
 } from '../../shared/autopilot';
 import { isSkillName, validSkillArguments } from '../../shared/skills';
 import { PROVIDER_KINDS, type ProviderKind, providerLabel } from '../../shared/types';
 import { readAutopilotChoice, rememberAutopilotChoice } from '../workspace-preferences';
+import { AutopilotEnvEditor } from './AutopilotEnvEditor';
+import { type EnvDraft, envDraftsToWriteEntries, snapshotToEnvDrafts } from './autopilot-env-draft';
 import { ReviewRoundField } from './ReviewRoundField';
 import './autopilot.css';
 
@@ -245,14 +248,11 @@ function destinationLabel(
   target: AutopilotSaveTarget
 ): string {
   if (!configSnap) return 'Loading benri.yaml status…';
-  if (configSnap.source === 'both') {
-    return `Updates both: Benri saved copy + ${configSnap.repoPath ?? 'benri.yaml'}`;
+  if (configSnap.source === 'repo') {
+    return `Updates: ${configSnap.repoPath ?? 'benri.yaml'} (root workspace)`;
   }
   if (configSnap.source === 'benri') {
     return 'Updates: Saved in Benri (project benri.yaml)';
-  }
-  if (configSnap.source === 'repo') {
-    return `Updates: ${configSnap.repoPath ?? 'benri.yaml'} (root workspace)`;
   }
   return target === 'benri'
     ? 'Creates: Saved in Benri (project benri.yaml)'
@@ -274,6 +274,40 @@ function validateStepDraft(step: StepDraft, number: number): string | null {
     return `Step ${number} expected output must be a single line (max 1000 characters).`;
   }
   return null;
+}
+
+function validateFlowForm(name: string, steps: StepDraft[]): string | null {
+  if (!validFlowName(name)) {
+    return 'Enter a single-line flow name (up to 120 characters).';
+  }
+  return validateStepDrafts(steps);
+}
+
+function lastWorkHarness(steps: StepDraft[], fallback?: ProviderKind): ProviderKind {
+  return (
+    [...steps].reverse().find((s) => s.stepType !== 'depend_on')?.harness ?? fallback ?? 'claude'
+  );
+}
+
+async function persistRelayEnv(
+  projectId: string,
+  envRows: EnvDraft[]
+): Promise<{ ok: true; drafts: EnvDraft[] } | { ok: false; error: string }> {
+  const entries = envDraftsToWriteEntries(envRows);
+  const envErr = validateAutopilotEnvEntries(entries);
+  if (envErr) return { ok: false, error: envErr };
+  try {
+    const savedEnv = await window.benri.saveAutopilotEnv({ projectId, entries });
+    if (!savedEnv.ok) {
+      return {
+        ok: false,
+        error: savedEnv.error ?? 'Could not save Autopilot environment variables.',
+      };
+    }
+    return { ok: true, drafts: snapshotToEnvDrafts(savedEnv.entries) };
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 function validateStepDrafts(steps: StepDraft[]): string | null {
@@ -615,8 +649,15 @@ export function AutopilotFlowDialog({
   );
   const [catalog, setCatalog] = useState<AutopilotCatalogResult | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [envRows, setEnvRows] = useState<EnvDraft[]>([]);
+  const [envLoading, setEnvLoading] = useState(true);
+  const [envCanEdit, setEnvCanEdit] = useState(false);
+  const [envLoadError, setEnvLoadError] = useState<string | null>(null);
+  const [envDirty, setEnvDirty] = useState(false);
+  const [envSaving, setEnvSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
+  const busy = saving || envSaving;
 
   useEffect(() => {
     const el = dialog.current;
@@ -652,6 +693,38 @@ export function AutopilotFlowDialog({
     };
   }, [projectId]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setEnvLoading(true);
+    setEnvLoadError(null);
+    void window.benri
+      .getAutopilotEnv(projectId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          setEnvRows(snapshotToEnvDrafts(res.entries));
+          setEnvCanEdit(res.canEdit);
+          setEnvDirty(false);
+        } else {
+          setEnvRows([]);
+          setEnvCanEdit(false);
+          setEnvLoadError(res.error ?? 'Could not load relay environment variables.');
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setEnvRows([]);
+        setEnvCanEdit(false);
+        setEnvLoadError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setEnvLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
   const updateStep = (index: number, patch: Partial<StepDraft>) => {
     setSteps((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
     setError(null);
@@ -674,27 +747,38 @@ export function AutopilotFlowDialog({
   };
 
   const addStep = (stepType: AutopilotStep['type'] = 'skill') => {
-    const lastHarness =
-      [...steps].reverse().find((s) => s.stepType !== 'depend_on')?.harness ??
-      saved?.harness ??
-      'claude';
-    setSteps((prev) => [...prev, makeStepDraft(lastHarness, '', '', '', stepType)]);
+    setSteps((prev) => [
+      ...prev,
+      makeStepDraft(lastWorkHarness(steps, saved?.harness), '', '', '', stepType),
+    ]);
+  };
+
+  const saveRelayEnvIfDirty = async (): Promise<boolean> => {
+    if (!envDirty || !envCanEdit) return true;
+    setEnvSaving(true);
+    const result = await persistRelayEnv(projectId, envRows);
+    setEnvSaving(false);
+    if (!dialog.current?.open) return false;
+    if (!result.ok) {
+      setError(result.error);
+      return false;
+    }
+    setEnvRows(result.drafts);
+    setEnvDirty(false);
+    return true;
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || !configSnap) return;
-    if (!validFlowName(name)) {
-      setError('Enter a single-line flow name (up to 120 characters).');
-      return;
-    }
-    const stepErr = validateStepDrafts(steps);
-    if (stepErr) {
-      setError(stepErr);
+    if (busy || !configSnap) return;
+    const formErr = validateFlowForm(name, steps);
+    if (formErr) {
+      setError(formErr);
       return;
     }
     setError(null);
     setConflict(false);
+    if (!(await saveRelayEnvIfDirty())) return;
 
     const nextConfig = buildNextAutopilotConfig({
       name,
@@ -709,14 +793,10 @@ export function AutopilotFlowDialog({
       expectedBenriHash: configSnap.benriHash,
       expectedRepoHash: configSnap.repoHash,
     });
-    const lastSkillHarness =
-      [...steps].reverse().find((s) => s.stepType !== 'depend_on')?.harness ??
-      saved?.harness ??
-      'claude';
     const res = await rememberAutopilotChoice(
       choiceKey,
       {
-        harness: lastSkillHarness,
+        harness: lastWorkHarness(steps, saved?.harness),
         evaluator: existingConfig ? evaluatorChoice : 'default',
       },
       save
@@ -727,7 +807,7 @@ export function AutopilotFlowDialog({
     }
     if (!dialog.current?.open) return;
     setError(res.error);
-    setConflict(res.code === 'conflict' || res.code === 'drift');
+    setConflict(res.code === 'conflict');
   };
 
   const flowSteps = steps.map(draftToStep);
@@ -738,7 +818,7 @@ export function AutopilotFlowDialog({
       aria-labelledby={id}
       onCancel={onClose}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
       <form onSubmit={(event) => void handleSubmit(event)}>
@@ -762,7 +842,7 @@ export function AutopilotFlowDialog({
             type="text"
             maxLength={120}
             value={name}
-            disabled={saving}
+            disabled={busy}
             onChange={(e) => {
               setName(e.target.value);
               setError(null);
@@ -785,7 +865,7 @@ export function AutopilotFlowDialog({
                 index={index}
                 flowSteps={flowSteps}
                 catalog={catalog}
-                disabled={saving}
+                disabled={busy}
                 onChange={(patch) => updateStep(index, patch)}
                 onMove={(delta) => moveStep(index, delta)}
                 onRemove={() => removeStep(index)}
@@ -798,7 +878,7 @@ export function AutopilotFlowDialog({
               id={`${id}-add-step`}
               type="button"
               className="btn btn-sm"
-              disabled={saving || steps.length >= 50}
+              disabled={busy || steps.length >= 50}
               onClick={() => addStep('skill')}
             >
               <Plus size={13} /> Add skill step
@@ -806,7 +886,7 @@ export function AutopilotFlowDialog({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={saving || steps.length >= 50}
+              disabled={busy || steps.length >= 50}
               onClick={() => addStep('code_review')}
             >
               <Plus size={13} /> Add code review
@@ -814,7 +894,7 @@ export function AutopilotFlowDialog({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={saving || steps.length >= 50}
+              disabled={busy || steps.length >= 50}
               onClick={() => addStep('depend_on')}
             >
               <Link2 size={13} /> Add depend on
@@ -831,17 +911,32 @@ export function AutopilotFlowDialog({
         {steps.some((s) => s.stepType === 'skill') && (
           <EvaluatorField
             id={id}
-            saving={saving}
+            saving={busy}
             projectEvalHarness={existingConfig?.evaluator.harness}
             evaluatorChoice={evaluatorChoice}
             onChoiceChange={setEvaluatorChoice}
           />
         )}
 
+        <AutopilotEnvEditor
+          id={id}
+          rows={envRows}
+          loading={envLoading}
+          canEdit={envCanEdit}
+          loadError={envLoadError}
+          hasCodeReview={steps.some((s) => s.stepType === 'code_review')}
+          disabled={busy}
+          onChange={(next) => {
+            setEnvRows(next);
+            setEnvDirty(true);
+            setError(null);
+          }}
+        />
+
         <SaveTargetField
           configSnap={configSnap}
           saveTarget={saveTarget}
-          saving={saving}
+          saving={busy}
           onTargetChange={setSaveTarget}
         />
 
@@ -865,12 +960,12 @@ export function AutopilotFlowDialog({
         )}
 
         <footer className="skill-picker-foot">
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving || !configSnap}>
-            {saving ? <Loader2 size={13} className="spin" /> : <Save size={13} />}
-            {saving ? 'Saving…' : 'Save flow'}
+          <button type="submit" className="btn btn-primary" disabled={busy || !configSnap}>
+            {busy ? <Loader2 size={13} className="spin" /> : <Save size={13} />}
+            {busy ? 'Saving…' : 'Save flow'}
           </button>
         </footer>
       </form>

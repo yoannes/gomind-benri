@@ -73,17 +73,22 @@ export class TaskWorkspaceService {
     Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent'>>;
   private readonly relay?: Pick<RelayManager, 'listAccounts'> &
     Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent' | 'sharedEvent'>>;
+  private readonly prepareGomindMcp?: (
+    project: ProjectConfig
+  ) => Promise<{ url: string; token: string } | null>;
 
   constructor(
     getProject: (id: string) => ProjectConfig | undefined,
     tasks: TaskWorkspaceService['tasks'],
     monitor: TaskWorkspaceService['monitor'],
-    relay?: TaskWorkspaceService['relay']
+    relay?: TaskWorkspaceService['relay'],
+    prepareGomindMcp?: TaskWorkspaceService['prepareGomindMcp']
   ) {
     this.getProject = getProject;
     this.tasks = tasks;
     this.monitor = monitor;
     this.relay = relay;
+    this.prepareGomindMcp = prepareGomindMcp;
   }
 
   /** Project-level editing targets the saved checkout, independent of the task workflow. */
@@ -200,6 +205,7 @@ export class TaskWorkspaceService {
     checkProject();
     if (relayReady && this.relay?.startBenriAgent && isCliAgent(skill.agent)) {
       const prompt = skillPrompt(skill);
+      const gomindMcp = (await this.prepareGomindMcp?.(project).catch(() => null)) ?? null;
       const started = await this.relay.startBenriAgent({
         projectId: project.id,
         provider: skill.agent,
@@ -207,6 +213,7 @@ export class TaskWorkspaceService {
         title: skill.name,
         prompt,
         accountId: skill.accountId,
+        ...(gomindMcp ? { gomindMcp } : {}),
       });
       if (started.ok) {
         const nowSecs = Date.now() / 1000;

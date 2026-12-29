@@ -30,7 +30,9 @@ interface ProjectChatDeps {
   relay: Pick<
     RelayManager,
     'isConnected' | 'sharedOwner' | 'listAccounts' | 'startBenriAgent' | 'listBenriSessions'
-  >;
+  > &
+    Partial<Pick<RelayManager, 'relayOs'>>;
+  prepareGomindMcp?: (project: ProjectConfig) => Promise<{ url: string; token: string } | null>;
 }
 
 const MAX_PROMPT_CHARS = 32_000;
@@ -259,27 +261,14 @@ export class ProjectChatService {
   }
 
   private async loadGomindMcp(project: ProjectConfig, provider: string) {
-    if (provider !== 'claude' && provider !== 'codex') return null;
-    return this.deps.auth.getMcpConnection(project.id, project.gomind?.mcpUrl).catch(() => null);
-  }
-
-  async gomindMcpForSession(projectId: string, sessionId: string) {
-    const project = this.deps.getProject(projectId);
-    if (!project) return null;
-    const snap = this.deps.monitor.getAllSnapshots()[projectId];
-    const cached = snap?.projectChats?.find((chat) => chat.sessionId === sessionId);
-    let agent: AgentInfo | undefined = cached;
-    if (!agent) {
-      const listed = await this.deps.relay
-        .listBenriSessions(projectId, { activeOnly: false })
-        .catch(() => null);
-      agent = listed?.ok
-        ? listed.agents.find((item) => item.sessionId === sessionId && item.projectChat)
-        : undefined;
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'antigravity') return null;
+    if (provider === 'antigravity' && this.deps.relay.relayOs?.(project.id) === 'darwin') {
+      return null;
     }
-    if (!agent?.projectChat) return null;
-    const provider = agent.agentType?.toLowerCase() ?? '';
-    return this.loadGomindMcp(project, provider);
+    if (this.deps.prepareGomindMcp) {
+      return this.deps.prepareGomindMcp(project).catch(() => null);
+    }
+    return this.deps.auth.getMcpConnection(project.id, project.gomind?.mcpUrl).catch(() => null);
   }
 
   isProjectChatSession(projectId: string, sessionId: string): boolean {

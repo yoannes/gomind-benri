@@ -2,8 +2,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -58,6 +60,37 @@ fn format_sha256(digest: &[u8]) -> String {
         out.push_str(&format!("{:02x}", b));
     }
     out
+}
+
+fn resolve_relay_exe(exe: &Path, allow_proc_self: bool) -> io::Result<PathBuf> {
+    let bytes = exe.as_os_str().as_bytes();
+    let Some(stripped) = bytes.strip_suffix(b" (deleted)") else {
+        return Ok(exe.to_path_buf());
+    };
+    let replaced = PathBuf::from(OsStr::from_bytes(stripped));
+    if replaced.is_file() {
+        return Ok(replaced);
+    }
+    if allow_proc_self && cfg!(target_os = "linux") {
+        return Ok(PathBuf::from("/proc/self/exe"));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "Relay binary was removed from disk.",
+    ))
+}
+
+/// Locate the relay executable for spawning child workers, surviving in-place upgrades on Linux
+/// where `readlink("/proc/self/exe")` appends `" (deleted)"`.
+pub fn relay_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    resolve_relay_exe(&exe, true)
+}
+
+/// Locate the relay executable path on disk for external symlinks (never `/proc/self/exe`).
+pub fn relay_disk_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    resolve_relay_exe(&exe, false)
 }
 
 pub fn running_binary_sha256() -> Option<String> {
@@ -413,7 +446,24 @@ pub fn unix_ts_secs() -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{join_path_dirs, read_command};
+    use super::{join_path_dirs, read_command, resolve_relay_exe};
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn resolves_replaced_binary_after_linux_deleted_suffix() {
+        let dir = std::env::temp_dir().join(format!("benri-exe-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let live = dir.join("benri-relay");
+        fs::write(&live, b"stub").unwrap();
+        let deleted = PathBuf::from(format!("{} (deleted)", live.display()));
+        assert_eq!(resolve_relay_exe(&deleted, true).unwrap(), live);
+        assert_eq!(resolve_relay_exe(&deleted, false).unwrap(), live);
+        assert_eq!(resolve_relay_exe(&live, false).unwrap(), live);
+        let _ = fs::remove_file(&live);
+        assert!(resolve_relay_exe(&deleted, false).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn requires_a_complete_bounded_request() {

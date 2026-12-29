@@ -1052,6 +1052,28 @@ fn valid_gomind_mcp_url(url: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'\\'))
 }
 
+pub(crate) fn parse_gomind_mcp_url(
+    msg: &Value,
+    rules: bool,
+) -> Result<Option<String>, &'static str> {
+    if rules {
+        return Ok(None);
+    }
+    let Some(value) = msg.get("gomindMcpUrl").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = value
+        .as_str()
+        .ok_or("Invalid GoMind MCP configuration.")?
+        .trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    crate::gomind::normalize_mcp_url(raw)
+        .map(Some)
+        .ok_or("Invalid GoMind MCP configuration.")
+}
+
 pub(crate) fn parse_gomind_mcp(
     msg: &Value,
     rules: bool,
@@ -1104,6 +1126,55 @@ fn apply_claude_mcp(cmd: &mut Command, mcp: &GomindMcpConfig) {
         "Read,Glob,Grep,mcp__gomind__*",
     ]);
     cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+}
+
+pub(crate) fn prepare_antigravity_prompt_mcp(
+    cmd: &mut Command,
+    provider: &str,
+    owner: &str,
+    work_dir: Option<&Path>,
+    gomind_mcp: Option<&GomindMcpConfig>,
+) -> (
+    Option<crate::cli::Endpoint>,
+    Option<crate::gomind::McpOverlay>,
+) {
+    if !cfg!(target_os = "linux") || provider != "antigravity" {
+        return (None, None);
+    }
+    let Some(mcp) = gomind_mcp else {
+        return (None, None);
+    };
+    let ws = work_dir.unwrap_or_else(|| Path::new("/"));
+    let ws_str = ws.to_string_lossy().into_owned();
+    let Ok(endpoint) = crate::cli::bind_gomind_prompt(
+        cmd,
+        owner,
+        &ws_str,
+        mcp.url.clone(),
+        Some(mcp.token.clone()),
+    ) else {
+        return (None, None);
+    };
+    let Ok(cli_path) = crate::cli::command_path() else {
+        return (None, None);
+    };
+    let socket = endpoint.socket_path().to_string_lossy().into_owned();
+    let Ok(overlay) =
+        crate::gomind::prepare_antigravity_overlay(&crate::gomind::AntigravityOverlayParams {
+            worktree: ws,
+            repo_root: None,
+            gomind_url: &mcp.url,
+            project_chat: true,
+            cli_path: &cli_path,
+            socket: &socket,
+            key: endpoint.key(),
+            turn_id: None,
+        })
+    else {
+        return (None, None);
+    };
+    cmd.env(crate::gomind::ANTIGRAVITY_MCP_CONFIG_ENV, overlay.path());
+    (Some(endpoint), Some(overlay))
 }
 
 fn apply_codex_mcp(cmd: &mut Command, mcp: &GomindMcpConfig) {
@@ -1287,6 +1358,13 @@ impl AccountManager {
                 return;
             }
         };
+        let gomind_mcp_url = match parse_gomind_mcp_url(msg, rules) {
+            Ok(url) => url.or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone())),
+            Err(error) => {
+                send(&json!({"type":"rpc_result","reqId":req_id,"ok":false,"error":error}));
+                return;
+            }
+        };
         let mgr = Arc::clone(self);
         let worker = thread::spawn(move || {
             let stopped = || {
@@ -1387,6 +1465,15 @@ impl AccountManager {
                 );
                 return;
             }
+            let resolved_gomind = gomind_mcp_url.as_deref().and_then(|url| {
+                crate::gomind::resolve_fresh(
+                    &safe_owner,
+                    url,
+                    gomind_mcp.as_ref().map(|m| m.token.as_str()),
+                    false,
+                )
+                .ok()
+            });
             let (mut cmd, tmp_out_file) = build_prompt_command(&PromptLaunch {
                 bin_path: &bin_path,
                 provider: &rec.provider,
@@ -1396,9 +1483,16 @@ impl AccountManager {
                 rules,
                 account_dir: &cdir,
                 antigravity_app_data_dir: antigravity_app_data_dir.as_deref(),
-                gomind_mcp: gomind_mcp.as_ref(),
+                gomind_mcp: resolved_gomind.as_ref(),
             });
             crate::sessions::apply_account_env(&mut cmd, &env_overrides);
+            let (_prompt_endpoint, _prompt_overlay) = prepare_antigravity_prompt_mcp(
+                &mut cmd,
+                &rec.provider,
+                &safe_owner,
+                work_dir.as_deref(),
+                resolved_gomind.as_ref(),
+            );
             let mut cmd = match crate::sandbox::protect(cmd, None) {
                 Ok(cmd) => cmd,
                 Err(error) => {

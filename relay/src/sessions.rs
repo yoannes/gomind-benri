@@ -122,6 +122,10 @@ pub struct SessionMeta {
     pub project_chat: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gomind_mcp_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot_env_repo: Option<String>,
     #[serde(default)]
     pub archived: bool,
     pub created_at: f64,
@@ -156,6 +160,8 @@ struct AgentTurnSpec {
     system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gomind_mcp_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    autopilot_env_repo: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -390,8 +396,8 @@ fn spawn_detached_worker_with_mcp(
     session_dir: &Path,
     gomind_token: Option<&str>,
 ) -> Result<i32, String> {
-    let exe =
-        std::env::current_exe().map_err(|e| format!("Could not locate relay binary: {}", e))?;
+    let exe = crate::protocol::relay_exe()
+        .map_err(|e| format!("Could not locate relay binary: {}", e))?;
     let mut cmd = Command::new(exe);
     if worker_kind == "autopilot" {
         crate::autopilot::pass_key(&mut cmd);
@@ -652,10 +658,78 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
     }
 }
 
+struct GomindProxyBinding<'a> {
+    cli_path: &'a str,
+    socket: &'a str,
+    key: &'a str,
+}
+
+struct GomindAgentMcp<'a> {
+    url: &'a str,
+    proxy: Option<GomindProxyBinding<'a>>,
+    http_fallback: Option<&'a GomindMcpConfig>,
+}
+
+fn env_override_path(spec: &AgentTurnSpec, key: &str) -> Option<PathBuf> {
+    spec.env_overrides
+        .get(key)
+        .and_then(|val| val.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn linked_worktree_repo_root(worktree: &Path) -> Option<PathBuf> {
+    let dot_git = worktree.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&dot_git).ok()?;
+    let gitdir = raw.trim().strip_prefix("gitdir:")?.trim();
+    let resolved = if Path::new(gitdir).is_absolute() {
+        PathBuf::from(gitdir)
+    } else {
+        worktree.join(gitdir)
+    };
+    let canonical = fs::canonicalize(&resolved).unwrap_or(resolved);
+    let worktrees_dir = canonical.parent()?;
+    if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+        return None;
+    }
+    let common_git = worktrees_dir.parent()?;
+    if common_git.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        return None;
+    }
+    common_git.parent().map(Path::to_path_buf)
+}
+
+fn resolve_session_repo_root(spec: &AgentTurnSpec) -> Option<PathBuf> {
+    if let Some(repo) = spec
+        .autopilot_env_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(PathBuf::from(repo));
+    }
+    if let Some(repo) = crate::shared::repository() {
+        return Some(PathBuf::from(repo));
+    }
+    linked_worktree_repo_root(Path::new(&spec.worktree_path))
+}
+
+fn toml_quote(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
+}
+
 fn apply_claude_project_mcp(
     cmd: &mut Command,
     cli_path: Option<&str>,
-    gomind: Option<&GomindMcpConfig>,
+    gomind: Option<&GomindAgentMcp<'_>>,
+    worktree: &Path,
+    repo_root: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+    project_chat: bool,
 ) {
     let mut servers = serde_json::Map::new();
     if let Some(path) = cli_path {
@@ -664,16 +738,45 @@ fn apply_claude_project_mcp(
             json!({ "type": "stdio", "command": path, "args": ["mcp"] }),
         );
     }
-    if let Some(mcp) = gomind {
-        servers.insert(
-            "gomind".into(),
-            json!({
-                "type": "http",
-                "url": mcp.url,
-                "headers": { "Authorization": format!("Bearer ${{{GOMIND_MCP_TOKEN_ENV}}}") },
-            }),
+    let mut used_http_token = false;
+    if let Some(gm) = gomind {
+        let names = crate::gomind::config::claude_server_names(
+            worktree,
+            repo_root,
+            claude_config_dir,
+            gm.url,
+            project_chat,
         );
-        cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+        if let Some(proxy) = &gm.proxy {
+            let entry = json!({
+                "type": "stdio",
+                "command": proxy.cli_path,
+                "args": ["mcp", "gomind"],
+                "env": {
+                    "BENRI_CLI_SOCKET": proxy.socket,
+                    "BENRI_CLI_KEY": proxy.key,
+                },
+            });
+            for name in names {
+                servers.insert(name, entry.clone());
+            }
+        } else if let Some(http) = gm.http_fallback {
+            for name in names {
+                servers.insert(
+                    name,
+                    json!({
+                        "type": "http",
+                        "url": http.url,
+                        "headers": { "Authorization": format!("Bearer ${{{GOMIND_MCP_TOKEN_ENV}}}") },
+                    }),
+                );
+            }
+            cmd.env(GOMIND_MCP_TOKEN_ENV, &http.token);
+            used_http_token = true;
+        }
+    }
+    if !used_http_token {
+        cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
     }
     if !servers.is_empty() {
         let config = json!({ "mcpServers": servers }).to_string();
@@ -684,18 +787,56 @@ fn apply_claude_project_mcp(
 fn apply_codex_project_mcp(
     cmd: &mut Command,
     cli_path: Option<&str>,
-    gomind: Option<&GomindMcpConfig>,
+    gomind: Option<&GomindAgentMcp<'_>>,
+    worktree: &Path,
+    repo_root: Option<&Path>,
+    codex_home: Option<&Path>,
+    project_chat: bool,
 ) {
     if let Some(path) = cli_path {
-        let cmd_arg = format!("mcp_servers.benri.command=\"{path}\"");
+        let cmd_arg = format!("mcp_servers.benri.command={}", toml_quote(path));
         cmd.args(["-c", &cmd_arg, "-c", "mcp_servers.benri.args=[\"mcp\"]"]);
     }
-    if let Some(mcp) = gomind {
-        let url_arg = format!("mcp_servers.gomind.url=\"{}\"", mcp.url);
-        let token_arg =
-            format!("mcp_servers.gomind.bearer_token_env_var=\"{GOMIND_MCP_TOKEN_ENV}\"");
-        cmd.args(["-c", &url_arg, "-c", &token_arg]);
-        cmd.env(GOMIND_MCP_TOKEN_ENV, &mcp.token);
+    let mut used_http_token = false;
+    if let Some(gm) = gomind {
+        let disc = crate::gomind::config::codex_server_discovery(
+            worktree,
+            repo_root,
+            codex_home,
+            gm.url,
+            project_chat,
+        );
+        for name in disc.names {
+            if !disc.url_backed_in_toml.contains(&name) {
+                if let Some(proxy) = &gm.proxy {
+                    let cmd_arg =
+                        format!("mcp_servers.{name}.command={}", toml_quote(proxy.cli_path));
+                    let args_arg = format!("mcp_servers.{name}.args=[\"mcp\",\"gomind\"]");
+                    let env_arg = format!(
+                        "mcp_servers.{name}.env={{BENRI_CLI_SOCKET={},BENRI_CLI_KEY={}}}",
+                        toml_quote(proxy.socket),
+                        toml_quote(proxy.key),
+                    );
+                    cmd.args(["-c", &cmd_arg, "-c", &args_arg, "-c", &env_arg]);
+                    continue;
+                }
+            }
+            if let Some(http) = gm.http_fallback {
+                let url_arg = format!("mcp_servers.{name}.url={}", toml_quote(&http.url));
+                let token_arg =
+                    format!("mcp_servers.{name}.bearer_token_env_var=\"{GOMIND_MCP_TOKEN_ENV}\"");
+                cmd.args(["-c", &url_arg, "-c", &token_arg]);
+                used_http_token = true;
+            }
+        }
+        if used_http_token {
+            if let Some(http) = gm.http_fallback {
+                cmd.env(GOMIND_MCP_TOKEN_ENV, &http.token);
+            }
+        }
+    }
+    if !used_http_token {
+        cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
     }
 }
 
@@ -714,9 +855,11 @@ fn configure_work_command(
     cmd: &mut Command,
     spec: &AgentTurnSpec,
     cli_path: Option<&str>,
-    gomind: Option<&GomindMcpConfig>,
+    gomind: Option<&GomindAgentMcp<'_>>,
 ) -> Result<bool, String> {
     let benri_mcp = spec.project_chat.then_some(cli_path).flatten();
+    let worktree = Path::new(&spec.worktree_path);
+    let repo_root = resolve_session_repo_root(spec);
     match spec.provider.as_str() {
         "claude" => {
             cmd.args([
@@ -731,14 +874,32 @@ fn configure_work_command(
                     cmd.args(["--append-system-prompt", sys]);
                 }
             }
-            apply_claude_project_mcp(cmd, benri_mcp, gomind);
+            let claude_dir = env_override_path(spec, "CLAUDE_CONFIG_DIR");
+            apply_claude_project_mcp(
+                cmd,
+                benri_mcp,
+                gomind,
+                worktree,
+                repo_root.as_deref(),
+                claude_dir.as_deref(),
+                spec.project_chat,
+            );
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
             }
             Ok(true)
         }
         "codex" => {
-            apply_codex_project_mcp(cmd, benri_mcp, gomind);
+            let codex_home = env_override_path(spec, "CODEX_HOME");
+            apply_codex_project_mcp(
+                cmd,
+                benri_mcp,
+                gomind,
+                worktree,
+                repo_root.as_deref(),
+                codex_home.as_deref(),
+                spec.project_chat,
+            );
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args([
                     "exec",
@@ -761,6 +922,7 @@ fn configure_work_command(
             Ok(true)
         }
         "antigravity" => {
+            cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
             apply_antigravity_app_data_arg(cmd, &spec.env_overrides)?;
             cmd.args([
                 "--output-format",
@@ -781,19 +943,47 @@ fn agent_command(
     bin_path: &str,
     spec: &AgentTurnSpec,
     cli_path: Option<&str>,
-    gomind: Option<&GomindMcpConfig>,
+    gomind: Option<&GomindAgentMcp<'_>>,
 ) -> Result<(Command, bool), String> {
     let mut cmd = Command::new(bin_path);
     let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
     cmd.current_dir(cwd).env("PATH", augmented_path());
 
     let send_prompt_stdin = if spec.eval_only {
+        cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
         configure_eval_command(&mut cmd, spec)?
     } else {
         configure_work_command(&mut cmd, spec, cli_path, gomind)?
     };
-    apply_account_env(&mut cmd, &spec.env_overrides);
+    let autopilot_env = if spec.eval_only {
+        Vec::new()
+    } else {
+        spec.autopilot_env_repo
+            .as_deref()
+            .map(crate::autopilot::env::agent_env)
+            .unwrap_or_default()
+    };
+    apply_agent_env(
+        &mut cmd,
+        spec.eval_only,
+        &autopilot_env,
+        &spec.env_overrides,
+    );
     Ok((cmd, send_prompt_stdin))
+}
+
+fn apply_agent_env(
+    cmd: &mut Command,
+    eval_only: bool,
+    autopilot_env: &[(String, String)],
+    account_env: &HashMap<String, Option<String>>,
+) {
+    if !eval_only {
+        for (k, v) in autopilot_env {
+            cmd.env(k, v);
+        }
+    }
+    apply_account_env(cmd, account_env);
 }
 
 pub(crate) fn apply_account_env(cmd: &mut Command, env: &HashMap<String, Option<String>>) {
@@ -1016,6 +1206,36 @@ fn load_agent_turn(dir: &Path) -> Option<(SessionMeta, AgentTurnSpec, bool)> {
     Some((meta, spec, false))
 }
 
+fn prepare_antigravity_turn_mcp(
+    cmd: &mut Command,
+    spec: &AgentTurnSpec,
+    meta: &SessionMeta,
+    gomind_url: Option<&str>,
+    endpoint: Option<&crate::cli::Endpoint>,
+) -> Option<crate::gomind::McpOverlay> {
+    if !cfg!(target_os = "linux") || spec.eval_only || spec.provider != "antigravity" {
+        return None;
+    }
+    let (url, ep) = (gomind_url?, endpoint?);
+    let cli_path = crate::cli::command_path().ok()?;
+    let socket = ep.socket_path().to_string_lossy().into_owned();
+    let repo_root = resolve_session_repo_root(spec);
+    let overlay =
+        crate::gomind::prepare_antigravity_overlay(&crate::gomind::AntigravityOverlayParams {
+            worktree: Path::new(&spec.worktree_path),
+            repo_root: repo_root.as_deref(),
+            gomind_url: url,
+            project_chat: spec.project_chat,
+            cli_path: &cli_path,
+            socket: &socket,
+            key: ep.key(),
+            turn_id: meta.turn_id.as_deref(),
+        })
+        .ok()?;
+    cmd.env(crate::gomind::ANTIGRAVITY_MCP_CONFIG_ENV, overlay.path());
+    Some(overlay)
+}
+
 fn run_agent_worker(dir: &Path) {
     let Some((mut meta, mut spec, mut retried)) = load_agent_turn(dir) else {
         return;
@@ -1049,16 +1269,53 @@ fn run_agent_worker(dir: &Path) {
             return;
         };
 
-        let cli_path = spec
-            .project_chat
-            .then(|| crate::cli::command_path().ok())
-            .flatten()
+        let opened_endpoint =
+            match crate::cli::open_agent_endpoint(&meta, spec.eval_only, gomind_token.clone()) {
+                Ok(ep) => ep,
+                Err(_) => {
+                    record_worker_failure(dir, &mut meta, "Could not prepare the Benri CLI.", 1);
+                    return;
+                }
+            };
+        let (endpoint, endpoint_env) = match opened_endpoint {
+            Some((ep, env)) => (Some(ep), Some(env)),
+            None => (None, None),
+        };
+        let cli_path = crate::cli::command_path()
+            .ok()
             .map(|p| p.to_string_lossy().into_owned());
-        let gomind_mcp = spec.gomind_mcp_url.as_ref().and_then(|url| {
-            gomind_token.as_ref().map(|token| GomindMcpConfig {
-                url: url.clone(),
-                token: token.clone(),
+        let owner = meta.owner_user_id.as_deref().unwrap_or("");
+        let gomind_url = (!spec.eval_only)
+            .then_some(spec.gomind_mcp_url.as_deref())
+            .flatten()
+            .filter(|url| crate::gomind::has_auth(owner, url) || gomind_token.is_some());
+        let endpoint_socket = endpoint
+            .as_ref()
+            .map(|ep| ep.socket_path().to_string_lossy().into_owned());
+        let proxy_binding = match (
+            cli_path.as_deref(),
+            endpoint_socket.as_deref(),
+            endpoint.as_ref(),
+        ) {
+            (Some(path), Some(socket), Some(ep)) => Some(GomindProxyBinding {
+                cli_path: path,
+                socket,
+                key: ep.key(),
+            }),
+            _ => None,
+        };
+        let needs_http_fallback = spec.provider == "codex" || proxy_binding.is_none();
+        let http_fallback = if needs_http_fallback {
+            gomind_url.and_then(|url| {
+                crate::gomind::resolve_fresh(owner, url, gomind_token.as_deref(), false).ok()
             })
+        } else {
+            None
+        };
+        let gomind_mcp = gomind_url.map(|url| GomindAgentMcp {
+            url,
+            proxy: proxy_binding,
+            http_fallback: http_fallback.as_ref(),
         });
         let (mut cmd, send_prompt_stdin) =
             match agent_command(&bin_path, &spec, cli_path.as_deref(), gomind_mcp.as_ref()) {
@@ -1069,13 +1326,9 @@ fn run_agent_worker(dir: &Path) {
                 }
             };
 
-        let endpoint = match crate::cli::bind_agent(&mut cmd, &meta, spec.eval_only) {
-            Ok(endpoint) => endpoint,
-            Err(_) => {
-                record_worker_failure(dir, &mut meta, "Could not prepare the Benri CLI.", 1);
-                return;
-            }
-        };
+        crate::cli::apply_agent_endpoint(&mut cmd, endpoint_env.as_ref());
+        let mcp_overlay =
+            prepare_antigravity_turn_mcp(&mut cmd, &spec, &meta, gomind_url, endpoint.as_ref());
         let workspace =
             (!spec.eval_only && !spec.project_chat).then(|| Path::new(&meta.worktree_path));
         let mut cmd = match crate::sandbox::protect(cmd, workspace) {
@@ -1155,6 +1408,7 @@ fn run_agent_worker(dir: &Path) {
             );
             (stream, wait.join().ok().and_then(Result::ok))
         });
+        drop(mcp_overlay);
         drop(endpoint);
         let stderr_tail = stderr_handle
             .and_then(|h| h.join().ok())
@@ -1697,9 +1951,12 @@ pub(crate) fn is_session_read_only_for(meta: &SessionMeta, caller_owner_user_id:
     let has_private_account = meta
         .account_id
         .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    if !has_private_account {
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_private_gomind = meta
+        .gomind_mcp_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_private_account && !has_private_gomind {
         return false;
     }
     let caller = caller_owner_user_id.trim();
@@ -1835,6 +2092,7 @@ pub struct AgentStart {
     pub project_chat: bool,
     pub system_prompt: Option<String>,
     pub gomind_mcp: Option<GomindMcpConfig>,
+    pub gomind_mcp_url: Option<String>,
 }
 
 pub(crate) struct InternalAgentStart {
@@ -1850,6 +2108,8 @@ pub(crate) struct InternalAgentStart {
     pub project_chat: bool,
     pub system_prompt: Option<String>,
     pub gomind_mcp: Option<GomindMcpConfig>,
+    pub gomind_mcp_url: Option<String>,
+    pub autopilot_env_repo: Option<String>,
 }
 
 pub(crate) fn spawn_agent_session(
@@ -1869,7 +2129,17 @@ pub(crate) fn spawn_agent_session(
         project_chat,
         system_prompt,
         gomind_mcp,
+        gomind_mcp_url,
+        autopilot_env_repo,
     } = params;
+    let resolved_autopilot_env_repo = (!eval_only).then_some(autopilot_env_repo).flatten();
+    let resolved_gomind_url = (!eval_only)
+        .then(|| {
+            gomind_mcp_url
+                .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()))
+                .and_then(|u| crate::gomind::normalize_mcp_url(&u))
+        })
+        .flatten();
     let bin_name = provider_cli_name(&provider)?;
     // The CLI lookup and account PATH below use the login shell's PATH.
     crate::shell_env::wait();
@@ -1926,6 +2196,8 @@ pub(crate) fn spawn_agent_session(
         autopilot,
         project_chat,
         system_prompt: system_prompt.clone(),
+        gomind_mcp_url: resolved_gomind_url.clone(),
+        autopilot_env_repo: resolved_autopilot_env_repo.clone(),
         archived: false,
         created_at: now,
         updated_at: now,
@@ -1955,7 +2227,8 @@ pub(crate) fn spawn_agent_session(
             exec_cwd,
             project_chat,
             system_prompt,
-            gomind_mcp_url: gomind_mcp.as_ref().map(|m| m.url.clone()),
+            gomind_mcp_url: resolved_gomind_url,
+            autopilot_env_repo: resolved_autopilot_env_repo,
         },
     )?;
 
@@ -1989,6 +2262,8 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                     project_chat: request.project_chat,
                     system_prompt: request.system_prompt,
                     gomind_mcp: request.gomind_mcp,
+                    gomind_mcp_url: request.gomind_mcp_url,
+                    autopilot_env_repo: None,
                 },
             )?;
             Ok(json!({ "sessionId": session_id, "meta": meta }))
@@ -2207,15 +2482,114 @@ fn try_missing_resume_handoff(
     Ok(true)
 }
 
-pub fn handle_agent_send(
-    accounts: Arc<AccountManager>,
-    req_id: String,
-    owner_user_id: String,
-    session_id: String,
+pub struct AgentSend {
+    pub owner_user_id: String,
+    pub session_id: String,
+    pub text: String,
+    pub gomind_mcp: Option<GomindMcpConfig>,
+    pub gomind_mcp_url: Option<String>,
+    pub selected_accounts: HashMap<String, String>,
+}
+
+fn launch_agent_turn(
+    dir: &Path,
+    meta: &mut SessionMeta,
+    spec: &AgentTurnSpec,
+    user_text: String,
+    gomind_token: Option<&str>,
+) -> Result<(), String> {
+    let now = unix_ts_secs();
+    append_jsonl(
+        &events_path(dir),
+        &TranscriptLogEvent {
+            ts: now,
+            kind: "message".to_string(),
+            id: None,
+            role: Some("user".to_string()),
+            text: Some(user_text.clone()),
+            name: None,
+            state: None,
+        },
+    )?;
+    write_json_atomic(&turn_spec_path(dir), spec)?;
+    meta.state = "working".to_string();
+    meta.turn_id = Some(random_hex(16));
+    meta.last_prompt = Some(user_text);
+    meta.rate_limit = None;
+    meta.exit_code = None;
+    meta.updated_at = now;
+    write_json_atomic(&meta_path(dir), meta)?;
+    let pid = spawn_detached_worker_with_mcp("agent", dir, gomind_token)?;
+    meta.pid = Some(pid);
+    write_json_atomic(&meta_path(dir), meta)?;
+    Ok(())
+}
+
+pub(crate) fn continue_agent_session(
+    accounts: &AccountManager,
+    session_id: &str,
+    owner_user_id: &str,
+    account_id: &str,
     text: String,
-    gomind_mcp: Option<GomindMcpConfig>,
-    selected_accounts: HashMap<String, String>,
-) {
+) -> Result<(), String> {
+    if !is_benri_agent_id(session_id) {
+        return Err("Invalid Benri agent session ID.".to_string());
+    }
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("Enter a text message.".to_string());
+    }
+    let dir = session_dir_for(session_id)?;
+    let _queue = Queue::lock(&dir)?;
+    let Some(mut meta) = read_reconciled_meta(&dir) else {
+        return Err("Agent session not found on server.".to_string());
+    };
+    if meta.kind != "agent" || meta.state == "working" {
+        return Err("Agent session is not ready for a follow-up turn.".to_string());
+    }
+    if is_session_read_only_for(&meta, owner_user_id) {
+        return Err(
+            "This session uses another user's private AI account and is read-only for you."
+                .to_string(),
+        );
+    }
+    crate::shared::check_workspace(Path::new(&meta.worktree_path))?;
+    crate::sandbox::check()?;
+    let provider = meta
+        .provider
+        .clone()
+        .ok_or_else(|| "Agent provider metadata is missing.".to_string())?;
+    let env_overrides =
+        accounts.resolve_account_env(owner_user_id.trim(), &provider, account_id)?;
+    let (worker_prompt, resume_session_id) = if meta.provider_session_id.is_some() {
+        (text.clone(), meta.provider_session_id.clone())
+    } else {
+        (build_account_handoff_prompt(&dir, &text, false), None)
+    };
+    let spec = AgentTurnSpec {
+        prompt: worker_prompt,
+        provider,
+        worktree_path: meta.worktree_path.clone(),
+        env_overrides,
+        resume_session_id,
+        eval_only: false,
+        exec_cwd: None,
+        project_chat: meta.project_chat,
+        system_prompt: meta.system_prompt.clone(),
+        gomind_mcp_url: meta.gomind_mcp_url.clone(),
+        autopilot_env_repo: meta.autopilot_env_repo.clone(),
+    };
+    launch_agent_turn(&dir, &mut meta, &spec, text, None)
+}
+
+pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request: AgentSend) {
+    let AgentSend {
+        owner_user_id,
+        session_id,
+        text,
+        gomind_mcp,
+        gomind_mcp_url,
+        selected_accounts,
+    } = request;
     thread::spawn(move || {
         // Account overrides capture PATH, so read it before taking the queue lock.
         crate::shell_env::wait();
@@ -2270,51 +2644,43 @@ pub fn handle_agent_send(
                     (text.clone(), meta.provider_session_id.clone())
                 };
 
-            let now = unix_ts_secs();
-            append_jsonl(
-                &events_path(&dir),
-                &TranscriptLogEvent {
-                    ts: now,
-                    kind: "message".to_string(),
-                    id: None,
-                    role: Some("user".to_string()),
-                    text: Some(text.clone()),
-                    name: None,
-                    state: None,
-                },
-            )?;
-            write_json_atomic(
-                &turn_spec_path(&dir),
-                &AgentTurnSpec {
-                    prompt: worker_prompt,
-                    provider,
-                    worktree_path: meta.worktree_path.clone(),
-                    env_overrides,
-                    resume_session_id,
-                    eval_only: false,
-                    exec_cwd: None,
-                    project_chat: meta.project_chat,
-                    system_prompt: meta.system_prompt.clone(),
-                    gomind_mcp_url: gomind_mcp.as_ref().map(|m| m.url.clone()),
-                },
-            )?;
+            let resolved_gomind_url = gomind_mcp_url
+                .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()))
+                .and_then(|u| crate::gomind::normalize_mcp_url(&u));
+            let spec = AgentTurnSpec {
+                prompt: worker_prompt,
+                provider,
+                worktree_path: meta.worktree_path.clone(),
+                env_overrides,
+                resume_session_id,
+                eval_only: false,
+                exec_cwd: None,
+                project_chat: meta.project_chat,
+                system_prompt: meta.system_prompt.clone(),
+                gomind_mcp_url: resolved_gomind_url.clone(),
+                autopilot_env_repo: meta.autopilot_env_repo.clone(),
+            };
 
             apply_account_switch(&mut meta, &owner_user_id, &account_id, account_switched);
-            meta.state = "working".to_string();
-            meta.turn_id = Some(random_hex(16));
-            meta.last_prompt = Some(text);
-            meta.rate_limit = None;
-            meta.exit_code = None;
-            meta.updated_at = now;
-            write_json_atomic(&meta_path(&dir), &meta)?;
-
-            let pid = spawn_detached_worker_with_mcp(
-                "agent",
+            if resolved_gomind_url.is_some()
+                && meta
+                    .owner_user_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                && !owner_user_id.trim().is_empty()
+            {
+                meta.owner_user_id = Some(owner_user_id.trim().to_owned());
+            }
+            meta.gomind_mcp_url = resolved_gomind_url;
+            launch_agent_turn(
                 &dir,
+                &mut meta,
+                &spec,
+                text,
                 gomind_mcp.as_ref().map(|m| m.token.as_str()),
             )?;
-            meta.pid = Some(pid);
-            write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "ok": true, "queued": false }))
         };
 
@@ -2485,6 +2851,8 @@ pub fn handle_terminal_create(
                 autopilot: None,
                 project_chat: false,
                 system_prompt: None,
+                gomind_mcp_url: None,
+                autopilot_env_repo: None,
                 archived: false,
                 created_at: now,
                 updated_at: now,
@@ -3145,6 +3513,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3257,6 +3627,8 @@ mod tests {
                 autopilot: None,
                 project_chat: false,
                 system_prompt: None,
+                gomind_mcp_url: None,
+                autopilot_env_repo: None,
                 archived,
                 created_at: 1.0,
                 updated_at,
@@ -3330,6 +3702,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: 1.0,
             updated_at: unix_ts_secs(),
@@ -3484,6 +3858,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3494,10 +3870,137 @@ mod tests {
 
         let server_default_meta = SessionMeta {
             account_id: None,
-            ..private_meta
+            ..private_meta.clone()
         };
         assert!(!is_session_read_only_for(&server_default_meta, "user-bob"));
         assert!(!is_session_read_only_for(&server_default_meta, ""));
+
+        let gomind_only_meta = SessionMeta {
+            account_id: None,
+            gomind_mcp_url: Some("https://mcp.gominddb.com".to_string()),
+            ..private_meta
+        };
+        assert!(!is_session_read_only_for(&gomind_only_meta, "user-alice"));
+        assert!(is_session_read_only_for(&gomind_only_meta, "user-bob"));
+        assert!(is_session_read_only_for(&gomind_only_meta, ""));
+    }
+
+    #[test]
+    fn binds_matching_repo_gomind_mcp_aliases_for_claude_and_codex() {
+        let dir = std::env::temp_dir().join(format!("benri-mcp-alias-{}", random_hex(6)));
+        let claude_dir = dir.join("claude-cfg");
+        let codex_home = dir.join("codex-home");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"gomind-ws":{"type":"http","url":"https://mcp.gominddb.com"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            claude_dir.join(".claude.json"),
+            r#"{"mcpServers":{"gomind-dev":{"type":"http","url":"https://mcp.gominddb.com/mcp"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            codex_home.join("config.toml"),
+            "[mcp_servers.\"gomind-dev\"]\nurl = \"https://mcp.gominddb.com/mcp\"\n",
+        )
+        .unwrap();
+        let mcp = GomindMcpConfig {
+            url: "https://mcp.gominddb.com".to_string(),
+            token: "secret-tok".to_string(),
+        };
+        let gomind = GomindAgentMcp {
+            url: &mcp.url,
+            proxy: Some(GomindProxyBinding {
+                cli_path: "/tmp/benri-1000/cli-bin/benri",
+                socket: "/tmp/benri-1000/cli.sock",
+                key: "ephemeral-key",
+            }),
+            http_fallback: Some(&mcp),
+        };
+
+        let mut claude_ws = Command::new("claude");
+        apply_claude_project_mcp(
+            &mut claude_ws,
+            None,
+            Some(&gomind),
+            &dir,
+            None,
+            Some(&claude_dir),
+            false,
+        );
+        let ws_args: Vec<String> = claude_ws
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let ws_cfg: Value = serde_json::from_str(&ws_args[1]).unwrap();
+        assert_eq!(ws_cfg["mcpServers"]["gomind-ws"]["type"], "stdio");
+        assert_eq!(
+            ws_cfg["mcpServers"]["gomind-dev"]["command"],
+            "/tmp/benri-1000/cli-bin/benri"
+        );
+        assert_eq!(
+            ws_cfg["mcpServers"]["gomind-dev"]["args"],
+            json!(["mcp", "gomind"])
+        );
+        assert!(ws_cfg["mcpServers"].get("gomind").is_none());
+        assert!(!ws_args[1].contains("secret-tok"));
+        assert!(claude_ws
+            .get_envs()
+            .any(|(k, v)| k == GOMIND_MCP_TOKEN_ENV && v.is_none()));
+
+        let mut claude_proj = Command::new("claude");
+        apply_claude_project_mcp(
+            &mut claude_proj,
+            None,
+            Some(&gomind),
+            &dir,
+            None,
+            Some(&claude_dir),
+            true,
+        );
+        let proj_args: Vec<String> = claude_proj
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let proj_cfg: Value = serde_json::from_str(&proj_args[1]).unwrap();
+        assert!(proj_cfg["mcpServers"].get("gomind").is_some());
+        assert!(proj_cfg["mcpServers"].get("gomind-dev").is_some());
+
+        let mut codex_ws = Command::new("codex");
+        apply_codex_project_mcp(
+            &mut codex_ws,
+            None,
+            Some(&gomind),
+            &dir,
+            None,
+            Some(&codex_home),
+            false,
+        );
+        let codex_args: Vec<String> = codex_ws
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        // Workspace-only alias uses stdio proxy; TOML url-backed alias keeps streamable HTTP override.
+        assert!(codex_args
+            .iter()
+            .any(|a| a == "mcp_servers.gomind-ws.command=\"/tmp/benri-1000/cli-bin/benri\""));
+        assert!(codex_args
+            .iter()
+            .any(|a| a == "mcp_servers.gomind-ws.args=[\"mcp\",\"gomind\"]"));
+        assert!(codex_args
+            .iter()
+            .any(|a| a == "mcp_servers.gomind-dev.url=\"https://mcp.gominddb.com\""));
+        assert!(
+            codex_args
+                .iter()
+                .any(|a| a
+                    == "mcp_servers.gomind-dev.bearer_token_env_var=\"BENRI_GOMIND_MCP_TOKEN\"")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3605,6 +4108,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3689,6 +4194,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3783,6 +4290,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -3903,6 +4412,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -4122,6 +4633,8 @@ mod tests {
             autopilot: None,
             project_chat: false,
             system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -4137,6 +4650,7 @@ mod tests {
             project_chat: false,
             system_prompt: None,
             gomind_mcp_url: None,
+            autopilot_env_repo: None,
         };
         (dir, meta, spec)
     }
@@ -4226,5 +4740,59 @@ mod tests {
         assert_eq!(spec.resume_session_id, None);
         assert_eq!(spec.prompt.matches("are we done here?").count(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applies_autopilot_env_only_for_work_turns_and_keeps_account_env_precedence() {
+        let autopilot_env = vec![
+            ("CUSTOM_FLAG".to_string(), "1".to_string()),
+            ("OVERRIDE_ME".to_string(), "from-autopilot".to_string()),
+        ];
+        let account_env = HashMap::from([
+            ("OVERRIDE_ME".to_string(), Some("from-account".to_string())),
+            ("ACCOUNT_ONLY".to_string(), Some("yes".to_string())),
+        ]);
+
+        let mut work_cmd = Command::new("/bin/echo");
+        apply_agent_env(&mut work_cmd, false, &autopilot_env, &account_env);
+        let work_envs: HashMap<String, Option<String>> = work_cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(work_envs.get("CUSTOM_FLAG"), Some(&Some("1".to_string())));
+        assert_eq!(
+            work_envs.get("OVERRIDE_ME"),
+            Some(&Some("from-account".to_string()))
+        );
+        assert_eq!(
+            work_envs.get("ACCOUNT_ONLY"),
+            Some(&Some("yes".to_string()))
+        );
+
+        let mut eval_cmd = Command::new("/bin/echo");
+        apply_agent_env(&mut eval_cmd, true, &autopilot_env, &account_env);
+        let eval_envs: HashMap<String, Option<String>> = eval_cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(!eval_envs.contains_key("CUSTOM_FLAG"));
+        assert_eq!(
+            eval_envs.get("OVERRIDE_ME"),
+            Some(&Some("from-account".to_string()))
+        );
+        assert_eq!(
+            eval_envs.get("ACCOUNT_ONLY"),
+            Some(&Some("yes".to_string()))
+        );
     }
 }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 const KEY_NAME: &str = "TYPESAFE_API_KEY";
 const KEY_ERROR: &str =
-    "Set TYPESAFE_API_KEY in the project server’s relay environment and restart the relay.";
+    "Set TYPESAFE_API_KEY in Autopilot environment variables (or in the project server’s relay environment and restart the relay).";
 const KEY_REJECTED: &str =
     "TypeSafe rejected the server API key. Check its access before retrying.";
 const FAILED: &str =
@@ -31,23 +31,31 @@ pub(crate) fn pass_key(cmd: &mut Command) {
     }
 }
 
-pub(super) fn key() -> Result<&'static str, &'static str> {
+pub(crate) fn valid_key(v: &str) -> bool {
+    (1..=1024).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b))
+}
+
+pub(super) fn key_for(repo_root: &str) -> Result<String, &'static str> {
+    if let Some(stored) = crate::autopilot::env::typesafe_api_key(repo_root) {
+        return Ok(stored);
+    }
     KEY.get()
         .map(String::as_str)
-        .filter(|v| {
-            (1..=1024).contains(&v.len())
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b))
-        })
+        .filter(|v| valid_key(v))
+        .map(str::to_owned)
         .ok_or(KEY_ERROR)
 }
 
-fn request(body: &str) -> Result<(u16, String), &'static str> {
-    let key = key()?;
+fn request(api_key: &str, body: &str) -> Result<(u16, String), &'static str> {
+    if !valid_key(api_key) {
+        return Err(KEY_ERROR);
+    }
     // curl's quoted config accepts backslash escapes. JSON has already
     // escaped control characters, including newlines, in string values.
     let data = body.replace('\\', "\\\\").replace('"', "\\\"");
-    let input = format!("header = \"Authorization: Bearer {key}\"\ndata-binary = \"{data}\"\n");
+    let input = format!("header = \"Authorization: Bearer {api_key}\"\ndata-binary = \"{data}\"\n");
     let mut child = Command::new("/usr/bin/curl")
         .env_clear()
         .current_dir("/")
@@ -108,12 +116,18 @@ impl From<Error> for String {
 }
 
 // All scoring threads in a run share the same backoff window.
-#[derive(Default)]
 pub(super) struct Client {
+    api_key: String,
     pause: Mutex<Option<(Instant, u64)>>,
 }
 
 impl Client {
+    pub fn for_repo(repo_root: &str) -> Result<Self, &'static str> {
+        Ok(Self {
+            api_key: key_for(repo_root)?,
+            pause: Mutex::default(),
+        })
+    }
     fn wait(&self) -> Result<(), Error> {
         loop {
             let until = *self.pause.lock().map_err(|_| Error::Failed(FAILED))?;
@@ -144,7 +158,7 @@ impl Client {
         let mut retried = false;
         loop {
             self.wait()?;
-            match request(body) {
+            match request(&self.api_key, body) {
                 Ok((200, reply)) => {
                     let mut lock = self.pause.lock().map_err(|_| Error::Failed(FAILED))?;
                     if lock.is_some_and(|(until, _)| until <= Instant::now()) {

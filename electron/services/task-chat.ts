@@ -50,9 +50,10 @@ interface Services {
     Partial<
       Pick<
         RelayManager,
-        'supportsDetachedPrompts' | 'startAccountPrompt' | 'getAccountPromptStatus'
+        'supportsDetachedPrompts' | 'startAccountPrompt' | 'getAccountPromptStatus' | 'relayOs'
       >
     >;
+  prepareGomindMcp?: (project: ProjectConfig) => Promise<{ url: string; token: string } | null>;
   onUpdate?: (event: TaskChatUpdateEvent) => void;
 }
 
@@ -528,7 +529,15 @@ export class TaskChatService {
   }
 
   private loadGomindMcp(project: ProjectConfig, provider: string) {
-    if (provider !== 'claude' && provider !== 'codex') return Promise.resolve(null);
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'antigravity') {
+      return Promise.resolve(null);
+    }
+    if (provider === 'antigravity' && this.services.relay.relayOs?.(project.id) === 'darwin') {
+      return Promise.resolve(null);
+    }
+    if (this.services.prepareGomindMcp) {
+      return this.services.prepareGomindMcp(project).catch(() => null);
+    }
     return (
       this.services.auth.getMcpConnection?.(project.id, project.gomind?.mcpUrl).catch(() => null) ??
       Promise.resolve(null)

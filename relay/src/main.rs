@@ -3,6 +3,7 @@ mod autopilot;
 mod claude_usage;
 mod cli;
 mod docker;
+mod gomind;
 mod host_tools;
 mod mcp_server;
 mod prompt_jobs;
@@ -100,6 +101,13 @@ fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
             return;
         }
     };
+    let gomind_mcp_url = match accounts::parse_gomind_mcp_url(msg, false) {
+        Ok(url) => url.or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone())),
+        Err(err) => {
+            send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": err }));
+            return;
+        }
+    };
     let system_prompt = msg
         .get("systemPrompt")
         .and_then(Value::as_str)
@@ -118,6 +126,7 @@ fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
             .unwrap_or(false),
         system_prompt,
         gomind_mcp,
+        gomind_mcp_url,
     };
     handle_agent_start(Arc::clone(accounts), req_id, request);
 }
@@ -147,14 +156,24 @@ fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
             return;
         }
     };
+    let gomind_mcp_url = match accounts::parse_gomind_mcp_url(msg, false) {
+        Ok(url) => url.or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone())),
+        Err(err) => {
+            send(&json!({ "type": "rpc_result", "reqId": req_id, "ok": false, "error": err }));
+            return;
+        }
+    };
     handle_agent_send(
         Arc::clone(accounts),
         req_id,
-        str_field(msg, "ownerUserId"),
-        str_field(msg, "sessionId"),
-        str_field(msg, "text"),
-        gomind_mcp,
-        parse_selected_accounts(msg),
+        sessions::AgentSend {
+            owner_user_id: str_field(msg, "ownerUserId"),
+            session_id: str_field(msg, "sessionId"),
+            text: str_field(msg, "text"),
+            gomind_mcp,
+            gomind_mcp_url,
+            selected_accounts: parse_selected_accounts(msg),
+        },
     );
 }
 
@@ -165,6 +184,12 @@ fn dispatch_autopilot_command(
     subs: &mut HashMap<String, SubHandle>,
 ) {
     match cmd_type {
+        "autopilot_env_get" => {
+            autopilot::env::handle_get(str_field(msg, "reqId"), str_field(msg, "repoRoot"));
+        }
+        "autopilot_env_set" => {
+            autopilot::env::handle_set(str_field(msg, "reqId"), msg.clone());
+        }
         "autopilot_start" => {
             let req_id = str_field(msg, "reqId");
             autopilot::handle_autopilot_start(Arc::clone(accounts), req_id, msg.clone());
@@ -192,14 +217,23 @@ fn dispatch_autopilot_command(
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0);
+            let gomind_mcp_url = msg
+                .get("gomindMcpUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             autopilot::handle_autopilot_resume(
                 Arc::clone(accounts),
-                str_field(msg, "reqId"),
-                str_field(msg, "ownerUserId"),
-                str_field(msg, "runId"),
-                str_field(msg, "mode"),
-                step_index,
-                expected_attempt,
+                autopilot::AutopilotResumeRequest {
+                    req_id: str_field(msg, "reqId"),
+                    owner_user_id: str_field(msg, "ownerUserId"),
+                    run_id: str_field(msg, "runId"),
+                    mode: str_field(msg, "mode"),
+                    step_index,
+                    expected_attempt,
+                    gomind_mcp_url,
+                },
             );
         }
         "autopilot_archive" => {
@@ -617,6 +651,9 @@ fn run(mcp_only: bool) {
                     .unwrap_or(false);
                 handle_list_sessions(req_id, owner_user_id, active_only);
             }
+            "gomind_auth_sync" => gomind::handle_auth_sync(msg),
+            "gomind_auth_get" => gomind::handle_auth_get(msg),
+            "gomind_auth_clear" => gomind::handle_auth_clear(msg),
             "mcp_login_start" => mcp_login.start(&msg, Arc::clone(&accounts)),
             "mcp_login_input" | "mcp_login_cancel" => mcp_login.control(&msg),
             "host_tool_result" => {

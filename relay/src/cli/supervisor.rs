@@ -78,7 +78,7 @@ fn supervise(
         if disconnected(writer) {
             break Some("Caller disconnected");
         }
-        if scope.active().is_err() {
+        if scope.active_job().is_err() {
             break Some("Session ended or access revoked");
         }
         if !lease.running(scope) {
@@ -163,7 +163,7 @@ fn stream(
 }
 
 pub(super) fn run(socket: &mut UnixStream, scope: Scope, job: Launch) -> Result<u8> {
-    scope.check()?;
+    scope.check_job()?;
     let mut cmd = command(&scope, &job)?;
     let lease = Lease::reserve(&scope, &job)?;
     let mut child_scope = scope.clone();

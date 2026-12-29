@@ -2,7 +2,13 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AutopilotResumeRequest, AutopilotRunInfo } from '../../src/shared/autopilot';
+import type {
+  AutopilotEnvEntry,
+  AutopilotEnvSnapshot,
+  AutopilotEnvWriteEntry,
+  AutopilotResumeRequest,
+  AutopilotRunInfo,
+} from '../../src/shared/autopilot';
 import type { StopJobResult } from '../../src/shared/jobs';
 import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
@@ -35,6 +41,7 @@ import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/type
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
 import type { PlanStep, ReviewScope } from './autopilot-review';
 import { resolveProjectDiskPath } from './docker';
+import type { RelayGomindCredentials, RelaySyncedAuth } from './gomind-auth';
 import { McpLogin, type McpLoginTarget } from './mcp-login';
 import { REMOTE_RELAY_BIN, REMOTE_RELAY_DIR, REMOTE_RELAY_SHA } from './personal-relay';
 import {
@@ -1053,6 +1060,60 @@ function promptResult(
   };
 }
 
+function parseRelaySyncedAuth(raw: unknown): RelaySyncedAuth | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  if (
+    typeof rec.mcpUrl !== 'string' ||
+    typeof rec.clientId !== 'string' ||
+    typeof rec.accessToken !== 'string' ||
+    !rec.accessToken.trim() ||
+    typeof rec.updatedAt !== 'number' ||
+    !Number.isFinite(rec.updatedAt)
+  ) {
+    return null;
+  }
+  const expiresAtSecs =
+    typeof rec.expiresAtSecs === 'number' && Number.isFinite(rec.expiresAtSecs)
+      ? rec.expiresAtSecs
+      : null;
+  const refreshToken =
+    typeof rec.refreshToken === 'string' && rec.refreshToken.trim() ? rec.refreshToken : null;
+  return {
+    mcpUrl: rec.mcpUrl,
+    clientId: rec.clientId,
+    accessToken: rec.accessToken,
+    refreshToken,
+    expiresAtSecs,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+function parseAutopilotEnvSnapshot(
+  raw: { canEdit?: unknown; entries?: unknown } | undefined
+): AutopilotEnvSnapshot {
+  const entries: AutopilotEnvEntry[] = [];
+  if (Array.isArray(raw?.entries)) {
+    for (const item of raw.entries) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.name !== 'string' || typeof rec.secret !== 'boolean') continue;
+      entries.push({
+        name: rec.name,
+        secret: rec.secret,
+        hasValue: rec.hasValue === true,
+        ...(!rec.secret && typeof rec.value === 'string' ? { value: rec.value } : {}),
+      });
+    }
+  }
+  return {
+    ok: true,
+    canEdit: raw?.canEdit === true,
+    entries,
+    error: null,
+  };
+}
+
 export class RelayManager {
   private readonly relays = new Map<string, ProjectRelayConnection>();
   private readonly remoteSubOwner = new Map<string, string>();
@@ -1109,6 +1170,101 @@ export class RelayManager {
   sharedOwner(projectId: string) {
     const status = this.relays.get(projectId)?.getStatus();
     return status?.state === 'connected' ? (status.sharedOwner ?? null) : null;
+  }
+
+  relayOs(projectId: string): 'linux' | 'darwin' | null {
+    const status = this.relays.get(projectId)?.getStatus();
+    if (status?.state !== 'connected') return null;
+    return status.os === 'linux' || status.os === 'darwin' ? status.os : null;
+  }
+
+  async syncGomindAuth(
+    projectId: string,
+    creds: RelayGomindCredentials,
+    options?: { force?: boolean }
+  ): Promise<{ synced: boolean; relayAuth: RelaySyncedAuth | null }> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') return { synced: false, relayAuth: null };
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? '';
+    if (!ownerUserId.trim()) return { synced: false, relayAuth: null };
+    try {
+      const res = await relay.callRpc<{ synced?: boolean; relayAuth?: unknown }>(
+        {
+          type: 'gomind_auth_sync',
+          ownerUserId,
+          mcpUrl: creds.mcpUrl,
+          resource: creds.resource,
+          tokenEndpoint: creds.tokenEndpoint,
+          clientId: creds.clientId,
+          clientSecret: creds.clientSecret ?? undefined,
+          accessToken: creds.accessToken,
+          refreshToken: creds.refreshToken ?? undefined,
+          expiresAtSecs: creds.expiresAtSecs ?? undefined,
+          updatedAt: creds.updatedAt,
+          force: options?.force === true,
+        },
+        10_000
+      );
+      return {
+        synced: res?.synced === true,
+        relayAuth: parseRelaySyncedAuth(res?.relayAuth),
+      };
+    } catch {
+      return { synced: false, relayAuth: null };
+    }
+  }
+
+  async getRelayGomindAuth(
+    projectId: string,
+    mcpUrl: string,
+    clientId: string
+  ): Promise<RelaySyncedAuth | null> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') return null;
+    const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? '';
+    if (!ownerUserId.trim()) return null;
+    try {
+      const res = await relay.callRpc<{ found?: boolean; relayAuth?: unknown }>(
+        {
+          type: 'gomind_auth_get',
+          ownerUserId,
+          mcpUrl,
+          clientId,
+        },
+        5_000
+      );
+      return res?.found === true ? parseRelaySyncedAuth(res.relayAuth) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async clearGomindAuth(
+    projectId: string,
+    mcpUrl?: string,
+    explicitOwnerUserId?: string | null
+  ): Promise<boolean> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') return false;
+    const ownerUserId =
+      (relay.getProject().sharedRelay ? this.sharedOwner(projectId) : explicitOwnerUserId) ??
+      this.callbacks.getOwnerUserIdSync?.(projectId) ??
+      (await this.callbacks.resolveOwnerUserId?.(projectId)) ??
+      '';
+    if (!ownerUserId.trim()) return false;
+    try {
+      const res = await relay.callRpc<{ cleared?: boolean }>(
+        {
+          type: 'gomind_auth_clear',
+          ownerUserId,
+          mcpUrl: mcpUrl?.trim() || undefined,
+        },
+        10_000
+      );
+      return res?.cleared === true;
+    } catch {
+      return false;
+    }
   }
 
   restartShared(projectId: string) {
@@ -1484,6 +1640,7 @@ export class RelayManager {
     ruleSignal?: AbortSignal;
     /** Optional GoMind MCP credentials attached only to Task Chat turns. */
     gomindMcp?: { url: string; token: string } | null;
+    gomindMcpUrl?: string;
   }): Promise<{
     ok: boolean;
     output: string;
@@ -1511,6 +1668,9 @@ export class RelayManager {
           prompt: params.prompt,
           timeoutSec,
           gomindMcp: params.ruleSignal ? undefined : (params.gomindMcp ?? undefined),
+          gomindMcpUrl: params.ruleSignal
+            ? undefined
+            : (params.gomindMcpUrl ?? params.gomindMcp?.url ?? undefined),
         },
         (timeoutSec + 15) * 1000
       );
@@ -1539,6 +1699,7 @@ export class RelayManager {
     timeoutSec?: number;
     current?: (owner: string) => boolean;
     gomindMcp?: { url: string; token: string } | null;
+    gomindMcpUrl?: string;
   }): Promise<{
     ok: boolean;
     jobId: string | null;
@@ -1562,6 +1723,7 @@ export class RelayManager {
           prompt: params.prompt,
           timeoutSec,
           gomindMcp: params.gomindMcp ?? undefined,
+          gomindMcpUrl: params.gomindMcpUrl ?? params.gomindMcp?.url ?? undefined,
         },
         15_000
       );
@@ -1731,6 +1893,7 @@ export class RelayManager {
     projectChat?: boolean;
     systemPrompt?: string;
     gomindMcp?: { url: string; token: string } | null;
+    gomindMcpUrl?: string;
   }): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -1760,6 +1923,7 @@ export class RelayManager {
           projectChat: params.projectChat === true,
           systemPrompt: params.systemPrompt,
           gomindMcp: params.gomindMcp ?? undefined,
+          gomindMcpUrl: params.gomindMcpUrl ?? params.gomindMcp?.url ?? undefined,
         },
         20000
       );
@@ -1838,7 +2002,8 @@ export class RelayManager {
     sessionId: string,
     text: string,
     gomindMcp?: { url: string; token: string } | null,
-    selectedAccounts?: Partial<Record<ProviderKind, string>>
+    selectedAccounts?: Partial<Record<ProviderKind, string>>,
+    gomindMcpUrl?: string
   ): Promise<AgentMessageResult> {
     const relay = this.relays.get(projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -1855,6 +2020,7 @@ export class RelayManager {
           sessionId,
           text,
           gomindMcp: gomindMcp ?? undefined,
+          gomindMcpUrl: gomindMcpUrl ?? gomindMcp?.url ?? undefined,
           selectedAccounts: hasSelectedAccounts ? selectedAccounts : undefined,
         },
         20000
@@ -2048,6 +2214,62 @@ export class RelayManager {
     }
   }
 
+  async getAutopilotEnv(projectId: string, repoRoot: string): Promise<AutopilotEnvSnapshot> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: 'Server relay is not connected.',
+      };
+    }
+    try {
+      const res = await relay.callRpc<{ canEdit?: unknown; entries?: unknown }>(
+        { type: 'autopilot_env_get', repoRoot },
+        10_000
+      );
+      return parseAutopilotEnvSnapshot(res);
+    } catch (err) {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async saveAutopilotEnv(
+    projectId: string,
+    repoRoot: string,
+    entries: AutopilotEnvWriteEntry[]
+  ): Promise<AutopilotEnvSnapshot> {
+    const relay = this.relays.get(projectId);
+    if (relay?.getStatus().state !== 'connected') {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: 'Server relay is not connected.',
+      };
+    }
+    try {
+      const res = await relay.callRpc<{ canEdit?: unknown; entries?: unknown }>(
+        { type: 'autopilot_env_set', repoRoot, entries },
+        10_000
+      );
+      return parseAutopilotEnvSnapshot(res);
+    } catch (err) {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async listAutopilotRuns(projectId: string): Promise<{
     ok: boolean;
     runs: AutopilotRunInfo[];
@@ -2085,16 +2307,19 @@ export class RelayManager {
     context?: string;
     steps: PlanStep[];
     review?: ReviewScope;
+    gomindMcpUrl?: string;
   }): Promise<{ ok: true; run: AutopilotRunInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
     }
-    const hasPrivate = Object.values(params.accounts).some((id) => Boolean(id?.trim()));
-    const ownerUserId = hasPrivate
-      ? ((await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? '')
-      : (this.callbacks.getOwnerUserIdSync?.(params.projectId) ?? '');
-    if (hasPrivate && !ownerUserId) {
+    const hasPrivateAccount = Object.values(params.accounts).some((id) => Boolean(id?.trim()));
+    const hasPrivateGomind = Boolean(params.gomindMcpUrl?.trim());
+    const ownerUserId =
+      hasPrivateAccount || hasPrivateGomind
+        ? ((await this.callbacks.resolveOwnerUserId?.(params.projectId)) ?? '')
+        : (this.callbacks.getOwnerUserIdSync?.(params.projectId) ?? '');
+    if (hasPrivateAccount && !ownerUserId) {
       return {
         ok: false,
         error: 'Sign in with Gomind on this project to use a private relay account.',
@@ -2113,6 +2338,7 @@ export class RelayManager {
           context: params.context ?? '',
           steps: params.steps,
           review: params.review,
+          gomindMcpUrl: ownerUserId ? params.gomindMcpUrl : undefined,
         },
         20000
       );
@@ -2191,7 +2417,8 @@ export class RelayManager {
   }
 
   async resumeAutopilot(
-    params: AutopilotResumeRequest
+    params: AutopilotResumeRequest,
+    gomindMcpUrl?: string
   ): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -2214,6 +2441,7 @@ export class RelayManager {
           mode: params.mode,
           stepIndex: params.stepIndex,
           expectedAttempt: params.mode === 'recheck' ? params.expectedAttempt : undefined,
+          gomindMcpUrl: ownerUserId ? gomindMcpUrl : undefined,
         },
         20000
       );

@@ -1,4 +1,5 @@
 mod depend;
+pub(crate) mod env;
 pub(crate) mod preflight;
 mod recheck;
 mod review;
@@ -137,6 +138,8 @@ pub struct AutopilotPlan {
     pub steps: Vec<AutopilotPlanStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review: Option<review::Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gomind_mcp_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -423,7 +426,13 @@ fn validate_start_plan(
     crate::shared::check_workspace(&worktree)?;
     preflight::verify_worktree_belongs_to_repo(&repo_root, &worktree)?;
 
-    let mut uses_private = false;
+    let mut uses_private = plan.gomind_mcp_url.is_some();
+    if let Some(raw_url) = plan.gomind_mcp_url.as_deref() {
+        let normalized = crate::gomind::normalize_mcp_url(raw_url)
+            .ok_or_else(|| "Invalid GoMind MCP configuration.".to_string())?;
+        crate::accounts::sanitize_owner_id(&plan.owner_user_id)?;
+        plan.gomind_mcp_url = Some(normalized);
+    }
     let plan_snapshot = plan.clone();
     let mut validated = HashSet::new();
     for step in &mut plan.steps {
@@ -510,13 +519,14 @@ pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg
                 "accounts": msg.get("accounts").cloned().unwrap_or_else(|| json!({})),
                 "context": msg.get("context").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "review": msg.get("review"),
+                "gomindMcpUrl": msg.get("gomindMcpUrl").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "steps": msg.get("steps").cloned().unwrap_or_else(|| json!([])),
             }))
             .map_err(|e| format!("Invalid autopilot start request: {e}"))?;
 
             let uses_private = validate_start_plan(&accounts, &mut plan)?;
             if plan.steps.iter().any(|s| s.step_type == "code_review") {
-                review::check_server()?;
+                review::check_server(&plan.repo_root)?;
             }
             let wt = validate_worktree_path(&plan.worktree_path)?;
             plan.worktree_path = wt.to_string_lossy().into_owned();
@@ -683,12 +693,22 @@ fn prepare_resume_steps(
     }
     let start_step = match mode {
         "retry" => {
-            let outcome = if meta.steps[step_index].state == "cancelled" {
-                "cancelled"
-            } else {
-                "failed"
+            let outcome = match meta.steps[step_index].state.as_str() {
+                "passed" => "passed",
+                "cancelled" => "cancelled",
+                _ => "failed",
             };
             archive_current_attempt(&mut meta.steps[step_index], outcome);
+            for later in &mut meta.steps[step_index + 1..] {
+                if matches!(later.state.as_str(), "failed" | "cancelled") {
+                    let later_outcome = if later.state == "cancelled" {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    };
+                    archive_current_attempt(later, later_outcome);
+                }
+            }
             meta.steps[step_index].state = "pending".to_string();
             step_index
         }
@@ -764,14 +784,48 @@ fn apply_skip_wait(
     Ok(json!({ "ok": true, "run": run_to_wire(meta, owner_user_id) }))
 }
 
+fn apply_resume_gomind(
+    meta: &mut AutopilotRunMeta,
+    plan: &mut AutopilotPlan,
+    owner_user_id: &str,
+    gomind_mcp_url: Option<&str>,
+) -> Result<bool, String> {
+    let Some(raw_url) = gomind_mcp_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    let normalized = crate::gomind::normalize_mcp_url(raw_url)
+        .ok_or_else(|| "Invalid GoMind MCP configuration.".to_string())?;
+    let safe_owner = crate::accounts::sanitize_owner_id(owner_user_id)?;
+    let existing_owner = plan.owner_user_id.trim();
+    if !existing_owner.is_empty() && existing_owner != safe_owner {
+        return Ok(false);
+    }
+    if existing_owner.is_empty() {
+        plan.owner_user_id = safe_owner.clone();
+        meta.owner_user_id = Some(safe_owner);
+    }
+    meta.uses_private_account = true;
+    let changed = plan.gomind_mcp_url.as_deref() != Some(normalized.as_str());
+    plan.gomind_mcp_url = Some(normalized);
+    Ok(changed)
+}
+
+pub struct AutopilotResumeRequest {
+    pub req_id: String,
+    pub owner_user_id: String,
+    pub run_id: String,
+    pub mode: String,
+    pub step_index: usize,
+    pub expected_attempt: usize,
+    pub gomind_mcp_url: Option<String>,
+}
+
 fn resume_stopped_run(
     accounts: &AccountManager,
     dir: &Path,
     meta: &mut AutopilotRunMeta,
     plan: &mut AutopilotPlan,
-    mode: &str,
-    step_index: usize,
-    expected_attempt: usize,
+    req: &AutopilotResumeRequest,
 ) -> Result<(), String> {
     if meta.status == "running" || meta.status == "succeeded" {
         return Err("Only a failed or stopped Autopilot run can be resumed.".to_string());
@@ -779,12 +833,21 @@ fn resume_stopped_run(
     if has_active_run_on_worktree(&meta.worktree_path, Some(&meta.run_id)) {
         return Err("Another Autopilot run is already active in this workspace.".to_string());
     }
+    let plan_changed = apply_resume_gomind(
+        meta,
+        plan,
+        &req.owner_user_id,
+        req.gomind_mcp_url.as_deref(),
+    )?;
     validate_start_plan(accounts, plan)?;
     depend::check_dependency_cycles(&plan.worktree_path, &plan.steps, Some(&meta.run_id))?;
-    let recheck = (mode == "recheck")
-        .then(|| Recheck::prepare(meta, step_index, expected_attempt))
+    let recheck = (req.mode == "recheck")
+        .then(|| Recheck::prepare(meta, req.step_index, req.expected_attempt))
         .transpose()?;
-    let start_step = prepare_resume_steps(meta, mode, step_index)?;
+    let start_step = prepare_resume_steps(meta, &req.mode, req.step_index)?;
+    if plan_changed {
+        write_json_atomic(&run_plan_path(dir), plan)?;
+    }
 
     let next_gen = read_control(dir).map_or(1, |c| c.generation.saturating_add(1));
     // The worker waits for the run lock and the committed PID before it starts.
@@ -809,23 +872,16 @@ fn resume_stopped_run(
     write_json_atomic(&run_meta_path(dir), meta)
 }
 
-pub fn handle_autopilot_resume(
-    accounts: Arc<AccountManager>,
-    req_id: String,
-    owner_user_id: String,
-    run_id: String,
-    mode: String,
-    step_index: usize,
-    expected_attempt: usize,
-) {
+pub fn handle_autopilot_resume(accounts: Arc<AccountManager>, req: AutopilotResumeRequest) {
     thread::spawn(move || {
         // CLI checks use the login PATH; read it before taking the run locks.
         crate::shell_env::wait();
+        let req_id = req.req_id.clone();
         let run = || -> Result<Value, String> {
             let root = autopilot_root();
             ensure_dir_0700(&root)?;
             let _root_lock = DirLock::lock(&root)?;
-            let dir = run_dir_for(&run_id)?;
+            let dir = run_dir_for(&req.run_id)?;
             let _run_lock = DirLock::lock(&dir)?;
             let Some(mut meta) = read_reconciled_run_meta(&dir) else {
                 return Err("Autopilot run not found.".to_string());
@@ -833,26 +889,18 @@ pub fn handle_autopilot_resume(
             let Some(mut plan) = read_plan(&dir) else {
                 return Err("Autopilot plan is missing.".to_string());
             };
-            if is_run_read_only_for(&meta, &owner_user_id) {
+            if is_run_read_only_for(&meta, &req.owner_user_id) {
                 return Err(
                     "This Autopilot run uses another user's private account and is read-only for you."
                         .to_string(),
                 );
             }
-            if mode == "skip_wait" {
-                return apply_skip_wait(&dir, &mut meta, step_index, &owner_user_id);
+            if req.mode == "skip_wait" {
+                return apply_skip_wait(&dir, &mut meta, req.step_index, &req.owner_user_id);
             }
             crate::sandbox::check()?;
-            resume_stopped_run(
-                &accounts,
-                &dir,
-                &mut meta,
-                &mut plan,
-                &mode,
-                step_index,
-                expected_attempt,
-            )?;
-            Ok(json!({ "ok": true, "run": run_to_wire(&meta, &owner_user_id) }))
+            resume_stopped_run(&accounts, &dir, &mut meta, &mut plan, &req)?;
+            Ok(json!({ "ok": true, "run": run_to_wire(&meta, &req.owner_user_id) }))
         };
         send_rpc(&req_id, run());
     });
@@ -1039,5 +1087,59 @@ mod tests {
         assert_eq!(meta.steps[0].state, "bypassed");
         assert_eq!(meta.steps[1].state, "pending");
         assert!(prepare_resume_steps(&mut meta, "continue", 1).is_err());
+    }
+
+    #[test]
+    fn archives_earlier_passed_and_later_failed_steps_on_back_retry() {
+        let mut back = sample_meta();
+        back.steps[0].state = "passed".into();
+        back.steps[0].step_type = "code_review".into();
+        back.steps[1].state = "failed".into();
+        back.steps[1].step_session_id = Some("benri-agent-22222222".into());
+        back.steps[1].error = Some("HEAD changed".into());
+        assert_eq!(prepare_resume_steps(&mut back, "retry", 0).unwrap(), 0);
+        assert_eq!(back.steps[0].attempts.len(), 1);
+        assert_eq!(back.steps[0].attempts[0].outcome, "passed");
+        assert_eq!(back.steps[1].attempts.len(), 1);
+        assert_eq!(back.steps[1].attempts[0].outcome, "failed");
+        assert_eq!(back.steps[1].state, "pending");
+    }
+
+    #[test]
+    fn updates_gomind_mcp_url_on_resume_only_for_matching_owner() {
+        let mut meta = sample_meta();
+        let mut plan: AutopilotPlan = serde_json::from_value(json!({
+            "runId": meta.run_id,
+            "flowId": meta.flow_id,
+            "flowName": meta.flow_name,
+            "repoRoot": "/tmp/repo",
+            "worktreePath": meta.worktree_path,
+            "ownerUserId": "alice",
+            "steps": [],
+        }))
+        .unwrap();
+        assert!(apply_resume_gomind(
+            &mut meta,
+            &mut plan,
+            "alice",
+            Some("HTTPS://Dev.MCP.GomindDB.com/")
+        )
+        .unwrap());
+        assert_eq!(
+            plan.gomind_mcp_url.as_deref(),
+            Some("https://dev.mcp.gominddb.com")
+        );
+        // Different owner must not overwrite the plan's GoMind URL.
+        assert!(!apply_resume_gomind(
+            &mut meta,
+            &mut plan,
+            "bob",
+            Some("https://other.gominddb.com")
+        )
+        .unwrap());
+        assert_eq!(
+            plan.gomind_mcp_url.as_deref(),
+            Some("https://dev.mcp.gominddb.com")
+        );
     }
 }

@@ -12,7 +12,10 @@ mod transport;
 use crate::protocol::RELAY_VERSION;
 use args::{Action, Request};
 use context::Scope;
-pub(crate) use endpoint::{bind_agent, bind_terminal, cleanup_turn, command_path, serve_shell};
+pub(crate) use endpoint::{
+    apply_agent_endpoint, bind_gomind_prompt, bind_terminal, cleanup_turn, command_path,
+    open_agent_endpoint, serve_shell, Endpoint,
+};
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
@@ -109,7 +112,11 @@ impl From<serde_json::Error> for Error {
 }
 
 fn query(scope: &Scope, action: Action) -> Result<Value> {
-    scope.check()?;
+    if matches!(action, Action::Progress(_)) {
+        scope.check()?;
+    } else {
+        scope.check_job()?;
+    }
     match action {
         Action::Context => scope.context(),
         Action::Runs => progress::runs(scope),
@@ -119,7 +126,7 @@ fn query(scope: &Scope, action: Action) -> Result<Value> {
         Action::List(run) => jobs::list(scope, run.as_deref()),
         Action::Show(id) => jobs::single(scope, &id, false),
         Action::Stop(id) => jobs::single(scope, &id, true),
-        Action::Run(_) | Action::HostTool { .. } => Err(Error::Invalid),
+        Action::Run(_) | Action::HostTool { .. } | Action::GomindMcp(_) => Err(Error::Invalid),
     }
 }
 
@@ -145,7 +152,27 @@ fn handle_host_tool(
     }
 }
 
+fn handle_gomind_mcp(socket: &mut UnixStream, scope: &Scope, payload: Value) -> Result<()> {
+    scope.check_gomind_mcp()?;
+    let Some(url) = scope.gomind_mcp_url.as_deref() else {
+        return Err(Error::Denied);
+    };
+    match crate::gomind::proxy::forward(&scope.owner, url, &payload) {
+        Ok(result) => transport::reply(socket, &json!({"version":1,"ok":true,"result":result})),
+        Err(error) => transport::reply(
+            socket,
+            &json!({"version":1,"ok":false,"code":"gomind_mcp_error","error":error}),
+        ),
+    }
+}
+
 fn handle(socket: &mut UnixStream, scope: Scope, request: Request) -> Result<()> {
+    if scope.prompt_job {
+        return match request.action {
+            Action::GomindMcp(payload) => handle_gomind_mcp(socket, &scope, payload),
+            _ => Err(Error::Denied),
+        };
+    }
     if request
         .project
         .as_ref()
@@ -164,8 +191,38 @@ fn handle(socket: &mut UnixStream, scope: Scope, request: Request) -> Result<()>
     if let Action::HostTool { action, params } = request.action {
         return handle_host_tool(socket, &scope, &action, params);
     }
+    if let Action::GomindMcp(payload) = request.action {
+        return handle_gomind_mcp(socket, &scope, payload);
+    }
     let result = query(&scope, request.action)?;
     transport::reply(socket, &json!({"version":1,"ok":true,"result":result}))
+}
+
+pub(crate) fn call_gomind_mcp(
+    request: &Value,
+    session_id: Option<&str>,
+    init_request: Option<&Value>,
+) -> std::result::Result<Value, String> {
+    let mut payload = json!({
+        "request": request,
+        "sessionId": session_id,
+    });
+    if let Some(init) = init_request {
+        payload["initRequest"] = init.clone();
+    }
+    let serialized = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let raw = vec!["mcp-gomind".to_owned(), serialized];
+    let parsed = args::parse(&raw).map_err(|e| e.description().1.to_owned())?;
+    let reply = transport::call_json(&parsed, &raw).map_err(|e| e.description().1.to_owned())?;
+    if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(reply
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("GoMind MCP request failed.")
+            .to_owned())
+    }
 }
 
 pub(crate) fn call_host_tool(action: &str, params: &Value) -> std::result::Result<Value, String> {
@@ -229,6 +286,7 @@ pub fn entry(argv: &[String]) -> Option<ExitCode> {
             writeln!(io::stdout().lock(), "benri {RELAY_VERSION}").map(|()| ExitCode::SUCCESS)
         }
         [arg] if arg == "mcp" => return Some(crate::mcp_server::run()),
+        [a, b] if a == "mcp" && b == "gomind" => return Some(crate::gomind::proxy::run()),
         _ => match args::parse(raw).and_then(|request| transport::call(&request, raw)) {
             Ok(exit) => Ok(exit),
             Err(error) => render(&error.wire(), json),

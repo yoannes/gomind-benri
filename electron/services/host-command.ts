@@ -126,6 +126,8 @@ def setup_cli(executable):
 def start():
     env = dict(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name,
                SHELL=user.pw_shell, PATH=os.environ['PATH'], LANG='C.UTF-8')
+    if 'TYPESAFE_API_KEY' in os.environ:
+        env['TYPESAFE_API_KEY'] = os.environ['TYPESAFE_API_KEY']
     child = subprocess.Popen([str(binary), '--serve', '${hostSocket}', str(projects)],
         cwd=user.pw_dir, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)

@@ -1,7 +1,8 @@
 //! Detached one-shot prompt jobs for Task Chat so turns survive page navigation and app restarts.
 use crate::accounts::{
-    build_prompt_command, parse_gomind_mcp, sanitize_owner_id, wait_for_prompt, AccountManager,
-    GomindMcpConfig, PromptLaunch, GOMIND_MCP_TOKEN_ENV,
+    build_prompt_command, parse_gomind_mcp, parse_gomind_mcp_url, prepare_antigravity_prompt_mcp,
+    sanitize_owner_id, wait_for_prompt, AccountManager, GomindMcpConfig, PromptLaunch,
+    GOMIND_MCP_TOKEN_ENV,
 };
 use crate::protocol::{send, strip_ansi, unix_ts_secs, SHUTDOWN};
 use serde::{Deserialize, Serialize};
@@ -127,7 +128,8 @@ fn process_alive(pid: i32) -> bool {
 }
 
 fn spawn_prompt_worker(job_dir: &Path, gomind_token: Option<&str>) -> Result<i32, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Could not locate relay binary: {e}"))?;
+    let exe =
+        crate::protocol::relay_exe().map_err(|e| format!("Could not locate relay binary: {e}"))?;
     let mut cmd = Command::new(exe);
     cmd.args(["--worker", "prompt"])
         .arg(job_dir)
@@ -182,6 +184,9 @@ fn start_detached_job(accounts: &AccountManager, msg: &Value) -> Result<Value, S
     }
     let timeout_sec = msg["timeoutSec"].as_u64().unwrap_or(120).clamp(15, 240);
     let gomind_mcp = parse_gomind_mcp(msg, false).map_err(str::to_owned)?;
+    let gomind_mcp_url = parse_gomind_mcp_url(msg, false)
+        .map_err(str::to_owned)?
+        .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()));
 
     if !cwd.trim().is_empty() {
         crate::shared::check_workspace(Path::new(cwd.trim()))?;
@@ -212,7 +217,7 @@ fn start_detached_job(accounts: &AccountManager, msg: &Value) -> Result<Value, S
         cwd: cwd.trim().to_owned(),
         prompt,
         timeout_sec,
-        gomind_mcp_url: gomind_mcp.as_ref().map(|m| m.url.clone()),
+        gomind_mcp_url,
     };
     let state = PromptJobState {
         status: "starting".to_string(),
@@ -376,6 +381,13 @@ fn execute_spec(spec: PromptJobSpec, gomind_mcp: Option<GomindMcpConfig>) -> Pro
         gomind_mcp: gomind_mcp.as_ref(),
     });
     crate::sessions::apply_account_env(&mut cmd, &env_overrides);
+    let (_prompt_endpoint, _prompt_overlay) = prepare_antigravity_prompt_mcp(
+        &mut cmd,
+        &spec.provider,
+        &spec.owner_user_id,
+        work_dir.as_deref(),
+        gomind_mcp.as_ref(),
+    );
     let mut cmd = match crate::sandbox::protect(cmd, None) {
         Ok(cmd) => cmd,
         Err(err) => return fail(err.to_string()),
@@ -484,14 +496,11 @@ pub(crate) fn run_worker(dir: &Path) {
     };
     let _ = write_private_json(&dir.join("state.json"), &state);
 
-    let gomind_mcp = spec.gomind_mcp_url.as_ref().and_then(|url| {
-        std::env::var(GOMIND_MCP_TOKEN_ENV)
-            .ok()
-            .filter(|t| !t.is_empty())
-            .map(|token| GomindMcpConfig {
-                url: url.clone(),
-                token,
-            })
+    let fallback = std::env::var(GOMIND_MCP_TOKEN_ENV)
+        .ok()
+        .filter(|t| !t.is_empty());
+    let gomind_mcp = spec.gomind_mcp_url.as_deref().and_then(|url| {
+        crate::gomind::resolve_fresh(&spec.owner_user_id, url, fallback.as_deref(), false).ok()
     });
 
     let result = execute_spec(spec, gomind_mcp);

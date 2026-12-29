@@ -15,9 +15,6 @@ function failedConfigSnapshot(err: unknown): AutopilotConfigSnapshot {
     repoPath: null,
     benriHash: null,
     repoHash: null,
-    drift: false,
-    benriConfig: null,
-    repoConfig: null,
     error: err instanceof Error ? err.message : String(err),
   };
 }

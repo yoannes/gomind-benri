@@ -52,6 +52,7 @@ interface ProjectAuthMetadata {
   serverVersion: string | null;
   tools: string[];
   lastVerifiedAt: string | null;
+  tokenUpdatedAt?: string | null;
 }
 
 type ProjectAuthRecord = ProjectAuthMetadata & {
@@ -61,6 +62,27 @@ type ProjectAuthRecord = ProjectAuthMetadata & {
 export interface SecretCipher {
   encrypt: (plain: string) => Promise<string | null>;
   decrypt: (data: string) => Promise<string>;
+}
+
+export interface RelayGomindCredentials {
+  mcpUrl: string;
+  resource: string;
+  tokenEndpoint: string;
+  clientId: string;
+  clientSecret: string | null;
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAtSecs: number | null;
+  updatedAt: number;
+}
+
+export interface RelaySyncedAuth {
+  mcpUrl: string;
+  clientId: string;
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAtSecs: number | null;
+  updatedAt: number;
 }
 
 export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
@@ -76,6 +98,21 @@ export function normalizeMcpUrl(raw?: string): string {
   const trimmed = (raw ?? '').trim();
   const base = trimmed || DEFAULT_GOMIND_MCP_URL;
   return base.replace(/\/+$/, '');
+}
+
+function canonicalMcpUrl(raw: string): string {
+  const normalized = normalizeMcpUrl(raw);
+  try {
+    const parsed = new URL(normalized);
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.protocol}//${parsed.host}${pathname}`;
+  } catch {
+    return normalized.toLowerCase();
+  }
+}
+
+function sameMcpUrl(a: string, b: string): boolean {
+  return canonicalMcpUrl(a) === canonicalMcpUrl(b);
 }
 
 /**
@@ -596,23 +633,40 @@ export class GomindAuthService {
   private readonly pendingFlows = new Map<string, PendingFlow>();
   private readonly mcpSessions = new Map<string, { mcpUrl: string; sessionId: string | null }>();
   private readonly userInfoInflight = new Map<string, Promise<GomindUserInfo | null>>();
+  private readonly refreshInflight = new Map<
+    string,
+    Promise<{ record: ProjectAuthRecord; accessToken: string }>
+  >();
+  private readonly tokenUpdatedAt = new Map<string, number>();
   private rpcSeq = 10;
 
   private readonly openBrowser: (url: string) => Promise<void>;
   private readonly cipher?: SecretCipher;
   private readonly onStatusChange?: (projectId: string, status: GomindAuthStatus) => void;
+  private readonly onTokensUpdated?: (projectId: string) => void;
+  private pullRelayAuth?: (
+    projectId: string,
+    mcpUrl: string,
+    clientId: string
+  ) => Promise<RelaySyncedAuth | null>;
 
   constructor(
     storageDir: string,
     openBrowser: (url: string) => Promise<void>,
     cipher?: SecretCipher,
-    onStatusChange?: GomindAuthService['onStatusChange']
+    onStatusChange?: GomindAuthService['onStatusChange'],
+    onTokensUpdated?: GomindAuthService['onTokensUpdated']
   ) {
     this.openBrowser = openBrowser;
     this.cipher = cipher;
     this.onStatusChange = onStatusChange;
+    this.onTokensUpdated = onTokensUpdated;
     this.filePath = path.join(storageDir, 'gomind-auth.json');
     this.ready = this.load();
+  }
+
+  setRelayAuthPuller(puller: GomindAuthService['pullRelayAuth']): void {
+    this.pullRelayAuth = puller;
   }
 
   private emitStatus(projectId: string, status: GomindAuthStatus): void {
@@ -935,6 +989,7 @@ export class GomindAuthService {
           : Promise.resolve(null),
       ]);
 
+      const nowIso = new Date().toISOString();
       const record: ProjectAuthRecord = {
         mcpUrl,
         collection,
@@ -950,7 +1005,8 @@ export class GomindAuthService {
         serverName: probe.serverName,
         serverVersion: probe.serverVersion,
         tools: probe.tools,
-        lastVerifiedAt: new Date().toISOString(),
+        lastVerifiedAt: nowIso,
+        tokenUpdatedAt: nowIso,
         credentials: await this.encodeSecrets({ accessToken, refreshToken, clientSecret }),
       };
 
@@ -959,6 +1015,8 @@ export class GomindAuthService {
       }
       this.mcpSessions.delete(params.projectId);
       this.userInfoInflight.delete(params.projectId);
+      this.refreshInflight.delete(params.projectId);
+      this.tokenUpdatedAt.set(params.projectId, Date.parse(nowIso) / 1000);
       this.records[params.projectId] = record;
       this.save();
 
@@ -972,6 +1030,149 @@ export class GomindAuthService {
       // Close the callback server if the flow failed before the browser returned.
       cancel();
     }
+  }
+
+  private recordUpdatedAtSecs(projectId: string, rec: ProjectAuthRecord): number {
+    const inMemory = this.tokenUpdatedAt.get(projectId);
+    if (inMemory !== undefined && Number.isFinite(inMemory)) return inMemory;
+    const parsedTokenUpdated = rec.tokenUpdatedAt
+      ? Date.parse(rec.tokenUpdatedAt) / 1000
+      : Number.NaN;
+    if (Number.isFinite(parsedTokenUpdated)) return parsedTokenUpdated;
+    const parsedVerified = rec.lastVerifiedAt ? Date.parse(rec.lastVerifiedAt) / 1000 : Number.NaN;
+    return Number.isFinite(parsedVerified) ? parsedVerified : Date.now() / 1000;
+  }
+
+  async adoptRelayTokens(projectId: string, relayAuth: RelaySyncedAuth): Promise<boolean> {
+    const rec = this.records[projectId];
+    if (!rec || 'sessionTokens' in rec.credentials) return false;
+    if (!sameMcpUrl(rec.mcpUrl, relayAuth.mcpUrl) || rec.clientId !== relayAuth.clientId) {
+      return false;
+    }
+    const nextAccess = relayAuth.accessToken.trim();
+    if (!nextAccess) return false;
+    const existing = await this.decodeSecrets(rec);
+    if (this.records[projectId] !== rec || !existing) return false;
+
+    const nextRefresh = relayAuth.refreshToken?.trim() || existing.refreshToken;
+    const nextExpiresAt =
+      relayAuth.expiresAtSecs !== null && Number.isFinite(relayAuth.expiresAtSecs)
+        ? new Date(relayAuth.expiresAtSecs * 1000).toISOString()
+        : rec.expiresAt;
+    if (
+      existing.accessToken === nextAccess &&
+      existing.refreshToken === nextRefresh &&
+      rec.expiresAt === nextExpiresAt
+    ) {
+      return false;
+    }
+    const credentials = await this.encodeSecrets({
+      accessToken: nextAccess,
+      refreshToken: nextRefresh,
+      clientSecret: existing.clientSecret,
+    });
+    if (this.records[projectId] !== rec || !('encryptedTokens' in credentials)) return false;
+    const updatedSecs = Number.isFinite(relayAuth.updatedAt)
+      ? relayAuth.updatedAt
+      : Date.now() / 1000;
+    rec.credentials = credentials;
+    rec.expiresAt = nextExpiresAt;
+    rec.hasRefreshToken = Boolean(nextRefresh);
+    rec.tokenUpdatedAt = new Date(updatedSecs * 1000).toISOString();
+    this.tokenUpdatedAt.set(projectId, updatedSecs);
+    this.save();
+    return true;
+  }
+
+  private async tryRelayRefreshedTokens(
+    projectId: string,
+    rec: ProjectAuthRecord,
+    secrets: StoredSecretTokens,
+    forceRefresh: boolean
+  ): Promise<
+    { kind: 'ready'; accessToken: string } | { kind: 'refresh'; refreshToken: string } | null
+  > {
+    if (!this.pullRelayAuth || 'sessionTokens' in rec.credentials) return null;
+    const relayAuth = await this.pullRelayAuth(projectId, rec.mcpUrl, rec.clientId).catch(
+      () => null
+    );
+    if (!relayAuth || this.records[projectId] !== rec) return null;
+    const currentUpdated = this.recordUpdatedAtSecs(projectId, rec);
+    const relayFresh =
+      relayAuth.expiresAtSecs === null || relayAuth.expiresAtSecs * 1000 - Date.now() >= 60_000;
+    if (
+      relayAuth.accessToken !== secrets.accessToken &&
+      relayFresh &&
+      (!forceRefresh || relayAuth.updatedAt > currentUpdated)
+    ) {
+      await this.adoptRelayTokens(projectId, relayAuth);
+      if (this.records[projectId] !== rec) return null;
+      return { kind: 'ready', accessToken: relayAuth.accessToken };
+    }
+    if (
+      relayAuth.refreshToken &&
+      relayAuth.refreshToken !== secrets.refreshToken &&
+      relayAuth.updatedAt >= currentUpdated
+    ) {
+      await this.adoptRelayTokens(projectId, relayAuth);
+      return { kind: 'refresh', refreshToken: relayAuth.refreshToken };
+    }
+    return null;
+  }
+
+  private async performTokenRefresh(
+    projectId: string,
+    rec: ProjectAuthRecord,
+    secrets: StoredSecretTokens,
+    forceRefresh: boolean
+  ): Promise<{ record: ProjectAuthRecord; accessToken: string }> {
+    const relayResult = await this.tryRelayRefreshedTokens(projectId, rec, secrets, forceRefresh);
+    if (relayResult?.kind === 'ready') {
+      return { record: rec, accessToken: relayResult.accessToken };
+    }
+    const refreshTokenToUse =
+      relayResult?.kind === 'refresh' ? relayResult.refreshToken : secrets.refreshToken;
+    if (!refreshTokenToUse) {
+      throw new Error(
+        'Gomind access token expired and no refresh token is available. Please reconnect.'
+      );
+    }
+
+    const body = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshTokenToUse,
+      client_id: rec.clientId,
+      resource: rec.resource,
+    });
+    const {
+      accessToken: newAccess,
+      refreshToken,
+      expiresIn,
+    } = await requestToken(rec.tokenEndpoint, body, secrets.clientSecret);
+    if (!newAccess) {
+      throw new Error('Token refresh succeeded without access_token');
+    }
+    const newRefresh = refreshToken ?? refreshTokenToUse;
+
+    const credentials = await this.encodeSecrets({
+      accessToken: newAccess,
+      refreshToken: newRefresh,
+      clientSecret: secrets.clientSecret,
+    });
+    // A disconnect or new login during refresh must win over a late keychain result.
+    if (this.records[projectId] !== rec) throw new Error('Gomind connection changed.');
+    const storageChanged = 'sessionTokens' in rec.credentials !== 'sessionTokens' in credentials;
+    const nowMs = Date.now();
+    rec.credentials = credentials;
+    rec.expiresAt = expiresIn ? new Date(nowMs + expiresIn * 1000).toISOString() : null;
+    rec.hasRefreshToken = Boolean(newRefresh);
+    rec.tokenUpdatedAt = new Date(nowMs).toISOString();
+    this.tokenUpdatedAt.set(projectId, nowMs / 1000);
+    this.save();
+    if (storageChanged) this.emitStatus(projectId, this.toStatus(rec));
+    this.onTokensUpdated?.(projectId);
+
+    return { record: rec, accessToken: newAccess };
   }
 
   private async ensureFreshAccessToken(
@@ -989,51 +1190,23 @@ export class GomindAuthService {
     }
 
     const expiresSoon = rec.expiresAt !== null && Date.parse(rec.expiresAt) - Date.now() < 60_000;
-
     if (!forceRefresh && !expiresSoon) {
       return { record: rec, accessToken: secrets.accessToken };
     }
-
-    if (!secrets.refreshToken) {
-      if (expiresSoon) {
-        throw new Error(
-          'Gomind access token expired and no refresh token is available. Please reconnect.'
-        );
-      }
+    if (!secrets.refreshToken && !expiresSoon) {
       return { record: rec, accessToken: secrets.accessToken };
     }
 
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      refresh_token: secrets.refreshToken,
-      client_id: rec.clientId,
-      resource: rec.resource,
-    });
-    const {
-      accessToken: newAccess,
-      refreshToken,
-      expiresIn,
-    } = await requestToken(rec.tokenEndpoint, body, secrets.clientSecret);
-    if (!newAccess) {
-      throw new Error('Token refresh succeeded without access_token');
-    }
-    const newRefresh = refreshToken ?? secrets.refreshToken;
+    const inflight = this.refreshInflight.get(projectId);
+    if (inflight && !forceRefresh) return inflight;
 
-    const credentials = await this.encodeSecrets({
-      accessToken: newAccess,
-      refreshToken: newRefresh,
-      clientSecret: secrets.clientSecret,
+    const task = this.performTokenRefresh(projectId, rec, secrets, forceRefresh).finally(() => {
+      if (this.refreshInflight.get(projectId) === task) {
+        this.refreshInflight.delete(projectId);
+      }
     });
-    // A disconnect or new login during refresh must win over a late keychain result.
-    if (this.records[projectId] !== rec) throw new Error('Gomind connection changed.');
-    const storageChanged = 'sessionTokens' in rec.credentials !== 'sessionTokens' in credentials;
-    rec.credentials = credentials;
-    if (expiresIn) rec.expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
-    rec.hasRefreshToken = Boolean(newRefresh);
-    this.save();
-    if (storageChanged) this.emitStatus(projectId, this.toStatus(rec));
-
-    return { record: rec, accessToken: newAccess };
+    this.refreshInflight.set(projectId, task);
+    return task;
   }
 
   private async openMcpSession(
@@ -1260,17 +1433,53 @@ export class GomindAuthService {
     }
   }
 
+  async getRelayCredentials(
+    projectId: string,
+    overrideMcpUrl?: string
+  ): Promise<RelayGomindCredentials | null> {
+    const rec = this.records[projectId];
+    if (!rec || 'sessionTokens' in rec.credentials) return null;
+    const expectedUrl = overrideMcpUrl?.trim() ? normalizeMcpUrl(overrideMcpUrl) : rec.mcpUrl;
+    if (!sameMcpUrl(rec.mcpUrl, expectedUrl)) return null;
+    try {
+      const { record, accessToken } = await this.ensureFreshAccessToken(projectId);
+      if (
+        this.records[projectId] !== record ||
+        !sameMcpUrl(record.mcpUrl, expectedUrl) ||
+        'sessionTokens' in record.credentials
+      ) {
+        return null;
+      }
+      const secrets = await this.decodeSecrets(record);
+      if (this.records[projectId] !== record || !secrets?.accessToken) return null;
+      const parsedExp = record.expiresAt ? Date.parse(record.expiresAt) / 1000 : Number.NaN;
+      return {
+        mcpUrl: expectedUrl,
+        resource: record.resource,
+        tokenEndpoint: record.tokenEndpoint,
+        clientId: record.clientId,
+        clientSecret: secrets.clientSecret,
+        accessToken,
+        refreshToken: secrets.refreshToken,
+        expiresAtSecs: Number.isFinite(parsedExp) ? parsedExp : null,
+        updatedAt: this.recordUpdatedAtSecs(projectId, record),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async getMcpConnection(
     projectId: string,
     overrideMcpUrl?: string
   ): Promise<{ url: string; token: string } | null> {
     const rec = this.records[projectId];
     if (!rec) return null;
-    const expectedUrl = overrideMcpUrl ? normalizeMcpUrl(overrideMcpUrl) : rec.mcpUrl;
-    if (rec.mcpUrl !== expectedUrl) return null;
+    const expectedUrl = overrideMcpUrl?.trim() ? normalizeMcpUrl(overrideMcpUrl) : rec.mcpUrl;
+    if (!sameMcpUrl(rec.mcpUrl, expectedUrl)) return null;
     try {
       const { record, accessToken } = await this.ensureFreshAccessToken(projectId);
-      if (record.mcpUrl !== expectedUrl) return null;
+      if (!sameMcpUrl(record.mcpUrl, expectedUrl)) return null;
       return { url: expectedUrl, token: accessToken };
     } catch {
       return null;
@@ -1310,6 +1519,8 @@ export class GomindAuthService {
     this.cancelConnect(projectId);
     this.mcpSessions.delete(projectId);
     this.userInfoInflight.delete(projectId);
+    this.refreshInflight.delete(projectId);
+    this.tokenUpdatedAt.delete(projectId);
     if (this.records[projectId]) {
       delete this.records[projectId];
       this.save();

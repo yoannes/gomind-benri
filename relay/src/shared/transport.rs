@@ -160,7 +160,7 @@ fn attach(stream: &mut UnixStream, policy: &str) -> io::Result<u8> {
         return Ok(77);
     };
     if let Some(workspace) = open.cli_workspace {
-        let mut cmd = Command::new(std::env::current_exe()?);
+        let mut cmd = Command::new(crate::protocol::relay_exe()?);
         cmd.env(super::CONTEXT, serde_json::to_string(&context)?)
             .env("BENRI_MEMBER", &context.name)
             .env_remove("LISTEN_PID")
@@ -180,8 +180,9 @@ fn attach(stream: &mut UnixStream, policy: &str) -> io::Result<u8> {
         cmd.args(["-c", &script]);
         cmd
     } else {
-        let mut cmd = Command::new(std::env::current_exe()?);
+        let mut cmd = Command::new(crate::protocol::relay_exe()?);
         cmd.env(super::CONTEXT, serde_json::to_string(&context)?);
+        crate::autopilot::pass_key(&mut cmd);
         cmd
     };
     open.profile.apply(&mut cmd);

@@ -7,6 +7,8 @@ import {
   type AutopilotConfigSource,
   type AutopilotDependencyLookupResult,
   type AutopilotDependencyTarget,
+  type AutopilotEnvSaveRequest,
+  type AutopilotEnvSnapshot,
   type AutopilotResumeRequest,
   type AutopilotRunInfo,
   type AutopilotSaveRequest,
@@ -14,7 +16,6 @@ import {
   type AutopilotStartRequest,
   type AutopilotStartResult,
   type AutopilotStep,
-  autopilotConfigsEqual,
   autopilotProviders,
   effectiveEvaluatorHarness,
   expandAutopilotArguments,
@@ -22,6 +23,7 @@ import {
   parseAutopilotYaml,
   updateAutopilotInYaml,
   validateAutopilotConfig,
+  validateAutopilotEnvEntries,
 } from '../../src/shared/autopilot';
 import { validSkillArguments } from '../../src/shared/skills';
 import type {
@@ -32,7 +34,7 @@ import type {
   ProviderKind,
   WorkflowConfig,
 } from '../../src/shared/types';
-import { matchTaskToWorkspace } from '../../src/shared/workflow';
+import { chooseWorkflowYaml, matchTaskToWorkspace } from '../../src/shared/workflow';
 import { resolveAutopilotAccounts } from './autopilot-accounts';
 import { type PlanStep, type ReviewScope, reviewScope } from './autopilot-review';
 import type { GomindTasksService } from './gomind-tasks';
@@ -51,13 +53,6 @@ function errMessage(err: unknown): string {
 function projectToInput(project: ProjectConfig, workflowYaml: string): ProjectInput {
   const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...rest } = project;
   return { ...rest, workflowYaml };
-}
-
-function resolveSource(hasBenri: boolean, hasRepo: boolean): AutopilotConfigSource {
-  if (hasBenri && hasRepo) return 'both';
-  if (hasBenri) return 'benri';
-  if (hasRepo) return 'repo';
-  return 'none';
 }
 
 function matchDependencyTaskIds(
@@ -95,42 +90,30 @@ function evaluateSourceYamls(
   repoYaml: string | null,
   repoReadError: string | null
 ) {
-  const benriParsed = benriYaml
-    ? parseAutopilotYaml(benriYaml)
-    : { ok: true as const, config: null };
-  const repoParsed = repoYaml ? parseAutopilotYaml(repoYaml) : { ok: true as const, config: null };
-  const parseError = !repoParsed.ok
-    ? `Repository benri.yaml: ${repoParsed.error}`
-    : !benriParsed.ok
-      ? `Benri saved benri.yaml: ${benriParsed.error}`
-      : null;
-
-  const benriConfig = benriParsed.ok ? benriParsed.config : null;
-  const repoConfig = repoParsed.ok ? repoParsed.config : null;
-  const source = resolveSource(Boolean(benriYaml), Boolean(repoYaml));
-  const drift =
-    source === 'both' &&
-    benriParsed.ok &&
-    repoParsed.ok &&
-    !autopilotConfigsEqual(benriConfig, repoConfig);
-  const config = source === 'both' || source === 'repo' ? repoConfig : benriConfig;
-  const error = parseError ?? (!benriYaml ? repoReadError : null);
-  return { ok: !error, source, config, drift, benriConfig, repoConfig, error };
+  const chosen = chooseWorkflowYaml(benriYaml, repoYaml);
+  if (!chosen) {
+    return {
+      ok: !repoReadError,
+      source: 'none' as const,
+      config: null,
+      error: repoReadError,
+    };
+  }
+  const source: AutopilotConfigSource = chosen.source === 'repository' ? 'repo' : 'benri';
+  const parsed = parseAutopilotYaml(chosen.yaml);
+  if (!parsed.ok) {
+    const label = source === 'repo' ? 'Repository benri.yaml' : 'Benri saved benri.yaml';
+    return { ok: false, source, config: null, error: `${label}: ${parsed.error}` };
+  }
+  return { ok: true, source, config: parsed.config, error: null };
 }
 
-function prepareYamlUpdates(
-  current: RawConfigState,
-  config: AutopilotConfig,
-  targets: { writeBenri: boolean; writeRepo: boolean }
-):
-  | { ok: true; nextBenriYaml: string | null; nextRepoYaml: string | null }
-  | { ok: false; error: string } {
+function prepareYamlUpdate(
+  existingYaml: string | null,
+  config: AutopilotConfig
+): { ok: true; nextYaml: string } | { ok: false; error: string } {
   try {
-    return {
-      ok: true,
-      nextBenriYaml: targets.writeBenri ? updateAutopilotInYaml(current.benriYaml, config) : null,
-      nextRepoYaml: targets.writeRepo ? updateAutopilotInYaml(current.repoYaml, config) : null,
-    };
+    return { ok: true, nextYaml: updateAutopilotInYaml(existingYaml, config) };
   } catch (err) {
     return { ok: false, error: errMessage(err) };
   }
@@ -157,6 +140,8 @@ export class AutopilotService {
     RelayManager,
     | 'isConnected'
     | 'listAccounts'
+    | 'getAutopilotEnv'
+    | 'saveAutopilotEnv'
     | 'listAutopilotRuns'
     | 'startAutopilot'
     | 'stopAutopilot'
@@ -165,6 +150,7 @@ export class AutopilotService {
   >;
   private readonly tasks: Pick<GomindTasksService, 'getSnapshot'> &
     Partial<Pick<GomindTasksService, 'lookupTaskDependencies'>>;
+  private readonly prepareGomindMcpUrl?: (project: ProjectConfig) => Promise<string | null>;
 
   constructor(deps: {
     getProject: (id: string) => ProjectConfig | undefined;
@@ -173,6 +159,7 @@ export class AutopilotService {
     monitor: AutopilotService['monitor'];
     relay: AutopilotService['relay'];
     tasks: AutopilotService['tasks'];
+    prepareGomindMcpUrl?: AutopilotService['prepareGomindMcpUrl'];
   }) {
     this.getProject = deps.getProject;
     this.updateProject = deps.updateProject;
@@ -180,6 +167,7 @@ export class AutopilotService {
     this.monitor = deps.monitor;
     this.relay = deps.relay;
     this.tasks = deps.tasks;
+    this.prepareGomindMcpUrl = deps.prepareGomindMcpUrl;
   }
 
   private async inspectBothSources(project: ProjectConfig): Promise<RawConfigState> {
@@ -216,9 +204,6 @@ export class AutopilotService {
         repoPath: null,
         benriHash: null,
         repoHash: null,
-        drift: false,
-        benriConfig: null,
-        repoConfig: null,
         error: 'Project not found.',
       };
     }
@@ -252,14 +237,6 @@ export class AutopilotService {
     request: AutopilotSaveRequest
   ): AutopilotSaveResult | null {
     const { snapshot } = current;
-    if (snapshot.benriHash !== request.expectedBenriHash) {
-      return {
-        ok: false,
-        code: 'conflict',
-        error: 'Benri saved benri.yaml changed externally. Reload and try again.',
-        snapshot,
-      };
-    }
     if (snapshot.repoHash !== request.expectedRepoHash) {
       return {
         ok: false,
@@ -268,59 +245,38 @@ export class AutopilotService {
         snapshot,
       };
     }
-    if (snapshot.drift && !request.allowDriftOverwrite) {
+    if (snapshot.source !== 'repo' && snapshot.benriHash !== request.expectedBenriHash) {
       return {
         ok: false,
-        code: 'drift',
-        error:
-          'Benri saved benri.yaml and repository benri.yaml have different Autopilot flows. Resolve drift before saving.',
+        code: 'conflict',
+        error: 'Benri saved benri.yaml changed externally. Reload and try again.',
         snapshot,
       };
     }
     return null;
   }
 
-  private resolveWriteTargets(
+  private resolveWriteTarget(
     current: RawConfigState,
     request: AutopilotSaveRequest
-  ): { writeBenri: boolean; writeRepo: boolean } {
-    switch (current.snapshot.source) {
-      case 'benri':
-        return { writeBenri: true, writeRepo: false };
-      case 'repo':
-        return { writeBenri: false, writeRepo: true };
-      case 'both':
-        return { writeBenri: true, writeRepo: true };
-      case 'none': {
-        const target = request.target ?? 'auto';
-        if (target === 'benri') return { writeBenri: true, writeRepo: false };
-        if (target === 'repo') return { writeBenri: false, writeRepo: true };
-        return current.repoRoot && !current.repoReadError
-          ? { writeBenri: false, writeRepo: true }
-          : { writeBenri: true, writeRepo: false };
-      }
-    }
+  ): 'repo' | 'benri' {
+    if (current.snapshot.source === 'repo') return 'repo';
+    if (current.snapshot.source === 'benri') return 'benri';
+    const target = request.target ?? 'auto';
+    if (target === 'benri') return 'benri';
+    if (target === 'repo') return 'repo';
+    return current.repoRoot && !current.repoReadError ? 'repo' : 'benri';
   }
 
   private persistBenriCopy(
     project: ProjectConfig,
-    nextBenriYaml: string,
-    updatedRepo: boolean
-  ):
-    | { ok: true; project: ProjectConfig; warning?: string }
-    | { ok: false; result: AutopilotSaveResult } {
+    nextBenriYaml: string
+  ): { ok: true; project: ProjectConfig } | { ok: false; result: AutopilotSaveResult } {
     try {
       const latestProject = this.updateProject(project.id, projectToInput(project, nextBenriYaml));
       this.onProjectUpdated(latestProject);
       return { ok: true, project: latestProject };
     } catch (err) {
-      if (updatedRepo) {
-        return {
-          ok: true,
-          project,
-          warning: `Updated repository benri.yaml, but could not save Benri's local copy: ${errMessage(err)}`,
-        };
-      }
       return { ok: false, result: { ok: false, code: 'failed', error: errMessage(err) } };
     }
   }
@@ -331,8 +287,8 @@ export class AutopilotService {
     config: AutopilotConfig,
     request: AutopilotSaveRequest
   ): Promise<AutopilotSaveResult> {
-    const targets = this.resolveWriteTargets(current, request);
-    if (targets.writeRepo && current.repoReadError) {
+    const target = this.resolveWriteTarget(current, request);
+    if (target === 'repo' && current.repoReadError) {
       return {
         ok: false,
         code: 'failed',
@@ -341,16 +297,16 @@ export class AutopilotService {
       };
     }
 
-    const prepared = prepareYamlUpdates(current, config, targets);
+    const existingYaml = target === 'repo' ? current.repoYaml : current.benriYaml;
+    const prepared = prepareYamlUpdate(existingYaml, config);
     if (!prepared.ok) {
       return { ok: false, code: 'invalid', error: prepared.error, snapshot: current.snapshot };
     }
 
-    const updated: Array<'benri' | 'repo'> = [];
-    if (prepared.nextRepoYaml !== null) {
+    if (target === 'repo') {
       const repoRes = await writeRepoWorkflow(
         project,
-        prepared.nextRepoYaml,
+        prepared.nextYaml,
         current.snapshot.repoHash
       );
       if (!repoRes.ok) {
@@ -361,25 +317,14 @@ export class AutopilotService {
           snapshot: (await this.inspectBothSources(project)).snapshot,
         };
       }
-      updated.push('repo');
+      const fresh = await this.inspectBothSources(project);
+      return { ok: true, updated: ['repo'], snapshot: fresh.snapshot };
     }
 
-    let warning: string | undefined;
-    let latestProject = project;
-    if (prepared.nextBenriYaml !== null) {
-      const benriRes = this.persistBenriCopy(
-        project,
-        prepared.nextBenriYaml,
-        updated.includes('repo')
-      );
-      if (!benriRes.ok) return benriRes.result;
-      latestProject = benriRes.project;
-      warning = benriRes.warning;
-      if (!warning) updated.push('benri');
-    }
-
-    const fresh = await this.inspectBothSources(latestProject);
-    return { ok: true, updated, snapshot: fresh.snapshot, ...(warning ? { warning } : {}) };
+    const benriRes = this.persistBenriCopy(project, prepared.nextYaml);
+    if (!benriRes.ok) return benriRes.result;
+    const fresh = await this.inspectBothSources(benriRes.project);
+    return { ok: true, updated: ['benri'], snapshot: fresh.snapshot };
   }
 
   async listCatalog(projectId: string): Promise<AutopilotCatalogResult> {
@@ -407,6 +352,49 @@ export class AutopilotService {
     } catch (err) {
       return { ok: false, root: null, skills: [], harnesses: [], error: errMessage(err) };
     }
+  }
+
+  async getEnv(projectId: string): Promise<AutopilotEnvSnapshot> {
+    const project = this.getProject(projectId);
+    if (!project) {
+      return { ok: false, canEdit: false, entries: [], error: 'Project not found.' };
+    }
+    const repoRoot = project.repositoryPath?.trim();
+    if (!repoRoot) {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: 'Set a repository path in Settings → Workspaces first.',
+      };
+    }
+    return this.relay.getAutopilotEnv(project.id, repoRoot);
+  }
+
+  async saveEnv(request: AutopilotEnvSaveRequest): Promise<AutopilotEnvSnapshot> {
+    const project = this.getProject(request.projectId);
+    if (!project) {
+      return { ok: false, canEdit: false, entries: [], error: 'Project not found.' };
+    }
+    const repoRoot = project.repositoryPath?.trim();
+    if (!repoRoot) {
+      return {
+        ok: false,
+        canEdit: false,
+        entries: [],
+        error: 'Set a repository path in Settings → Workspaces first.',
+      };
+    }
+    const validationErr = validateAutopilotEnvEntries(request.entries);
+    if (validationErr) {
+      return { ok: false, canEdit: true, entries: [], error: validationErr };
+    }
+    const cleaned = request.entries.map((entry) => ({
+      name: entry.name.trim(),
+      secret: entry.secret,
+      ...(entry.keepExisting ? { keepExisting: true } : { value: entry.value ?? '' }),
+    }));
+    return this.relay.saveAutopilotEnv(project.id, repoRoot, cleaned);
   }
 
   async listRuns(projectId: string): Promise<{
@@ -778,6 +766,15 @@ export class AutopilotService {
     return { ok: true, project, workspace, workspaces, context };
   }
 
+  private async resolveGomindMcpUrl(project: ProjectConfig): Promise<string | undefined> {
+    if (!this.prepareGomindMcpUrl) return undefined;
+    try {
+      return (await this.prepareGomindMcpUrl(project)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async startRun(request: AutopilotStartRequest): Promise<AutopilotStartResult> {
     const target = this.validateStartTarget(request);
     if (!target.ok) return target;
@@ -804,7 +801,12 @@ export class AutopilotService {
     let review: ReviewScope | undefined;
     try {
       if (flow.steps.some((step) => step.type === 'code_review')) {
-        review = await reviewScope(project, repoRoot, workspace, benriYaml ?? repoYaml);
+        review = await reviewScope(
+          project,
+          repoRoot,
+          workspace,
+          chooseWorkflowYaml(benriYaml, repoYaml)?.yaml ?? null
+        );
       }
       accounts = await resolveAutopilotAccounts(
         project,
@@ -832,6 +834,8 @@ export class AutopilotService {
       return { ok: false, error: 'Project settings changed. Refresh and try again.' };
     }
 
+    const gomindMcpUrl = await this.resolveGomindMcpUrl(project);
+
     const started = await this.relay.startAutopilot({
       projectId: project.id,
       flowId: flow.id,
@@ -842,6 +846,7 @@ export class AutopilotService {
       context: context || undefined,
       steps: built.steps,
       ...(review && { review: { ...review, taskId: taskId ?? undefined } }),
+      gomindMcpUrl,
     });
     if (!started.ok) return started;
 
@@ -877,7 +882,9 @@ export class AutopilotService {
     ) {
       return { ok: false, error: 'Invalid Autopilot verdict. Refresh the run and try again.' };
     }
-    const result = await this.relay.resumeAutopilot(request);
+    const gomindMcpUrl =
+      request.mode === 'skip_wait' ? undefined : await this.resolveGomindMcpUrl(project);
+    const result = await this.relay.resumeAutopilot(request, gomindMcpUrl);
     if (result.ok) {
       if (result.run) this.monitor.applyWorkspaceAutopilot(project, result.run);
       void this.monitor.pollProject(project, true).catch(() => {});

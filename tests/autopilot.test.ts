@@ -9,15 +9,22 @@ import { relayAutopilotRun } from '../electron/services/relay-events';
 import * as ssh from '../electron/services/ssh';
 import { ProjectStore } from '../electron/services/store';
 import {
+  envDraftsToWriteEntries,
+  makeEnvDraft,
+  snapshotToEnvDrafts,
+} from '../src/renderer/components/autopilot-env-draft';
+import {
   type AutopilotConfig,
-  autopilotConfigsEqual,
   autopilotProviders,
   effectiveEvaluatorHarness,
   expandAutopilotArguments,
   hasTaskPlaceholders,
+  isReservedAutopilotEnvName,
   parseAutopilotYaml,
   slugifyFlowId,
   updateAutopilotInYaml,
+  validAutopilotEnvName,
+  validateAutopilotEnvEntries,
 } from '../src/shared/autopilot';
 import type { ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
 import { parseWorkflowYaml } from '../src/shared/workflow';
@@ -69,6 +76,8 @@ function createTestService(store: ProjectStore) {
       listAccounts: async () => {
         throw new Error('unused');
       },
+      getAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
+      saveAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
       listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
       startAutopilot: async () => ({ ok: false, error: 'unused' }),
       stopAutopilot: async () => ({ ok: false, error: 'unused' }),
@@ -341,7 +350,7 @@ gomind:
     expect(workflowParsed.config.autopilot).toEqual(config);
   });
 
-  it('detects config equality, generates unique slugs, and expands task placeholders', () => {
+  it('resolves evaluator harnesses, generates unique slugs, and expands task placeholders', () => {
     const a: AutopilotConfig = {
       evaluator: { harness: 'claude' },
       flows: [
@@ -352,17 +361,6 @@ gomind:
         },
       ],
     };
-    const b: AutopilotConfig = {
-      evaluator: { harness: 'claude' },
-      flows: [
-        {
-          id: 'flow-1',
-          name: 'Flow 1',
-          steps: [{ type: 'skill', harness: 'claude', skill: 'review', arguments: '' }],
-        },
-      ],
-    };
-    expect(autopilotConfigsEqual(a, b)).toBe(true);
     expect(effectiveEvaluatorHarness(a, a.flows[0])).toBe('claude');
     expect(effectiveEvaluatorHarness(a, { ...a.flows[0], evaluator: { harness: 'codex' } })).toBe(
       'codex'
@@ -376,7 +374,7 @@ gomind:
     expect(expandAutopilotArguments('{id_lower}', null)).toBe('{id_lower}');
   });
 
-  it('checks both Benri-side and repo benri.yaml, syncs both when both exist, and detects drift/conflicts', async () => {
+  it('always prefers repository benri.yaml over any Benri fallback copy and guards conflicts', async () => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-autopilot-sync-'));
     try {
       const storeDir = path.join(base, 'store');
@@ -423,7 +421,7 @@ gomind:
       expect(updatedRepo.updated).toEqual(['repo']);
       expect(store.get(project.id)?.workflowYaml).toBeUndefined();
 
-      // 3. Introduce a Benri-side copy with different autopilot -> detects drift
+      // 3. Stale Benri fallback copy exists alongside repo benri.yaml -> repo still wins without drift
       const benriYaml = updateAutopilotInYaml(
         '# benri local comment\nversion: 1\ngomind:\n  collection: local-col\n',
         sampleConfig('benri-step')
@@ -432,49 +430,82 @@ gomind:
         ...project,
         workflowYaml: benriYaml,
       });
-      const driftSnap = await service.getConfig(project.id);
-      expect(driftSnap.source).toBe('both');
-      expect(driftSnap.drift).toBe(true);
-      expect(driftSnap.config).toEqual(driftSnap.repoConfig);
+      const storedBenriYaml = store.get(project.id)?.workflowYaml;
+      const bothSnap = await service.getConfig(project.id);
+      expect(bothSnap.source).toBe('repo');
+      expect(bothSnap.ok).toBe(true);
+      expect(bothSnap.config).toEqual(sampleConfig('step-two'));
 
-      const blocked = await service.saveConfig({
+      // Saving updates ONLY the repository file and leaves the unused Benri fallback untouched
+      const repoSaved = await service.saveConfig({
         projectId: project.id,
-        config: sampleConfig('synced-step'),
-        expectedBenriHash: driftSnap.benriHash,
-        expectedRepoHash: driftSnap.repoHash,
+        config: sampleConfig('repo-step-three'),
+        expectedBenriHash: null,
+        expectedRepoHash: bothSnap.repoHash,
       });
-      expect(blocked.ok).toBe(false);
-      if (blocked.ok) return;
-      expect(blocked.code).toBe('drift');
-
-      // 4. Resolve drift -> updates BOTH while keeping each file's other sections intact
-      const synced = await service.saveConfig({
-        projectId: project.id,
-        config: sampleConfig('synced-step'),
-        expectedBenriHash: driftSnap.benriHash,
-        expectedRepoHash: driftSnap.repoHash,
-        allowDriftOverwrite: true,
-      });
-      expect(synced.ok).toBe(true);
-      if (!synced.ok) return;
-      expect(synced.updated).toEqual(['repo', 'benri']);
-      expect(synced.snapshot.drift).toBe(false);
-      expect(store.get(project.id)?.workflowYaml).toContain('collection: local-col');
-      expect(store.get(project.id)?.workflowYaml).toContain('synced-step');
+      expect(repoSaved.ok).toBe(true);
+      if (!repoSaved.ok) return;
+      expect(repoSaved.updated).toEqual(['repo']);
+      expect(repoSaved.snapshot.source).toBe('repo');
+      expect(store.get(project.id)?.workflowYaml).toBe(storedBenriYaml);
       const repoText = await fs.readFile(path.join(repoDir, 'benri.yaml'), 'utf8');
-      expect(repoText).toContain('synced-step');
+      expect(repoText).toContain('repo-step-three');
       expect(repoText).not.toContain('collection: local-col');
 
-      // 5. External modification triggers optimistic conflict
+      // 4. Even an invalid Benri fallback copy does not block a valid repository benri.yaml
+      store.update(project.id, {
+        ...project,
+        workflowYaml: 'version: 999\nautopilot: [invalid\n',
+      });
+      const invalidFallbackSnap = await service.getConfig(project.id);
+      expect(invalidFallbackSnap.source).toBe('repo');
+      expect(invalidFallbackSnap.ok).toBe(true);
+      expect(invalidFallbackSnap.config).toEqual(sampleConfig('repo-step-three'));
+
+      // 5. External modification to repo benri.yaml triggers optimistic conflict
       const conflict = await service.saveConfig({
         projectId: project.id,
         config: sampleConfig('stale-write'),
-        expectedBenriHash: driftSnap.benriHash,
-        expectedRepoHash: synced.snapshot.repoHash,
+        expectedBenriHash: invalidFallbackSnap.benriHash,
+        expectedRepoHash: bothSnap.repoHash,
       });
       expect(conflict.ok).toBe(false);
       if (conflict.ok) return;
       expect(conflict.code).toBe('conflict');
+
+      // 6. Without repo benri.yaml, falls back to Benri copy and conflicts if repo file appears
+      await fs.rm(path.join(repoDir, 'benri.yaml'));
+      store.update(project.id, { ...project, workflowYaml: benriYaml });
+      const fallbackSnap = await service.getConfig(project.id);
+      expect(fallbackSnap.source).toBe('benri');
+      expect(fallbackSnap.config).toEqual(sampleConfig('benri-step'));
+
+      const savedFallback = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('benri-updated'),
+        expectedBenriHash: fallbackSnap.benriHash,
+        expectedRepoHash: fallbackSnap.repoHash,
+      });
+      expect(savedFallback.ok).toBe(true);
+      if (!savedFallback.ok) return;
+      expect(savedFallback.updated).toEqual(['benri']);
+      expect(store.get(project.id)?.workflowYaml).toContain('benri-updated');
+
+      await fs.writeFile(
+        path.join(repoDir, 'benri.yaml'),
+        updateAutopilotInYaml('version: 1\n', sampleConfig('repo-appeared')),
+        'utf8'
+      );
+      const repoAppearedConflict = await service.saveConfig({
+        projectId: project.id,
+        config: sampleConfig('stale-benri-write'),
+        expectedBenriHash: savedFallback.snapshot.benriHash,
+        expectedRepoHash: savedFallback.snapshot.repoHash,
+      });
+      expect(repoAppearedConflict.ok).toBe(false);
+      if (repoAppearedConflict.ok) return;
+      expect(repoAppearedConflict.code).toBe('conflict');
+      expect(repoAppearedConflict.snapshot?.source).toBe('repo');
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
@@ -572,6 +603,8 @@ gomind:
         relay: {
           isConnected: () => true,
           listAccounts: async () => ({ ok: true, accounts: [], ownerUserId: null, error: null }),
+          getAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
+          saveAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
           listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
           startAutopilot: async (params) => {
             captured.push(params);
@@ -740,6 +773,8 @@ gomind:
         relay: {
           isConnected: () => true,
           listAccounts: async () => ({ ok: true, accounts: [], ownerUserId: null, error: null }),
+          getAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
+          saveAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
           listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
           startAutopilot: async () => ({ ok: false, error: 'unused' }),
           stopAutopilot: async () => ({ ok: false, error: 'unused' }),
@@ -796,3 +831,187 @@ gomind:
     }
   });
 });
+
+describe('Autopilot relay environment variables', () => {
+  it('validates names, reserved overrides, secret rules, and TYPESAFE_API_KEY format', () => {
+    expect(validAutopilotEnvName('TYPESAFE_API_KEY')).toBe(true);
+    expect(validAutopilotEnvName('_CUSTOM_1')).toBe(true);
+    expect(validAutopilotEnvName('1BAD')).toBe(false);
+    expect(validAutopilotEnvName('BAD-NAME')).toBe(false);
+    expect(validAutopilotEnvName('')).toBe(false);
+
+    for (const reserved of [
+      'PATH',
+      'path',
+      'BENRI_CLI_SOCKET',
+      'LD_PRELOAD',
+      'DYLD_INSERT_LIBRARIES',
+      'GIT_SSH_COMMAND',
+      'CLAUDE_CONFIG_DIR',
+      'ANTHROPIC_API_KEY',
+    ]) {
+      expect(isReservedAutopilotEnvName(reserved)).toBe(true);
+      expect(
+        validateAutopilotEnvEntries([{ name: reserved, secret: false, value: 'x' }])
+      ).toContain('reserved');
+    }
+
+    expect(
+      validateAutopilotEnvEntries([
+        { name: 'TYPESAFE_API_KEY', secret: true, value: 'ts_live_abc-123.xyz' },
+        { name: 'APP_ENV', secret: false, value: 'staging' },
+      ])
+    ).toBeNull();
+    expect(
+      validateAutopilotEnvEntries([{ name: 'TYPESAFE_API_KEY', secret: true, keepExisting: true }])
+    ).toBeNull();
+    expect(
+      validateAutopilotEnvEntries([{ name: 'TYPESAFE_API_KEY', secret: true, value: 'bad key!' }])
+    ).toContain('TYPESAFE_API_KEY');
+    expect(validateAutopilotEnvEntries([{ name: 'MY_SECRET', secret: true, value: '' }])).toContain(
+      'Enter a value'
+    );
+    expect(
+      validateAutopilotEnvEntries([{ name: 'MY_SECRET', secret: false, keepExisting: true }])
+    ).toContain('turning off Secret');
+    expect(
+      validateAutopilotEnvEntries([
+        { name: 'DUP_VAR', secret: false, value: '1' },
+        { name: 'DUP_VAR', secret: false, value: '2' },
+      ])
+    ).toContain('Duplicate');
+  });
+
+  it('converts write-only snapshots to drafts and preserves untouched secrets on save', () => {
+    const drafts = snapshotToEnvDrafts([
+      { name: 'TYPESAFE_API_KEY', secret: true, hasValue: true },
+      { name: 'TARGET_ENV', secret: false, hasValue: true, value: 'staging' },
+    ]);
+    expect(drafts).toMatchObject([
+      {
+        name: 'TYPESAFE_API_KEY',
+        secret: true,
+        value: '',
+        keepExisting: true,
+        wasSecret: true,
+      },
+      {
+        name: 'TARGET_ENV',
+        secret: false,
+        value: 'staging',
+        keepExisting: false,
+        wasSecret: false,
+      },
+    ]);
+
+    const blank = makeEnvDraft();
+    expect(envDraftsToWriteEntries([...drafts, blank])).toEqual([
+      { name: 'TYPESAFE_API_KEY', secret: true, keepExisting: true },
+      { name: 'TARGET_ENV', secret: false, value: 'staging' },
+    ]);
+  });
+
+  it('validates and scopes relay env reads and writes to the project repository', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-autopilot-env-svc-'));
+    try {
+      const store = new ProjectStore(path.join(base, 'store'));
+      const repoDir = path.join(base, 'repo');
+      const project = store.add({
+        name: 'Demo',
+        connectionType: 'ssh',
+        serverAddress: 'localhost',
+        repositoryPath: repoDir,
+        pollIntervalSec: 10,
+      });
+      const noRepo = store.add({
+        name: 'NoRepo',
+        connectionType: 'ssh',
+        serverAddress: 'localhost',
+        pollIntervalSec: 10,
+      });
+      const calls: unknown[] = [];
+      const service = new AutopilotService({
+        getProject: (id) => store.get(id),
+        updateProject: (id, input) => store.update(id, input),
+        onProjectUpdated: () => {},
+        monitor: {
+          getAllSnapshots: () => ({}),
+          pollProject: async () => {
+            throw new Error('unused');
+          },
+          applyWorkspaceAutopilot: () => {},
+        },
+        relay: {
+          isConnected: () => true,
+          listAccounts: async () => ({ ok: true, accounts: [], ownerUserId: null, error: null }),
+          getAutopilotEnv: async (pid, root) => {
+            calls.push(['get', pid, root]);
+            return {
+              ok: true,
+              canEdit: true,
+              entries: [{ name: 'TYPESAFE_API_KEY', secret: true, hasValue: true }],
+              error: null,
+            };
+          },
+          saveAutopilotEnv: async (pid, root, entries) => {
+            calls.push(['save', pid, root, entries]);
+            return { ok: true, canEdit: true, entries: [], error: null };
+          },
+          listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
+          startAutopilot: async () => ({ ok: false, error: 'unused' }),
+          stopAutopilot: async () => ({ ok: false, error: 'unused' }),
+          resumeAutopilot: async () => ({ ok: false, error: 'unused' }),
+          archiveAutopilotRun: async () => ({ ok: false, error: 'unused' }),
+        },
+        tasks: {
+          getSnapshot: (p) => ({
+            projectId: p.id,
+            collection: null,
+            configured: false,
+            config: null,
+            tasks: [],
+            fetchedAt: null,
+            syncing: false,
+            error: null,
+          }),
+        },
+      });
+
+      expect((await service.getEnv('missing')).ok).toBe(false);
+      expect((await service.getEnv(noRepo.id)).ok).toBe(false);
+
+      const snap = await service.getEnv(project.id);
+      expect(snap.ok).toBe(true);
+      expect(calls[0]).toEqual(['get', project.id, repoDir]);
+
+      // Invalid entries are rejected before touching the relay.
+      const invalid = await service.saveEnv({
+        projectId: project.id,
+        entries: [{ name: 'PATH', secret: false, value: '/bad' }],
+      });
+      expect(invalid.ok).toBe(false);
+      expect(calls).toHaveLength(1);
+
+      const saved = await service.saveEnv({
+        projectId: project.id,
+        entries: [
+          { name: ' TYPESAFE_API_KEY ', secret: true, keepExisting: true },
+          { name: 'APP_ENV', secret: false, value: 'staging' },
+        ],
+      });
+      expect(saved.ok).toBe(true);
+      expect(calls[1]).toEqual([
+        'save',
+        project.id,
+        repoDir,
+        [
+          { name: 'TYPESAFE_API_KEY', secret: true, keepExisting: true },
+          { name: 'APP_ENV', secret: false, value: 'staging' },
+        ],
+      ]);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+});
+

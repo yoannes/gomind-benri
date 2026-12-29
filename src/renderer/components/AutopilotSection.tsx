@@ -30,14 +30,11 @@ import './autopilot.css';
 
 function sourceBadge(configSnap: AutopilotConfigSnapshot | null) {
   if (!configSnap) return null;
-  if (configSnap.source === 'both') {
-    return <span className="badge badge-blue">Synced: Benri + Repo benri.yaml</span>;
+  if (configSnap.source === 'repo') {
+    return <span className="badge badge-blue">Repository benri.yaml</span>;
   }
   if (configSnap.source === 'benri') {
     return <span className="badge badge-amber">Saved in Benri</span>;
-  }
-  if (configSnap.source === 'repo') {
-    return <span className="badge badge-blue">Repository benri.yaml</span>;
   }
   return <span className="badge badge-gray">No benri.yaml yet</span>;
 }
@@ -59,53 +56,6 @@ function runStatusBadge(run: AutopilotRunInfo) {
     case 'cancelled':
       return <span className="badge badge-gray">Stopped</span>;
   }
-}
-
-function DriftBanner({
-  configSnap,
-  saving,
-  onResolve,
-}: {
-  configSnap: AutopilotConfigSnapshot;
-  saving: boolean;
-  onResolve: (source: 'repo' | 'benri') => void;
-}) {
-  if (!configSnap.drift) return null;
-  const repoCount = configSnap.repoConfig?.flows.length ?? 0;
-  const benriCount = configSnap.benriConfig?.flows.length ?? 0;
-  return (
-    <div className="banner banner-warn" style={{ marginBottom: 12 }}>
-      <div className="banner-body">
-        <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-        <div>
-          <div className="banner-title">Autopilot drift detected between Benri and repository</div>
-          <div className="banner-detail">
-            Benri saved copy has {benriCount} flow{benriCount === 1 ? '' : 's'} while{' '}
-            <span className="mono">{configSnap.repoPath ?? 'benri.yaml'}</span> has {repoCount}.
-            Choose which version to sync across both before editing.
-          </div>
-        </div>
-      </div>
-      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-        <button
-          type="button"
-          className="btn btn-sm btn-primary"
-          disabled={saving}
-          onClick={() => onResolve('repo')}
-        >
-          Load from repo
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={saving}
-          onClick={() => onResolve('benri')}
-        >
-          Keep Benri copy
-        </button>
-      </div>
-    </div>
-  );
 }
 
 function FlowStep({ step }: { step: AutopilotFlow['steps'][number] }) {
@@ -340,22 +290,13 @@ function RecentRuns({
 
 function AutopilotAlerts({
   configSnap,
-  saving,
   actionError,
-  actionNotice,
-  onResolveDrift,
 }: {
   configSnap: AutopilotConfigSnapshot | null;
-  saving: boolean;
   actionError: string | null;
-  actionNotice: string | null;
-  onResolveDrift: (preferred: 'repo' | 'benri') => void;
 }) {
   return (
     <>
-      {configSnap && (
-        <DriftBanner configSnap={configSnap} saving={saving} onResolve={onResolveDrift} />
-      )}
       {configSnap && !configSnap.ok && configSnap.error && (
         <div className="banner banner-warn" style={{ marginBottom: 12 }}>
           <div className="banner-body">
@@ -372,14 +313,6 @@ function AutopilotAlerts({
           <div className="banner-body">
             <AlertTriangle size={15} />
             <div className="banner-detail">{actionError}</div>
-          </div>
-        </div>
-      )}
-      {actionNotice && (
-        <div className="banner banner-warn" style={{ marginBottom: 12 }}>
-          <div className="banner-body">
-            <AlertTriangle size={15} />
-            <div className="banner-detail">{actionNotice}</div>
           </div>
         </div>
       )}
@@ -458,7 +391,6 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
   const { configSnap, loading, saving, reload, saveConfig } = autopilot;
   const [dialogState, setDialogState] = useState<{ flow: AutopilotFlow | null } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   if (activeTab !== 'autopilot') return null;
 
@@ -466,37 +398,18 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
   const flows = config?.flows ?? [];
   const runs = snapshot?.autopilotRuns ?? [];
   const choiceKey = autopilotChoiceKey(selectedProject, dashboard.selectedGomindUser?.id);
-  const mutationsDisabled = saving || Boolean(configSnap?.drift);
 
-  const handleSaveFlows = async (
-    nextConfig: AutopilotConfig,
-    opts?: { allowDriftOverwrite?: boolean }
-  ) => {
+  const handleSaveFlows = async (nextConfig: AutopilotConfig) => {
     if (!configSnap) return;
     setActionError(null);
-    setActionNotice(null);
     const res = await saveConfig({
       config: nextConfig,
       expectedBenriHash: configSnap.benriHash,
       expectedRepoHash: configSnap.repoHash,
-      allowDriftOverwrite: opts?.allowDriftOverwrite,
     });
     if (!res.ok) {
       setActionError(res.error);
-      return;
     }
-    if (res.warning) setActionNotice(res.warning);
-  };
-
-  const handleResolveDrift = (preferred: 'repo' | 'benri') => {
-    if (!configSnap) return;
-    const chosen: AutopilotConfig = (preferred === 'repo'
-      ? configSnap.repoConfig
-      : configSnap.benriConfig) ?? {
-      evaluator: { harness: 'claude' },
-      flows: [],
-    };
-    void handleSaveFlows(chosen, { allowDriftOverwrite: true });
   };
 
   const handleDuplicate = (flow: AutopilotFlow) => {
@@ -547,12 +460,8 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={loading || mutationsDisabled}
-            title={
-              configSnap?.drift
-                ? 'Resolve benri.yaml drift before creating a flow'
-                : 'Create a new Autopilot flow'
-            }
+            disabled={loading || saving}
+            title="Create a new Autopilot flow"
             onClick={openCreateDialog}
           >
             <Plus size={13} /> New flow
@@ -560,13 +469,7 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
         </div>
       </div>
 
-      <AutopilotAlerts
-        configSnap={configSnap}
-        saving={saving}
-        actionError={actionError}
-        actionNotice={actionNotice}
-        onResolveDrift={handleResolveDrift}
-      />
+      <AutopilotAlerts configSnap={configSnap} actionError={actionError} />
 
       <AutopilotFlowList
         loading={loading}
@@ -574,7 +477,7 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
         config={config}
         flows={flows}
         projectName={selectedProject.name}
-        disabled={mutationsDisabled}
+        disabled={saving}
         onCreate={openCreateDialog}
         onEdit={(flow) => setDialogState({ flow })}
         onDuplicate={handleDuplicate}
@@ -596,11 +499,7 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
           initialFlow={dialogState.flow}
           configSnap={configSnap}
           saving={saving}
-          onSave={async (req) => {
-            const res = await saveConfig(req);
-            if (res.ok && res.warning) setActionNotice(res.warning);
-            return res;
-          }}
+          onSave={saveConfig}
           onReloadConfig={reload}
           onClose={() => setDialogState((current) => (current === dialogState ? null : current))}
         />

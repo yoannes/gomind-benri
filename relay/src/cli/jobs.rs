@@ -187,7 +187,7 @@ impl Registry {
     }
 
     fn reserve(&mut self, scope: &Scope, launch: &Launch) -> Result<Lease> {
-        scope.active()?;
+        scope.active_job()?;
         if let Some(id) = &scope.parent_job {
             self.require_parent(scope, id)?;
         }
@@ -296,7 +296,7 @@ impl Lease {
         // A stop between reservation and spawn must prevent the launch.
         let _run = scope.lock_run()?;
         let mut reg = Registry::open(&root())?;
-        scope.active()?;
+        scope.active_job()?;
         if let Some(parent) = &scope.parent_job {
             reg.require_parent(scope, parent)?;
         }
