@@ -264,7 +264,7 @@ impl Coordinator<'_> {
         status: FileStatus,
         error: Option<String>,
     ) -> Result<(), String> {
-        let cleaned = error.and_then(|msg| reply::sanitize_text(&msg, 600));
+        let cleaned = error.and_then(|msg| reply::sanitize_text(&msg));
         self.record(|report| {
             if let Some(item) = report.files.iter_mut().find(|f| f.path == path) {
                 item.status = Some(status);
@@ -275,7 +275,7 @@ impl Coordinator<'_> {
     }
 
     fn set_file_no_violation(&self, path: &str, reason: Option<String>) -> Result<(), String> {
-        let cleaned = reason.and_then(|msg| reply::sanitize_text(&msg, 600));
+        let cleaned = reason.and_then(|msg| reply::sanitize_text(&msg));
         self.record(|report| {
             if let Some(item) = report.files.iter_mut().find(|f| f.path == path) {
                 item.status = Some(FileStatus::NoViolation);

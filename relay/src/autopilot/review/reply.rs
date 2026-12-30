@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 
 const MAX_RAW_BYTES: usize = 128 * 1024;
 const MAX_JSON_BYTES: usize = 16 * 1024;
-const MAX_NOTE_BYTES: usize = 400;
+const MAX_LABEL_BYTES: usize = 48;
 const DESCRIPTIVE_KEYS: [&str; 5] = ["reason", "summary", "message", "explanation", "note"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub(super) fn last_assistant_reply(
     extract_last_assistant_reply(&entries, after_entries, fallback)
 }
 
-pub(super) fn sanitize_text(raw: &str, max_bytes: usize) -> Option<String> {
+pub(super) fn sanitize_text(raw: &str) -> Option<String> {
     let mut cleaned = String::new();
     let mut prev_space = true;
     for ch in raw.chars() {
@@ -75,12 +75,19 @@ pub(super) fn sanitize_text(raw: &str, max_bytes: usize) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.len() <= max_bytes {
-        return Some(trimmed.to_owned());
+    Some(trimmed.to_owned())
+}
+
+fn sanitize_label(raw: &str) -> String {
+    let Some(cleaned) = sanitize_text(raw) else {
+        return "unknown".into();
+    };
+    if cleaned.len() <= MAX_LABEL_BYTES {
+        return cleaned;
     }
-    let limit = max_bytes.saturating_sub(3);
-    let end = trimmed.floor_char_boundary(limit);
-    Some(format!("{}…", trimmed[..end].trim_end()))
+    let limit = MAX_LABEL_BYTES.saturating_sub(3);
+    let end = cleaned.floor_char_boundary(limit);
+    format!("{}…", cleaned[..end].trim_end())
 }
 
 fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
@@ -182,7 +189,7 @@ fn validate_keys(map: &Map<String, Value>, status: &str, allow_paths: bool) -> R
             || (allow_paths && key == "paths")
             || DESCRIPTIVE_KEYS.contains(&key.as_str());
         if !allowed {
-            let label = sanitize_text(key, 48).unwrap_or_else(|| "unknown".into());
+            let label = sanitize_label(key);
             return Err(format!(
                 "unexpected field \"{label}\" for status \"{status}\""
             ));
@@ -204,7 +211,7 @@ fn extract_note(map: &Map<String, Value>) -> Result<Option<String>, String> {
             return Err(format!("field \"{key}\" must be a string"));
         };
         if note.is_none() {
-            note = sanitize_text(text, MAX_NOTE_BYTES);
+            note = sanitize_text(text);
         }
     }
     Ok(note)
@@ -239,7 +246,7 @@ fn decode_candidate(candidate: StatusCandidate) -> Result<Reply, String> {
             paths: extract_paths(&candidate.map)?,
         }),
         other => {
-            let label = sanitize_text(other, 48).unwrap_or_else(|| "unknown".into());
+            let label = sanitize_label(other);
             Err(format!("unsupported status \"{label}\""))
         }
     }
@@ -275,7 +282,7 @@ pub(super) fn parse(raw: &str) -> Result<Reply, String> {
         return decode_candidate(candidate);
     }
     if other.len() == 1 {
-        let label = sanitize_text(&other[0].status, 48).unwrap_or_else(|| "unknown".into());
+        let label = sanitize_label(&other[0].status);
         return Err(format!("unsupported status \"{label}\""));
     }
     Err("reply did not include a JSON status object".into())
@@ -384,6 +391,24 @@ mod tests {
         assert_eq!(
             extract_last_assistant_reply(&[], 0, Some(r#"{"status":"fixed"}"#)),
             r#"{"status":"fixed"}"#
+        );
+    }
+
+    #[test]
+    fn preserves_full_long_reasons_while_normalizing_whitespace() {
+        let reason = format!("Line one.\n\t{} Done.", "detail ".repeat(140));
+        let payload = serde_json::json!({
+            "status": "blocked",
+            "reason": reason,
+        })
+        .to_string();
+        assert!(payload.len() > 1000 && payload.len() < MAX_JSON_BYTES);
+        let expected = format!("Line one. {}Done.", "detail ".repeat(140));
+        assert_eq!(
+            parse(&payload),
+            Ok(Reply::Blocked {
+                reason: Some(expected)
+            })
         );
     }
 }

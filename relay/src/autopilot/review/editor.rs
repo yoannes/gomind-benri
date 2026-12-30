@@ -553,10 +553,7 @@ impl Coordinator<'_> {
                 return Ok(Some(err));
             }
             *commits += 1;
-            let cleaned_note = fix
-                .note
-                .as_deref()
-                .and_then(|msg| reply::sanitize_text(msg, 600));
+            let cleaned_note = fix.note.as_deref().and_then(reply::sanitize_text);
             self.record(|report| {
                 for file in &mut report.files {
                     if changes.contains(&file.path.as_str()) || file.path == fix.path {
