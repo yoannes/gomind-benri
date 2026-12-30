@@ -1,6 +1,7 @@
 import { Link2, Loader2, Play, RefreshCw, ShieldCheck, Workflow, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  type ActiveAutopilotStep,
   type AutopilotConfigSnapshot,
   type AutopilotDependencyLookupResult,
   type AutopilotFlow,
@@ -10,6 +11,8 @@ import {
   effectiveEvaluatorHarness,
   expandAutopilotArguments,
   hasTaskPlaceholders,
+  isReviewLoopBrokenBySkip,
+  selectActiveAutopilotSteps,
 } from '../../shared/autopilot';
 import { unresolvedDependencyNote } from '../../shared/task-status';
 import {
@@ -214,26 +217,67 @@ function initialStepDepsForFlow(
   return map;
 }
 
+function stepToggleLabel(step: AutopilotStep, displayNumber: number): string {
+  if (step.type === 'depend_on') {
+    return `Include step ${displayNumber}: ${step.label || 'Depend on workspace'}`;
+  }
+  if (step.type === 'code_review') {
+    return `Include step ${displayNumber}: Code review`;
+  }
+  return `Include step ${displayNumber}: ${step.skill}`;
+}
+
+function StepToggle({
+  checked,
+  disabled,
+  displayNumber,
+  label,
+  onToggle,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  displayNumber: number;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <label className="autopilot-step-check">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        aria-label={label}
+        onChange={onToggle}
+      />
+      <span className="autopilot-step-num">{displayNumber}</span>
+    </label>
+  );
+}
+
 function DependOnLaunchItem({
   step,
   displayNumber,
+  skipped,
   selectedDepIds,
   candidates,
   autoNotes,
   depLoading,
   depStatusHint,
   submitting,
+  onToggleSkip,
   onRefreshDeps,
   onDepsChange,
 }: {
   step: Extract<AutopilotStep, { type: 'depend_on' }>;
   displayNumber: number;
+  skipped: boolean;
   selectedDepIds: string[];
   candidates: WorkspaceInfo[];
   autoNotes: string[];
   depLoading: boolean;
   depStatusHint: string | null;
   submitting: boolean;
+  onToggleSkip: () => void;
   onRefreshDeps: () => void;
   onDepsChange: (ids: string[]) => void;
 }) {
@@ -243,16 +287,23 @@ function DependOnLaunchItem({
       : [];
   const isAuto = !step.workspace;
   return (
-    <div className="autopilot-invoke-step">
+    <div className={skipped ? 'autopilot-invoke-step is-skipped' : 'autopilot-invoke-step'}>
       <div className="autopilot-invoke-step-top">
-        <span className="autopilot-step-num">{displayNumber}</span>
+        <StepToggle
+          checked={!skipped}
+          disabled={submitting}
+          displayNumber={displayNumber}
+          label={stepToggleLabel(step, displayNumber)}
+          onToggle={onToggleSkip}
+        />
         <Link2 size={13} style={{ color: 'var(--amber)' }} />
-        <strong>Depend on workspace</strong>
+        <strong className="autopilot-step-title">Depend on workspace</strong>
         {step.label && <span className="badge badge-gray">{step.label}</span>}
-        {isAuto && selectedDepIds.length > 0 && (
+        {skipped && <span className="badge badge-gray">Skipped</span>}
+        {!skipped && isAuto && selectedDepIds.length > 0 && (
           <span className="badge badge-blue">Auto from GoMind</span>
         )}
-        {isAuto && (
+        {!skipped && isAuto && (
           <button
             type="button"
             className="btn btn-icon btn-sm"
@@ -266,16 +317,73 @@ function DependOnLaunchItem({
           </button>
         )}
       </div>
-      <WorkspaceDependencyPicker
-        selectedIds={selectedDepIds}
-        candidates={candidates}
-        disabled={submitting}
-        loading={isAuto && depLoading}
-        notes={isAuto ? autoNotes : pinnedNote}
-        statusHint={isAuto ? depStatusHint : null}
-        placeholder="Add workspace to wait for…"
-        onChange={onDepsChange}
-      />
+      {!skipped && (
+        <WorkspaceDependencyPicker
+          selectedIds={selectedDepIds}
+          candidates={candidates}
+          disabled={submitting}
+          loading={isAuto && depLoading}
+          notes={isAuto ? autoNotes : pinnedNote}
+          statusHint={isAuto ? depStatusHint : null}
+          placeholder="Add workspace to wait for…"
+          onChange={onDepsChange}
+        />
+      )}
+    </div>
+  );
+}
+
+function CodeReviewLaunchItem({
+  step,
+  displayNumber,
+  skipped,
+  roundsDowngraded,
+  accountLabel,
+  submitting,
+  onToggleSkip,
+}: {
+  step: Extract<AutopilotStep, { type: 'code_review' }>;
+  displayNumber: number;
+  skipped: boolean;
+  roundsDowngraded: boolean;
+  accountLabel: (provider: ProviderKind) => string;
+  submitting: boolean;
+  onToggleSkip: () => void;
+}) {
+  return (
+    <div className={skipped ? 'autopilot-invoke-step is-skipped' : 'autopilot-invoke-step'}>
+      <div className="autopilot-invoke-step-top">
+        <StepToggle
+          checked={!skipped}
+          disabled={submitting}
+          displayNumber={displayNumber}
+          label={stepToggleLabel(step, displayNumber)}
+          onToggle={onToggleSkip}
+        />
+        <strong className="autopilot-step-title">Code review</strong>
+        <span className="badge badge-gray">
+          {step.autoFix === false ? 'Review only' : 'Fix and commit locally'}
+        </span>
+        {skipped && <span className="badge badge-gray">Skipped</span>}
+        {step.autoFix !== false && (
+          <>
+            <ProviderIcon provider={step.harness} />
+            <span>{providerLabel(step.harness)}</span>
+            <span className="autopilot-account-pill">{accountLabel(step.harness)}</span>
+          </>
+        )}
+      </div>
+      {!skipped && (
+        <div className="autopilot-chain-sub">
+          Requires a clean branch. Sends matching source files and rules to TypeSafe Jev.
+          {step.baseBranch && ` Base branch ${step.baseBranch}.`}
+          {roundsDowngraded
+            ? ' Multi-round loop disabled for this run because an adjacent skill is skipped (runs once).'
+            : step.maxRounds && step.maxRounds > 1
+              ? ` Up to ${step.maxRounds} rounds including the adjacent repair and verification skills. Stops on success.`
+              : null}
+        </div>
+      )}
     </div>
   );
 }
@@ -283,6 +391,8 @@ function DependOnLaunchItem({
 function LaunchStepItem({
   step,
   displayNumber,
+  skipped,
+  roundsDowngraded,
   accountLabel,
   taskId,
   depBranch,
@@ -293,12 +403,15 @@ function LaunchStepItem({
   depLoading,
   depStatusHint,
   submitting,
+  onToggleSkip,
   onRefreshDeps,
   onOverrideChange,
   onDepsChange,
 }: {
   step: AutopilotStep;
   displayNumber: number;
+  skipped: boolean;
+  roundsDowngraded: boolean;
   accountLabel: (provider: ProviderKind) => string;
   taskId: string | null;
   depBranch: string | null;
@@ -309,6 +422,7 @@ function LaunchStepItem({
   depLoading: boolean;
   depStatusHint: string | null;
   submitting: boolean;
+  onToggleSkip: () => void;
   onRefreshDeps: () => void;
   onOverrideChange: (value: string) => void;
   onDepsChange: (ids: string[]) => void;
@@ -318,12 +432,14 @@ function LaunchStepItem({
       <DependOnLaunchItem
         step={step}
         displayNumber={displayNumber}
+        skipped={skipped}
         selectedDepIds={selectedDepIds}
         candidates={candidates}
         autoNotes={autoNotes}
         depLoading={depLoading}
         depStatusHint={depStatusHint}
         submitting={submitting}
+        onToggleSkip={onToggleSkip}
         onRefreshDeps={onRefreshDeps}
         onDepsChange={onDepsChange}
       />
@@ -331,47 +447,40 @@ function LaunchStepItem({
   }
   if (step.type === 'code_review') {
     return (
-      <div className="autopilot-invoke-step">
-        <div className="autopilot-invoke-step-top">
-          <span className="autopilot-step-num">{displayNumber}</span>
-          <strong>Code review</strong>
-          <span className="badge badge-gray">
-            {step.autoFix === false ? 'Review only' : 'Fix and commit locally'}
-          </span>
-          {step.autoFix !== false && (
-            <>
-              <ProviderIcon provider={step.harness} />
-              <span>{providerLabel(step.harness)}</span>
-              <span className="autopilot-account-pill">{accountLabel(step.harness)}</span>
-            </>
-          )}
-        </div>
-        <div className="autopilot-chain-sub">
-          Requires a clean branch. Sends matching source files and rules to TypeSafe Jev.
-          {step.baseBranch && ` Base branch ${step.baseBranch}.`}
-          {step.maxRounds && step.maxRounds > 1
-            ? ` Up to ${step.maxRounds} rounds including the adjacent repair and verification skills. Stops on success.`
-            : null}
-        </div>
-      </div>
+      <CodeReviewLaunchItem
+        step={step}
+        displayNumber={displayNumber}
+        skipped={skipped}
+        roundsDowngraded={roundsDowngraded}
+        accountLabel={accountLabel}
+        submitting={submitting}
+        onToggleSkip={onToggleSkip}
+      />
     );
   }
   const raw = override !== undefined ? override : (step.arguments ?? '');
   const expanded = expandAutopilotArguments(raw, taskId, depBranch);
-  const needsOverride = hasTaskPlaceholders(expanded);
+  const needsOverride = !skipped && hasTaskPlaceholders(expanded);
   return (
-    <div className="autopilot-invoke-step">
+    <div className={skipped ? 'autopilot-invoke-step is-skipped' : 'autopilot-invoke-step'}>
       <div className="autopilot-invoke-step-top">
-        <span className="autopilot-step-num">{displayNumber}</span>
+        <StepToggle
+          checked={!skipped}
+          disabled={submitting}
+          displayNumber={displayNumber}
+          label={stepToggleLabel(step, displayNumber)}
+          onToggle={onToggleSkip}
+        />
         <ProviderIcon provider={step.harness} />
         <strong>{providerLabel(step.harness)}</strong>
-        <span className="mono">{step.skill}</span>
+        <span className="mono autopilot-step-title">{step.skill}</span>
         {!needsOverride && expanded.trim() && (
           <span className="badge badge-gray mono">{expanded}</span>
         )}
+        {skipped && <span className="badge badge-gray">Skipped</span>}
         <span className="autopilot-account-pill">{accountLabel(step.harness)}</span>
       </div>
-      {step.expectedOutput && (
+      {!skipped && step.expectedOutput && (
         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
           Expected: {step.expectedOutput}
         </div>
@@ -479,6 +588,7 @@ function buildLaunchStartRequest(params: {
   hasExplicitDependOn: boolean;
   stepDeps: Record<number, string[]>;
   preWaitIds: string[];
+  skippedSteps: number[];
 }) {
   return {
     projectId: params.projectId,
@@ -490,6 +600,7 @@ function buildLaunchStartRequest(params: {
     stepDependencies: params.hasExplicitDependOn ? params.stepDeps : undefined,
     waitForWorkspaceIds:
       !params.hasExplicitDependOn && params.preWaitIds.length > 0 ? params.preWaitIds : undefined,
+    skipStepIndices: params.skippedSteps.length > 0 ? params.skippedSteps : undefined,
   };
 }
 
@@ -571,8 +682,35 @@ function isAutoDependStepVisible(
   return selectedDepIds.length > 0 || manualDependOnOpen || autoNotes.length > 0;
 }
 
+function stepKeySignature(step: AutopilotStep): string {
+  if (step.type === 'depend_on') {
+    return `depend_on:${step.workspace ?? ''}:${step.label ?? ''}`;
+  }
+  return `${step.harness}:${step.type === 'skill' ? step.skill : step.type}`;
+}
+
+function toggleSkippedIndex(prev: number[], stepIdx: number): number[] {
+  return prev.includes(stepIdx)
+    ? prev.filter((item) => item !== stepIdx)
+    : [...prev, stepIdx].sort((a, b) => a - b);
+}
+
+function startButtonLabel(
+  submitting: boolean,
+  enabledVisibleCount: number,
+  visibleStepCount: number
+): string {
+  if (submitting) return 'Starting…';
+  if (enabledVisibleCount < visibleStepCount) {
+    return `Start Autopilot (${enabledVisibleCount} of ${visibleStepCount})`;
+  }
+  return 'Start Autopilot';
+}
+
 function LaunchSequenceList({
   selectedFlow,
+  skippedSet,
+  hasActiveSkills,
   accountLabel,
   taskId,
   showPreWaitRow,
@@ -588,6 +726,7 @@ function LaunchSequenceList({
   submitting,
   hasWorkSteps,
   evaluatorHarness,
+  onToggleSkip,
   onRefreshDeps,
   onPreWaitChange,
   onPreWaitRemove,
@@ -595,6 +734,8 @@ function LaunchSequenceList({
   onDepsChange,
 }: {
   selectedFlow: AutopilotFlow;
+  skippedSet: ReadonlySet<number>;
+  hasActiveSkills: boolean;
   accountLabel: (provider: ProviderKind) => string;
   taskId: string | null;
   showPreWaitRow: boolean;
@@ -610,6 +751,7 @@ function LaunchSequenceList({
   submitting: boolean;
   hasWorkSteps: boolean;
   evaluatorHarness: ProviderKind;
+  onToggleSkip: (stepIdx: number) => void;
   onRefreshDeps: () => void;
   onPreWaitChange: (ids: string[]) => void;
   onPreWaitRemove: () => void;
@@ -636,10 +778,7 @@ function LaunchSequenceList({
         />
       )}
       {selectedFlow.steps.map((step, stepIdx) => {
-        const sig =
-          step.type === 'depend_on'
-            ? `depend_on:${step.workspace ?? ''}:${step.label ?? ''}`
-            : `${step.harness}:${step.type === 'skill' ? step.skill : step.type}`;
+        const sig = stepKeySignature(step);
         const count = (seen.get(sig) ?? 0) + 1;
         seen.set(sig, count);
         const chosen = stepDeps[stepIdx] ?? [];
@@ -647,7 +786,8 @@ function LaunchSequenceList({
           return null;
         }
         visibleNum += 1;
-        if (step.type === 'depend_on') {
+        const skipped = skippedSet.has(stepIdx);
+        if (!skipped && step.type === 'depend_on') {
           runningDepBranch = firstBranchFor(chosen, candidates) ?? runningDepBranch;
         }
         return (
@@ -655,6 +795,10 @@ function LaunchSequenceList({
             key={`${selectedFlow.id}:${sig}:${count}`}
             step={step}
             displayNumber={visibleNum}
+            skipped={skipped}
+            roundsDowngraded={
+              !skipped && isReviewLoopBrokenBySkip(selectedFlow.steps, stepIdx, skippedSet)
+            }
             accountLabel={accountLabel}
             taskId={taskId}
             depBranch={runningDepBranch}
@@ -665,13 +809,14 @@ function LaunchSequenceList({
             depLoading={depLoading}
             depStatusHint={depStatusHint}
             submitting={submitting}
+            onToggleSkip={() => onToggleSkip(stepIdx)}
             onRefreshDeps={onRefreshDeps}
             onOverrideChange={(value) => onOverrideChange(stepIdx, value)}
             onDepsChange={(ids) => onDepsChange(stepIdx, ids)}
           />
         );
       })}
-      {selectedFlow.steps.some((step) => step.type === 'skill') && (
+      {hasActiveSkills && (
         <div className="autopilot-invoke-step">
           <div className="autopilot-invoke-step-top">
             <ShieldCheck size={14} style={{ color: 'var(--accent-hover)' }} />
@@ -802,15 +947,39 @@ function AddPreWaitBar({
   );
 }
 
-function computeFlowLaunchFlags(
-  flow: AutopilotFlow,
-  stepDeps: Record<number, string[]>,
-  manualDependOnOpen: boolean,
-  preWaitOpen: boolean,
-  notes: string[],
-  overrides: Record<number, string>,
-  taskId: string | null
-) {
+function hasAnyRunnableStep(params: {
+  activeSteps: ActiveAutopilotStep[];
+  hasExplicitDependOn: boolean;
+  hasWorkSteps: boolean;
+  preWaitOpen: boolean;
+  preWaitIds: string[];
+  stepDeps: Record<number, string[]>;
+}): boolean {
+  if (params.activeSteps.some((entry) => entry.step.type !== 'depend_on')) return true;
+  if (!params.hasExplicitDependOn && params.preWaitOpen && params.preWaitIds.length > 0) {
+    return true;
+  }
+  return params.activeSteps.some(
+    (entry) =>
+      entry.step.type === 'depend_on' &&
+      (!params.hasWorkSteps || (params.stepDeps[entry.stepIndex]?.length ?? 0) > 0)
+  );
+}
+
+function computeFlowLaunchFlags(params: {
+  flow: AutopilotFlow;
+  activeSteps: ActiveAutopilotStep[];
+  skippedSet: ReadonlySet<number>;
+  stepDeps: Record<number, string[]>;
+  manualDependOnOpen: boolean;
+  preWaitOpen: boolean;
+  preWaitIds: string[];
+  notes: string[];
+  overrides: Record<number, string>;
+  taskId: string | null;
+}) {
+  const { flow, activeSteps, skippedSet, stepDeps, manualDependOnOpen, preWaitOpen, preWaitIds } =
+    params;
   const hasExplicitDependOn = flow.steps.some((step) => step.type === 'depend_on');
   const hasWorkSteps = flow.steps.some((step) => step.type !== 'depend_on');
   const hasHiddenAutoDependOn =
@@ -818,16 +987,47 @@ function computeFlowLaunchFlags(
     flow.steps.some(
       (step, idx) =>
         step.type === 'depend_on' &&
-        !isAutoDependStepVisible(step, stepDeps[idx] ?? [], manualDependOnOpen, notes)
+        !isAutoDependStepVisible(step, stepDeps[idx] ?? [], manualDependOnOpen, params.notes)
     );
   const showAddDependBar =
     (!hasExplicitDependOn && !preWaitOpen) || (hasExplicitDependOn && hasHiddenAutoDependOn);
-  const hasMissingTaskArgs = flow.steps.some((step, idx) => {
+  const hasMissingTaskArgs = activeSteps.some(({ step, stepIndex }) => {
     if (step.type !== 'skill') return false;
-    const raw = overrides[idx] !== undefined ? overrides[idx] : (step.arguments ?? '');
-    return hasTaskPlaceholders(expandAutopilotArguments(raw, taskId));
+    const raw =
+      params.overrides[stepIndex] !== undefined
+        ? params.overrides[stepIndex]
+        : (step.arguments ?? '');
+    return hasTaskPlaceholders(expandAutopilotArguments(raw, params.taskId));
   });
-  return { hasExplicitDependOn, hasWorkSteps, showAddDependBar, hasMissingTaskArgs };
+  let visibleStepCount = 0;
+  let enabledVisibleCount = 0;
+  flow.steps.forEach((step, idx) => {
+    if (
+      hasWorkSteps &&
+      !isAutoDependStepVisible(step, stepDeps[idx] ?? [], manualDependOnOpen, params.notes)
+    ) {
+      return;
+    }
+    visibleStepCount += 1;
+    if (!skippedSet.has(idx)) enabledVisibleCount += 1;
+  });
+  const hasRunnableSteps = hasAnyRunnableStep({
+    activeSteps,
+    hasExplicitDependOn,
+    hasWorkSteps,
+    preWaitOpen,
+    preWaitIds,
+    stepDeps,
+  });
+  return {
+    hasExplicitDependOn,
+    hasWorkSteps,
+    showAddDependBar,
+    hasMissingTaskArgs,
+    visibleStepCount,
+    enabledVisibleCount,
+    hasRunnableSteps,
+  };
 }
 
 export function AutopilotLaunchForm({
@@ -861,6 +1061,7 @@ export function AutopilotLaunchForm({
   const [serverDefaults, setServerDefaults] = useState<ProviderKind[]>([]);
   const [context, setContext] = useState('');
   const [overrides, setOverrides] = useState<Record<number, string>>({});
+  const [skippedSteps, setSkippedSteps] = useState<number[]>([]);
   const [stepDeps, setStepDeps] = useState<Record<number, string[]>>(() =>
     initialStepDepsForFlow(flows[0] ?? null, liveDeps.workspaceIds, candidates)
   );
@@ -894,7 +1095,13 @@ export function AutopilotLaunchForm({
   }
 
   const evaluatorHarness = effectiveEvaluatorHarness(config, selectedFlow);
-  const accountChoices = autopilotProviders(selectedFlow, evaluatorHarness)
+  const skippedSet = new Set(skippedSteps);
+  const activeSteps = selectActiveAutopilotSteps(selectedFlow.steps, skippedSet);
+  const activeFlowSteps = activeSteps.map((entry) => entry.step);
+  const accountChoices = autopilotProviders(
+    { ...selectedFlow, steps: activeFlowSteps },
+    evaluatorHarness
+  )
     .filter((provider) => !project.sharedRelay && project[`${provider}AccountId`])
     .map((provider) => ({ provider, label: accountDisplay(project, provider) }));
   const serverDefaultProviders = serverDefaults.filter((provider) =>
@@ -905,20 +1112,35 @@ export function AutopilotLaunchForm({
       ? 'Server default'
       : accountDisplay(project, provider);
   const taskId = task?.id ?? null;
-  const { hasExplicitDependOn, hasWorkSteps, showAddDependBar, hasMissingTaskArgs } =
-    computeFlowLaunchFlags(
-      selectedFlow,
-      stepDeps,
-      manualDependOnOpen,
-      preWaitOpen,
-      liveDeps.notes,
-      overrides,
-      taskId
-    );
+  const {
+    hasExplicitDependOn,
+    hasWorkSteps,
+    showAddDependBar,
+    hasMissingTaskArgs,
+    visibleStepCount,
+    enabledVisibleCount,
+    hasRunnableSteps,
+  } = computeFlowLaunchFlags({
+    flow: selectedFlow,
+    activeSteps,
+    skippedSet,
+    stepDeps,
+    manualDependOnOpen,
+    preWaitOpen,
+    preWaitIds,
+    notes: liveDeps.notes,
+    overrides,
+    taskId,
+  });
+
+  const handleToggleSkip = (stepIdx: number) => {
+    setSkippedSteps((prev) => toggleSkippedIndex(prev, stepIdx));
+    setError(null);
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting || hasMissingTaskArgs) return;
+    if (submitting || hasMissingTaskArgs || !hasRunnableSteps) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -932,6 +1154,7 @@ export function AutopilotLaunchForm({
         hasExplicitDependOn,
         stepDeps,
         preWaitIds: preWaitOpen ? preWaitIds : [],
+        skippedSteps,
       });
       const res = await window.benri.startAutopilot(payload);
       if (!res.ok) setError(res.error);
@@ -942,6 +1165,8 @@ export function AutopilotLaunchForm({
       setSubmitting(false);
     }
   };
+
+  const startLabel = startButtonLabel(submitting, enabledVisibleCount, visibleStepCount);
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)}>
@@ -958,6 +1183,7 @@ export function AutopilotLaunchForm({
             setFlowId(e.target.value);
             setServerDefaults([]);
             setOverrides({});
+            setSkippedSteps([]);
             setStepDeps(initialStepDepsForFlow(nextFlow, liveDeps.workspaceIds, candidates));
             setError(null);
           }}
@@ -984,6 +1210,8 @@ export function AutopilotLaunchForm({
         <span className="field-label">Execution sequence (server-side relay)</span>
         <LaunchSequenceList
           selectedFlow={selectedFlow}
+          skippedSet={skippedSet}
+          hasActiveSkills={activeFlowSteps.some((step) => step.type === 'skill')}
           accountLabel={accountLabel}
           taskId={taskId}
           showPreWaitRow={!hasExplicitDependOn && preWaitOpen}
@@ -999,6 +1227,7 @@ export function AutopilotLaunchForm({
           submitting={submitting}
           hasWorkSteps={hasWorkSteps}
           evaluatorHarness={evaluatorHarness}
+          onToggleSkip={handleToggleSkip}
           onRefreshDeps={() => {
             userEditedDeps.current = false;
             liveDeps.refresh();
@@ -1064,10 +1293,11 @@ export function AutopilotLaunchForm({
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={submitting || hasMissingTaskArgs}
+          disabled={submitting || hasMissingTaskArgs || !hasRunnableSteps}
+          title={!hasRunnableSteps ? 'Select at least one step to run' : undefined}
         >
           {submitting ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
-          {submitting ? 'Starting…' : 'Start Autopilot'}
+          {startLabel}
         </button>
       </footer>
     </form>

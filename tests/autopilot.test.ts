@@ -33,7 +33,9 @@ import {
   expandAutopilotArguments,
   hasTaskPlaceholders,
   isReservedAutopilotEnvName,
+  isReviewLoopBrokenBySkip,
   parseAutopilotYaml,
+  selectActiveAutopilotSteps,
   slugifyFlowId,
   updateAutopilotInYaml,
   validAutopilotEnvName,
@@ -1200,5 +1202,204 @@ describe('Dirty code review recovery state', () => {
     expect(
       isStaleReviewHeadFailure({ ...run.steps[1], error: 'Tests failed.' }, run.steps[0])
     ).toBe(false);
+  });
+});
+
+describe('Autopilot skipped steps at launch', () => {
+  it('downgrades multi-round code review only when an adjacent skill is skipped', () => {
+    const steps: AutopilotConfig['flows'][number]['steps'] = [
+      { type: 'skill', harness: 'claude', skill: 'rebase' },
+      { type: 'skill', harness: 'claude', skill: 'coverage' },
+      { type: 'code_review', harness: 'claude', maxRounds: 3 },
+      { type: 'skill', harness: 'claude', skill: 'tests' },
+      { type: 'skill', harness: 'claude', skill: 'ship' },
+    ];
+
+    // Skipping the trailing ship step keeps the 3-step review loop intact.
+    const withoutShip = selectActiveAutopilotSteps(steps, new Set([4]));
+    expect(withoutShip.map((item) => item.stepIndex)).toEqual([0, 1, 2, 3]);
+    expect(isReviewLoopBrokenBySkip(steps, 2, new Set([4]))).toBe(false);
+    expect(withoutShip[2]).toMatchObject({
+      stepIndex: 2,
+      roundsDowngraded: false,
+      step: { type: 'code_review', maxRounds: 3 },
+    });
+
+    // Skipping the verification skill breaks the loop so ship never becomes the verifier.
+    const withoutTests = selectActiveAutopilotSteps(steps, new Set([3]));
+    expect(withoutTests.map((item) => item.stepIndex)).toEqual([0, 1, 2, 4]);
+    expect(isReviewLoopBrokenBySkip(steps, 2, new Set([3]))).toBe(true);
+    expect(withoutTests[2]).toMatchObject({
+      stepIndex: 2,
+      roundsDowngraded: true,
+      step: { type: 'code_review', maxRounds: 1 },
+    });
+
+    // Skipping the repair skill also downgrades maxRounds to 1.
+    const withoutRepair = selectActiveAutopilotSteps(steps, new Set([1]));
+    expect(isReviewLoopBrokenBySkip(steps, 2, new Set([1]))).toBe(true);
+    expect(withoutRepair[1]).toMatchObject({
+      stepIndex: 2,
+      roundsDowngraded: true,
+      step: { type: 'code_review', maxRounds: 1 },
+    });
+  });
+
+  it('filters skipped steps in AutopilotService.startRun and validates skipStepIndices', async () => {
+    const config: AutopilotConfig = {
+      evaluator: { harness: 'claude' },
+      flows: [
+        {
+          id: 'review',
+          name: 'Review',
+          steps: [
+            { type: 'skill', harness: 'claude', skill: 'rebase', arguments: '{id_lower}' },
+            { type: 'skill', harness: 'codex', skill: 'tests' },
+            { type: 'skill', harness: 'claude', skill: 'ship' },
+          ],
+        },
+      ],
+    };
+    const yaml = updateAutopilotInYaml('version: 1\n', config);
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-autopilot-skip-'));
+    try {
+      const store = new ProjectStore(path.join(base, 'store'));
+      const repoDir = path.join(base, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      mockTestHost();
+      const project = store.add({
+        name: 'Demo',
+        connectionType: 'ssh',
+        serverAddress: 'localhost',
+        repositoryPath: repoDir,
+        pollIntervalSec: 10,
+        workflowYaml: yaml,
+        codexAccountId: 'unavailable-codex',
+      });
+      const captured: unknown[] = [];
+      const ws = {
+        id: 'ws-1',
+        name: 'go-157',
+        kind: 'git-worktree' as const,
+        repoId: 'r1',
+        repoName: 'demo',
+        branch: 'go-157',
+        path: path.join(base, 'wt-157'),
+        host: null,
+        workspaceStatus: null,
+        comment: null,
+        unread: false,
+        prNumber: null,
+        issueRef: null,
+        isActive: false,
+        isMainWorktree: false,
+        lastActivityAt: null,
+        terminals: [],
+        agents: [],
+        ports: [],
+        linkedContainerIds: [],
+      };
+      const service = new AutopilotService({
+        getProject: (id) => store.get(id),
+        updateProject: (id, input) => store.update(id, input),
+        onProjectUpdated: () => {},
+        monitor: {
+          getAllSnapshots: () => ({
+            [project.id]: {
+              projectId: project.id,
+              connected: true,
+              fetchedAt: new Date().toISOString(),
+              containerRuntime: { available: false, runtime: null, error: null },
+              workspaces: [ws],
+              orphanTerminals: [],
+              containers: [],
+              error: null,
+            },
+          }),
+          pollProject: async () => {
+            throw new Error('unused');
+          },
+          applyWorkspaceAutopilot: () => {},
+        },
+        relay: {
+          isConnected: () => true,
+          listAccounts: async () => ({ ok: true, accounts: [], ownerUserId: null, error: null }),
+          getAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
+          saveAutopilotEnv: async () => ({ ok: true, canEdit: true, entries: [], error: null }),
+          listAutopilotRuns: async () => ({ ok: true, runs: [], error: null }),
+          startAutopilot: async (params) => {
+            captured.push(params);
+            return {
+              ok: true,
+              run: {
+                runId: 'benri-auto-12345678',
+                flowId: params.flowId,
+                flowName: params.flowName,
+                worktreePath: params.worktreePath,
+                ownerUserId: null,
+                readOnly: false,
+                archived: false,
+                status: 'running',
+                currentStepIndex: 0,
+                context: null,
+                error: null,
+                steps: [],
+                createdAt: 1,
+                updatedAt: 1,
+              },
+            };
+          },
+          stopAutopilot: async () => ({ ok: true }),
+          resumeAutopilot: async () => ({ ok: true }),
+          archiveAutopilotRun: async () => ({ ok: true }),
+        },
+        tasks: {
+          getSnapshot: (p) => ({
+            projectId: p.id,
+            collection: 'tasks',
+            configured: true,
+            config: null,
+            tasks: [],
+            fetchedAt: null,
+            syncing: false,
+            error: null,
+          }),
+        },
+      });
+
+      // Skipping step 0 (unresolved {id_lower}) and step 1 (unavailable Codex account) lets step 2 launch cleanly.
+      const started = await service.startRun({
+        projectId: project.id,
+        workspaceId: ws.id,
+        flowId: 'review',
+        skipStepIndices: [0, 1],
+      });
+      expect(started.ok).toBe(true);
+      expect(captured[0]).toMatchObject({
+        steps: [{ stepType: 'skill', harness: 'claude', skill: 'ship', arguments: '' }],
+      });
+
+      // Skipping every step is rejected.
+      const allSkipped = await service.startRun({
+        projectId: project.id,
+        workspaceId: ws.id,
+        flowId: 'review',
+        skipStepIndices: [0, 1, 2],
+      });
+      expect(allSkipped).toEqual({ ok: false, error: 'Select at least one step to run.' });
+
+      // Invalid, duplicate, or out-of-range skip indices are rejected.
+      for (const bad of [[-1], [3], [1, 1], [1.5]]) {
+        const res = await service.startRun({
+          projectId: project.id,
+          workspaceId: ws.id,
+          flowId: 'review',
+          skipStepIndices: bad,
+        });
+        expect(res).toEqual({ ok: false, error: 'Invalid skipped step selection.' });
+      }
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
   });
 });

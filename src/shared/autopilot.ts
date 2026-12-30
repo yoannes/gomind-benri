@@ -228,6 +228,7 @@ export interface AutopilotStartRequest {
   argumentOverrides?: Record<number, string>;
   stepDependencies?: Record<number, string[]>;
   waitForWorkspaceIds?: string[];
+  skipStepIndices?: number[];
 }
 
 export type AutopilotStartResult =
@@ -421,6 +422,40 @@ export function effectiveEvaluatorHarness(
   flow: Pick<AutopilotFlow, 'evaluator'>
 ): ProviderKind {
   return flow.evaluator?.harness ?? config.evaluator.harness;
+}
+
+export interface ActiveAutopilotStep {
+  stepIndex: number;
+  step: AutopilotStep;
+  roundsDowngraded: boolean;
+}
+
+export function isReviewLoopBrokenBySkip(
+  steps: AutopilotStep[],
+  stepIndex: number,
+  skipped: ReadonlySet<number>
+): boolean {
+  const step = steps[stepIndex];
+  if (step?.type !== 'code_review' || (step.maxRounds ?? 1) <= 1) return false;
+  return skipped.has(stepIndex - 1) || skipped.has(stepIndex + 1);
+}
+
+export function selectActiveAutopilotSteps(
+  steps: AutopilotStep[],
+  skipped: ReadonlySet<number>
+): ActiveAutopilotStep[] {
+  const active: ActiveAutopilotStep[] = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    if (skipped.has(i)) continue;
+    const step = steps[i];
+    const roundsDowngraded = isReviewLoopBrokenBySkip(steps, i, skipped);
+    active.push({
+      stepIndex: i,
+      step: roundsDowngraded && step.type === 'code_review' ? { ...step, maxRounds: 1 } : step,
+      roundsDowngraded,
+    });
+  }
+  return active;
 }
 
 export function autopilotProviders(flow: AutopilotFlow, evaluator: ProviderKind): ProviderKind[] {

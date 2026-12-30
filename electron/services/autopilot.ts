@@ -1,4 +1,5 @@
 import {
+  type ActiveAutopilotStep,
   type AutopilotActionResult,
   type AutopilotCatalogResult,
   type AutopilotConfig,
@@ -21,6 +22,7 @@ import {
   expandAutopilotArguments,
   hasTaskPlaceholders,
   parseAutopilotYaml,
+  selectActiveAutopilotSteps,
   updateAutopilotInYaml,
   validateAutopilotConfig,
   validateAutopilotEnvEntries,
@@ -47,8 +49,58 @@ import { hashWorkflowYaml, readRepoWorkflow, writeRepoWorkflow } from './workflo
 
 const MAX_CONTEXT_LENGTH = 8192;
 
+function selectStepsForStart(
+  flowSteps: AutopilotConfig['flows'][number]['steps'],
+  request: AutopilotStartRequest
+):
+  | {
+      ok: true;
+      activeSteps: ActiveAutopilotStep[];
+      activeFlowSteps: AutopilotStep[];
+      hasWorkSteps: boolean;
+    }
+  | { ok: false; error: string } {
+  const parsedSkipped = parseSkipStepIndices(request.skipStepIndices, flowSteps.length);
+  if (!parsedSkipped.ok) return parsedSkipped;
+  const activeSteps = selectActiveAutopilotSteps(flowSteps, parsedSkipped.skipped);
+  const activeFlowSteps = activeSteps.map((entry) => entry.step);
+  if (activeFlowSteps.length === 0 && !request.waitForWorkspaceIds?.length) {
+    return { ok: false, error: 'Select at least one step to run.' };
+  }
+  return {
+    ok: true,
+    activeSteps,
+    activeFlowSteps,
+    hasWorkSteps: flowSteps.some((step) => step.type !== 'depend_on'),
+  };
+}
+
 function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function parseSkipStepIndices(
+  raw: unknown,
+  stepCount: number
+): { ok: true; skipped: Set<number> } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, skipped: new Set() };
+  if (!Array.isArray(raw) || raw.length > stepCount) {
+    return { ok: false, error: 'Invalid skipped step selection.' };
+  }
+  const skipped = new Set<number>();
+  for (const value of raw) {
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      value < 0 ||
+      value >= stepCount ||
+      skipped.has(value)
+    ) {
+      return { ok: false, error: 'Invalid skipped step selection.' };
+    }
+    skipped.add(value);
+  }
+  return { ok: true, skipped };
 }
 
 function projectToInput(project: ProjectConfig, workflowYaml: string): ProjectInput {
@@ -692,7 +744,8 @@ export class AutopilotService {
     project: ProjectConfig,
     workspace: ProjectSnapshot['workspaces'][number],
     workspaces: ProjectSnapshot['workspaces'],
-    steps: AutopilotConfig['flows'][number]['steps'],
+    activeSteps: ActiveAutopilotStep[],
+    hasWorkSteps: boolean,
     evaluatorHarness: ProviderKind,
     taskId: string | null,
     request: AutopilotStartRequest
@@ -713,14 +766,13 @@ export class AutopilotService {
     let latestDepBranch = preWait.depBranch;
     if (preWait.step) resolvedSteps.push(preWait.step);
 
-    const hasWorkSteps = steps.some((step) => step.type !== 'depend_on');
-    for (let i = 0; i < steps.length; i += 1) {
+    for (const entry of activeSteps) {
       const next = this.resolveSinglePlanStep({
         project,
         workspaceId: workspace.id,
         workspaces,
-        step: steps[i],
-        stepIndex: i,
+        step: entry.step,
+        stepIndex: entry.stepIndex,
         evaluatorHarness,
         taskId,
         latestDepBranch,
@@ -730,6 +782,9 @@ export class AutopilotService {
       if (!next.ok) return next;
       latestDepBranch = next.nextDepBranch;
       if (next.step) resolvedSteps.push(next.step);
+    }
+    if (resolvedSteps.length === 0) {
+      return { ok: false, error: 'Select at least one step to run.' };
     }
     return { ok: true, steps: resolvedSteps };
   }
@@ -773,6 +828,38 @@ export class AutopilotService {
     }
   }
 
+  private async prepareStartResources(params: {
+    project: ProjectConfig;
+    repoRoot: string;
+    workspace: ProjectSnapshot['workspaces'][number];
+    workflowYaml: string | null;
+    flow: AutopilotConfig['flows'][number];
+    activeFlowSteps: AutopilotStep[];
+    evaluatorHarness: ProviderKind;
+    serverDefaultProviders: ProviderKind[] | undefined;
+  }): Promise<
+    | { ok: true; accounts: Partial<Record<ProviderKind, string>>; review?: ReviewScope }
+    | { ok: false; error: string }
+  > {
+    try {
+      const review = params.activeFlowSteps.some((step) => step.type === 'code_review')
+        ? await reviewScope(params.project, params.repoRoot, params.workspace, params.workflowYaml)
+        : undefined;
+      const accounts = await resolveAutopilotAccounts(
+        params.project,
+        autopilotProviders(
+          { ...params.flow, steps: params.activeFlowSteps },
+          params.evaluatorHarness
+        ),
+        this.relay,
+        params.serverDefaultProviders
+      );
+      return { ok: true, accounts, review };
+    } catch (err) {
+      return { ok: false, error: errMessage(err) };
+    }
+  }
+
   async startRun(request: AutopilotStartRequest): Promise<AutopilotStartResult> {
     const target = this.validateStartTarget(request);
     if (!target.ok) return target;
@@ -794,34 +881,31 @@ export class AutopilotService {
       return { ok: false, error: 'This project has no root repository path configured.' };
     }
 
+    const selected = selectStepsForStart(flow.steps, request);
+    if (!selected.ok) return selected;
+    const { activeSteps, activeFlowSteps, hasWorkSteps } = selected;
+
     const evaluatorHarness = effectiveEvaluatorHarness(configSnap.config, flow);
-    let accounts: Partial<Record<ProviderKind, string>>;
-    let review: ReviewScope | undefined;
-    try {
-      if (flow.steps.some((step) => step.type === 'code_review')) {
-        review = await reviewScope(
-          project,
-          repoRoot,
-          workspace,
-          chooseWorkflowYaml(benriYaml, repoYaml)?.yaml ?? null
-        );
-      }
-      accounts = await resolveAutopilotAccounts(
-        project,
-        autopilotProviders(flow, evaluatorHarness),
-        this.relay,
-        request.serverDefaultProviders
-      );
-    } catch (err) {
-      return { ok: false, error: errMessage(err) };
-    }
+    const resources = await this.prepareStartResources({
+      project,
+      repoRoot,
+      workspace,
+      workflowYaml: chooseWorkflowYaml(benriYaml, repoYaml)?.yaml ?? null,
+      flow,
+      activeFlowSteps,
+      evaluatorHarness,
+      serverDefaultProviders: request.serverDefaultProviders,
+    });
+    if (!resources.ok) return resources;
+    const { accounts, review } = resources;
 
     const taskId = this.linkedTaskId(project, workspace);
     const built = this.buildResolvedSteps(
       project,
       workspace,
       workspaces,
-      flow.steps,
+      activeSteps,
+      hasWorkSteps,
       evaluatorHarness,
       taskId,
       request
