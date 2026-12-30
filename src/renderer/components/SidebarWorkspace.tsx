@@ -12,7 +12,12 @@ import {
   Workflow,
 } from 'lucide-react';
 import { type AgentState, providerLabel, type WorkspaceInfo } from '../../shared/types';
-import { type SessionRow, sessionAgent, workspaceSessions } from '../workspace-sessions';
+import {
+  type SessionRow,
+  sessionAgent,
+  sessionRow,
+  workspaceSessions,
+} from '../workspace-sessions';
 import { ProviderIcon } from './ProviderIcon';
 
 interface Props {
@@ -93,8 +98,23 @@ function activityAge(timestamp: string | null | undefined, nowMs: number) {
   return `${Math.floor(minutes / 1440)}d`;
 }
 
-function workspaceAgents(sessions: SessionRow[]) {
-  return sessions
+function activeAutopilotAgents(workspace: WorkspaceInfo): SessionRow[] {
+  const run = workspace.autopilot;
+  if (run && !run.archived && run.status === 'running') return [];
+  return workspace.agents
+    .filter(
+      (agent) =>
+        Boolean(agent.autopilot) &&
+        !agent.archived &&
+        !agent.projectChat &&
+        Boolean(agent.sessionId) &&
+        Boolean(activity[agent.state])
+    )
+    .map((agent) => sessionRow(agent, workspace.name, workspace.id));
+}
+
+function workspaceAgents(workspace: WorkspaceInfo, sessions: SessionRow[]) {
+  return [...sessions, ...activeAutopilotAgents(workspace)]
     .map(sessionAgent)
     .filter((agent) => agent !== null)
     .map((agent) => {
@@ -153,12 +173,10 @@ function resolveSidebarStatus(
   if (removing) {
     return { icon: LoaderCircle, label: 'Removing workspace', state: 'removing' as const };
   }
-  const autopilotStatus = resolveAutopilotSidebarStatus(workspace);
-  if (autopilotStatus?.state === 'blocked') return autopilotStatus;
   if (agents[0]?.status) {
     return { icon: agents[0].status.icon, label: agents[0].status.label, state: agents[0].state };
   }
-  return autopilotStatus;
+  return resolveAutopilotSidebarStatus(workspace);
 }
 
 function AutopilotSidebarBadge({ workspace }: { workspace: WorkspaceInfo }) {
@@ -303,7 +321,7 @@ export function SidebarWorkspace({
   }
   const sessions = workspaceSessions(workspace);
   const { count, icon: SessionIcon, label } = sessionCount(sessions);
-  const agents = workspaceAgents(sessions);
+  const agents = workspaceAgents(workspace, sessions);
   const status = resolveSidebarStatus(workspace, agents, removing);
   const age = activityAge(workspace.lastActivityAt, nowMs);
   const parentLabel = parentContext(parentId, parentTitle);

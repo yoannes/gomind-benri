@@ -289,3 +289,73 @@ it('highlights relay updates in the sidebar card and project actions menu', () =
   ]);
   expect(labels('.project-menu[aria-label="Studio"] > button.project-relay-action')).toEqual([]);
 });
+
+it('shows working sidebar feedback for an active autopilot editor chat even when the run failed', () => {
+  const makeRun = (status: 'failed' | 'running') => ({
+    runId: 'benri-auto-1',
+    flowId: 'review',
+    flowName: 'Review',
+    worktreePath: '/demo/atlas-preview',
+    worktreeId: 'git:/demo/atlas-preview',
+    ownerUserId: null,
+    readOnly: false,
+    archived: false,
+    status,
+    currentStepIndex: 2,
+    context: null,
+    error: status === 'failed' ? 'Code review stopped' : null,
+    steps: [],
+    createdAt: 1,
+    updatedAt: 2,
+  });
+  const editorTag = {
+    runId: 'benri-auto-1',
+    flowId: 'review',
+    stepIndex: 2,
+    attempt: 1,
+    role: 'step' as const,
+  };
+  const atlas = snapshot('atlas');
+  const feature = atlas.workspaces[1];
+  feature.autopilot = makeRun('failed');
+  feature.agents = [
+    relayAgent({ sessionId: 'ag-1', agentType: 'antigravity', state: 'done' }),
+    {
+      ...relayAgent({ sessionId: 'editor-1', agentType: 'claude', state: 'working' }),
+      autopilot: editorTag,
+    },
+  ];
+  const featureRow = 'ul[aria-label="Workspaces in Atlas"] li:nth-child(2) button';
+  const workingLabels = sidebar({ atlas });
+  expect(workingLabels(`${featureRow} .sidebar-workspace-status`, 'data-state')).toEqual([
+    'working',
+  ]);
+  expect(workingLabels(`${featureRow} .sidebar-workspace-status`, 'title')).toEqual(['Working']);
+  expect(workingLabels(`${featureRow} .sidebar-workspace-agents > span`, 'title')).toEqual([
+    'Claude · Working',
+    'Antigravity · done',
+  ]);
+  expect(workingLabels(`${featureRow} [title="Autopilot: failed"]`, 'title')).toEqual([
+    'Autopilot: failed',
+  ]);
+
+  feature.agents[1] = { ...feature.agents[1], state: 'done' };
+  const idleLabels = sidebar({ atlas });
+  expect(idleLabels(`${featureRow} .sidebar-workspace-status`, 'data-state')).toEqual(['blocked']);
+  expect(idleLabels(`${featureRow} .sidebar-workspace-status`, 'title')).toEqual([
+    'Autopilot failed',
+  ]);
+  expect(idleLabels(`${featureRow} .sidebar-workspace-agents > span`, 'title')).toEqual([
+    'Antigravity · done',
+  ]);
+
+  feature.autopilot = makeRun('running');
+  feature.agents[1] = { ...feature.agents[1], state: 'working' };
+  const runningLabels = sidebar({ atlas });
+  expect(runningLabels(`${featureRow} .sidebar-workspace-status`, 'data-state')).toEqual([
+    'working',
+  ]);
+  expect(runningLabels(`${featureRow} .sidebar-workspace-agents > span`, 'title')).toEqual([
+    'Antigravity · done',
+  ]);
+});
