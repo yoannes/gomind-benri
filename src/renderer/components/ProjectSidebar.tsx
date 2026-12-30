@@ -100,6 +100,8 @@ type SidebarState = Pick<
 > & {
   workspaceCreation: Pick<Dashboard['workspaceCreation'], 'creatingForProject'>;
   workspaceRemoval: Pick<Dashboard['workspaceRemoval'], 'isRemoving'>;
+  appSettingsOpen?: boolean;
+  setAppSettingsOpen?: (open: boolean) => void;
 };
 
 interface SidebarWorkspaceEntry {
@@ -316,7 +318,7 @@ export function ProjectSidebar({ dashboard }: { dashboard: SidebarState }) {
           {autoRefresh ? <Pause size={12} /> : <Play size={12} />}
           {autoRefresh ? 'Auto-sync: On' : 'Auto-sync: Paused'}
         </button>
-        <AppSettings />
+        <AppSettings open={dashboard.appSettingsOpen} onOpenChange={dashboard.setAppSettingsOpen} />
       </div>
     </aside>
   );

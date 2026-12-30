@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { ProjectSettingsDraft } from '../../shared/assistant';
 import type {
   BenriApi,
   ConnectionType,
@@ -14,11 +15,12 @@ import {
   tailscaleSshDefaults,
 } from './tailscale-matching';
 
-function connectionDraft(initial: ProjectConfig | null) {
+function connectionDraft(initial: ProjectConfig | null, draft?: ProjectSettingsDraft) {
+  const port = initial?.sshPort ?? draft?.sshPort;
   return {
-    serverAddress: initial?.serverAddress ?? '',
-    sshUser: initial?.sshUser ?? '',
-    sshPort: initial?.sshPort ? String(initial.sshPort) : '',
+    serverAddress: initial?.serverAddress ?? draft?.serverAddress ?? '',
+    sshUser: initial?.sshUser ?? draft?.sshUser ?? '',
+    sshPort: port ? String(port) : '',
     sshIdentityFile: initial?.sshIdentityFile ?? '',
     useTailscaleSsh: initial?.connectionType === 'tailscale' && !!initial.useTailscaleSsh,
     autoFillNote: '',
@@ -92,16 +94,26 @@ function useHostDiscovery(isTailscale: boolean) {
   };
 }
 
-export function useServerConnection(initial: ProjectConfig | null) {
-  const [connectionType, setConnectionType] = useState<ConnectionType>(
-    initial?.connectionType ?? 'ssh'
+function initialServerState(initial: ProjectConfig | null, prefill?: ProjectSettingsDraft) {
+  const initialType: ConnectionType = initial?.connectionType ?? prefill?.connectionType ?? 'ssh';
+  const base = connectionDraft(initial, prefill);
+  return {
+    initialType,
+    initialSsh: { ...base, useTailscaleSsh: false },
+    initialTailscale: initialType === 'tailscale' ? base : null,
+    initialPickerOpen: !initial && !prefill?.serverAddress,
+  };
+}
+
+export function useServerConnection(initial: ProjectConfig | null, prefill?: ProjectSettingsDraft) {
+  const [{ initialType, initialSsh, initialTailscale, initialPickerOpen }] = useState(() =>
+    initialServerState(initial, prefill)
   );
+  const [connectionType, setConnectionType] = useState<ConnectionType>(initialType);
   const isTailscale = connectionType === 'tailscale';
-  const [ssh, setSsh] = useState(() => ({ ...connectionDraft(initial), useTailscaleSsh: false }));
-  const [tailscale, setTailscale] = useState<Draft | null>(() =>
-    initial?.connectionType === 'tailscale' ? connectionDraft(initial) : null
-  );
-  const [pickerOpen, setShowPeers] = useState<boolean | null>(!initial);
+  const [ssh, setSsh] = useState(initialSsh);
+  const [tailscale, setTailscale] = useState<Draft | null>(initialTailscale);
+  const [pickerOpen, setShowPeers] = useState<boolean | null>(initialPickerOpen);
   const { config, status, loadSshHosts, loadTailscalePeers } = useHostDiscovery(isTailscale);
   const tailscaleStopped = Boolean(status?.backendState && status.backendState !== 'Running');
 

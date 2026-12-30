@@ -1,6 +1,8 @@
-import { Plus } from 'lucide-react';
-import { lazy, Suspense } from 'react';
+import { Plus, Sparkles } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import type { AssistantViewContext } from '../shared/assistant';
 import { AutopilotSection } from './components/AutopilotSection';
+import { BenriAssistantButton } from './components/BenriAssistantButton';
 import { BenriMark } from './components/BenriBrand';
 import { HostStrip } from './components/HostStrip';
 import { ProjectChat } from './components/ProjectChat';
@@ -22,6 +24,9 @@ import { type ProjectViewProps, useDashboard } from './use-dashboard';
 
 const ProjectSettings = lazy(() =>
   import('./components/ProjectSettings').then((module) => ({ default: module.ProjectSettings }))
+);
+const BenriAssistant = lazy(() =>
+  import('./components/BenriAssistant').then((module) => ({ default: module.BenriAssistant }))
 );
 
 function ProjectDashboard({ dashboard, selectedProject }: ProjectViewProps) {
@@ -58,7 +63,11 @@ function ProjectDashboard({ dashboard, selectedProject }: ProjectViewProps) {
   );
 }
 
-function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
+function SelectedProject({
+  dashboard,
+  selectedProject,
+  assistantButton,
+}: ProjectViewProps & { assistantButton: React.ReactNode }) {
   const { workspaceCreation, workspaceRemoval, snapshot, tasksSnap, setSkillRun } = dashboard;
 
   return (
@@ -73,7 +82,11 @@ function SelectedProject({ dashboard, selectedProject }: ProjectViewProps) {
             setSkillRun({ projectId: selectedProject.id, task, workspace, previous });
         }}
       />
-      {snapshot?.host && <HostStrip host={snapshot.host} />}
+      {snapshot?.host ? (
+        <HostStrip host={snapshot.host} endSlot={assistantButton} />
+      ) : (
+        <div className="app-top-strip">{assistantButton}</div>
+      )}
 
       <SharedActivityProvider
         projectId={
@@ -104,7 +117,27 @@ export function App() {
     nowMs,
     refreshGomindStatuses,
     handleSaveProject,
+    assistantOpen,
+    setAssistantOpen,
+    handleAssistantAction,
   } = dashboard;
+  const [assistantMounted, setAssistantMounted] = useState(false);
+  useEffect(() => {
+    if (assistantOpen) setAssistantMounted(true);
+  }, [assistantOpen]);
+  const toggleAssistant = () => setAssistantOpen((prev) => !prev);
+  const stripAssistantButton = (
+    <BenriAssistantButton open={assistantOpen} onToggle={toggleAssistant} variant="strip" />
+  );
+  const topbarAssistantButton = (
+    <BenriAssistantButton open={assistantOpen} onToggle={toggleAssistant} variant="topbar" />
+  );
+  const viewContext: AssistantViewContext = {
+    selectedProjectId: selectedProject?.id ?? null,
+    settingsOpen: Boolean(settings),
+    settingsProjectId: settings?.project?.id ?? null,
+    settingsSection: settings?.section ?? null,
+  };
   // Keep the dashboard mounted so returning restores scroll, expanded cards and chat drafts.
   const shell = (
     <div className="app-shell" hidden={!!settings}>
@@ -114,27 +147,37 @@ export function App() {
       {/* Main Content */}
       <main className="main-pane">
         {!selectedProject ? (
-          <div className="empty-state">
-            <BenriMark />
-            <h2>Monitor Your Software Factory</h2>
-            <p>
-              Connect to remote build servers over SSH or Tailscale to track container health, Git
-              worktrees, terminals, and agents from one dashboard.
-            </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setSettings({ project: null, section: 'server' })}
-            >
-              <Plus size={15} />
-              Add Your First Project
-            </button>
-          </div>
+          <>
+            <div className="app-top-strip">{stripAssistantButton}</div>
+            <div className="empty-state">
+              <BenriMark />
+              <h2>Monitor Your Software Factory</h2>
+              <p>
+                Connect to remote build servers over SSH or Tailscale to track container health, Git
+                worktrees, terminals, and agents from one dashboard.
+              </p>
+              <div className="empty-state-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setSettings({ project: null, section: 'server' })}
+                >
+                  <Plus size={15} />
+                  Add Your First Project
+                </button>
+                <button type="button" className="btn" onClick={() => setAssistantOpen(true)}>
+                  <Sparkles size={15} />
+                  Ask Benri Assistant
+                </button>
+              </div>
+            </div>
+          </>
         ) : (
           <SelectedProject
             key={selectedProject.id}
             dashboard={dashboard}
             selectedProject={selectedProject}
+            assistantButton={stripAssistantButton}
           />
         )}
         {selectedProject && (
@@ -164,8 +207,12 @@ export function App() {
       {settings && (
         <Suspense fallback={<output className="empty-state">Loading project settings…</output>}>
           <ProjectSettings
+            key={`${settings.project?.id ?? 'new'}:${settings.draft ? (settings.navigationKey ?? 0) : 0}`}
             initial={settings.project}
             initialSection={settings.section}
+            draft={settings.draft}
+            navigationKey={settings.navigationKey}
+            topRightSlot={topbarAssistantButton}
             relay={
               settings.project ? (dashboard.snapshots[settings.project.id]?.relay ?? null) : null
             }
@@ -174,6 +221,16 @@ export function App() {
               void refreshGomindStatuses();
             }}
             onSave={handleSaveProject}
+          />
+        </Suspense>
+      )}
+      {assistantMounted && (
+        <Suspense fallback={null}>
+          <BenriAssistant
+            open={assistantOpen}
+            viewContext={viewContext}
+            onClose={() => setAssistantOpen(false)}
+            onAction={handleAssistantAction}
           />
         </Suspense>
       )}

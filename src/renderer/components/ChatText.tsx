@@ -52,18 +52,49 @@ function ChatLink({ href, children }: { href: string; children: ReactNode }) {
 // including when a link label contains nested formatting.
 const LiteralCode = createContext(false);
 
+const LocalLinkHandler = createContext<((href: string) => void) | null>(null);
+
+function LocalDocLink({
+  href,
+  children,
+  onOpen,
+}: {
+  href: string;
+  children: ReactNode;
+  onOpen: (href: string) => void;
+}) {
+  return (
+    <a
+      href={href}
+      onClick={(event) => {
+        event.preventDefault();
+        onOpen(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
 // Transcript content comes from the remote host. Keep rendering inert and avoid remote media.
 const markdownComponents: Components = {
   img: ({ alt }) => <span>{alt || '[Image]'}</span>,
-  a: ({ href, children }) => (
-    <LiteralCode value>
-      {href && isWebUrl(href) ? (
-        <ChatLink href={href}>{children}</ChatLink>
-      ) : (
-        <span>{children}</span>
-      )}
-    </LiteralCode>
-  ),
+  a: function Anchor({ href, children }) {
+    const onLocalLink = useContext(LocalLinkHandler);
+    return (
+      <LiteralCode value>
+        {href && isWebUrl(href) ? (
+          <ChatLink href={href}>{children}</ChatLink>
+        ) : href && onLocalLink ? (
+          <LocalDocLink href={href} onOpen={onLocalLink}>
+            {children}
+          </LocalDocLink>
+        ) : (
+          <span>{children}</span>
+        )}
+      </LiteralCode>
+    );
+  },
   pre: ({ children }) => (
     <pre>
       <LiteralCode value>{children}</LiteralCode>
@@ -120,11 +151,21 @@ function plainText(text: string) {
   return parts;
 }
 
-export function ChatText({ text, markdown }: { text: string; markdown?: boolean }) {
+export function ChatText({
+  text,
+  markdown,
+  onLocalLink,
+}: {
+  text: string;
+  markdown?: boolean;
+  onLocalLink?: (href: string) => void;
+}) {
   if (!markdown) return plainText(text);
   return (
-    <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents} skipHtml>
-      {text}
-    </Markdown>
+    <LocalLinkHandler value={onLocalLink ?? null}>
+      <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents} skipHtml>
+        {text}
+      </Markdown>
+    </LocalLinkHandler>
   );
 }

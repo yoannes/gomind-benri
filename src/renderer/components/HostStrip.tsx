@@ -1,4 +1,5 @@
 import { Clock, Cpu, Server } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { HostMetrics } from '../../shared/types';
 import './host-strip.css';
 
@@ -38,7 +39,7 @@ function Usage({
   );
 }
 
-export function HostStrip({ host }: { host: HostMetrics }) {
+export function HostStrip({ host, endSlot }: { host: HostMetrics; endSlot?: ReactNode }) {
   const memoryUsed = host.memUsedMb !== null ? `${(host.memUsedMb / 1024).toFixed(1)} / ` : '';
   const diskDetails = host.diskDevice
     ? [host.diskDevice, host.diskPath].filter(Boolean).join('\n')
@@ -70,6 +71,7 @@ export function HostStrip({ host }: { host: HostMetrics }) {
       <span className="host-stat" title={`Uptime: ${host.uptimeText}`}>
         <Clock size={13} /> Uptime <strong>{host.uptimeText}</strong>
       </span>
+      {endSlot && <div className="host-strip-end">{endSlot}</div>}
     </div>
   );
 }

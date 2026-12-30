@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AssistantSetupEvent, AssistantStreamEvent } from '../src/shared/assistant';
 import type { TaskChatUpdateEvent } from '../src/shared/task-chat';
 import type {
   AccountLoginEvent,
@@ -267,6 +268,39 @@ const api: BenriApi = {
     ipcRenderer.on('voice:status-update', listener);
     return () => {
       ipcRenderer.removeListener('voice:status-update', listener);
+    };
+  },
+  getAssistantStatus: () => ipcRenderer.invoke('assistant:status'),
+  listAssistantDocs: () => ipcRenderer.invoke('assistant:list-docs'),
+  readAssistantDoc: (file: string) => ipcRenderer.invoke('assistant:read-doc', file),
+  openAssistantHistory: () => ipcRenderer.invoke('assistant:open-history'),
+  deleteAssistantConversation: (conversationId: string) =>
+    ipcRenderer.invoke('assistant:delete-conversation', conversationId),
+  sendAssistantMessage: (request) => ipcRenderer.invoke('assistant:send', request),
+  cancelAssistantTurn: (turnId: string) => ipcRenderer.invoke('assistant:cancel-turn', turnId),
+  installLocalCli: (provider: ProviderKind, runId: string) =>
+    ipcRenderer.invoke('assistant:install-cli', provider, runId),
+  startLocalCliLogin: (provider: ProviderKind, runId: string) =>
+    ipcRenderer.invoke('assistant:login-cli', provider, runId),
+  sendLocalCliLoginInput: (runId: string, text: string) =>
+    ipcRenderer.invoke('assistant:login-input', runId, text),
+  cancelLocalCliSetup: (runId: string) => ipcRenderer.invoke('assistant:cancel-setup', runId),
+  onAssistantStream: (callback: (event: AssistantStreamEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AssistantStreamEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('assistant:stream', listener);
+    return () => {
+      ipcRenderer.removeListener('assistant:stream', listener);
+    };
+  },
+  onAssistantSetupEvent: (callback: (event: AssistantSetupEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AssistantSetupEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('assistant:setup-event', listener);
+    return () => {
+      ipcRenderer.removeListener('assistant:setup-event', listener);
     };
   },
 };

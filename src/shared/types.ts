@@ -1,4 +1,15 @@
 import type {
+  AssistantHistoryResult,
+  AssistantManualContent,
+  AssistantManualDoc,
+  AssistantSendRequest,
+  AssistantSendResult,
+  AssistantSetupEvent,
+  AssistantSetupResult,
+  AssistantStatusResult,
+  AssistantStreamEvent,
+} from './assistant';
+import type {
   AgentAutopilotTag,
   AutopilotActionResult,
   AutopilotCatalogResult,
@@ -1178,4 +1189,17 @@ export interface BenriApi {
   requestVoiceMicAccess: () => Promise<VoiceMicAccessResult>;
   transcribeVoice: (pcm16: Uint8Array, sampleRate: number) => Promise<VoiceTranscribeResult>;
   onVoiceStatus: (callback: (status: VoiceStatus) => void) => () => void;
+  getAssistantStatus: () => Promise<AssistantStatusResult>;
+  listAssistantDocs: () => Promise<AssistantManualDoc[]>;
+  readAssistantDoc: (file: string) => Promise<AssistantManualContent | null>;
+  openAssistantHistory: () => Promise<AssistantHistoryResult>;
+  deleteAssistantConversation: (conversationId: string) => Promise<AssistantHistoryResult>;
+  sendAssistantMessage: (request: AssistantSendRequest) => Promise<AssistantSendResult>;
+  cancelAssistantTurn: (turnId: string) => Promise<void>;
+  installLocalCli: (provider: ProviderKind, runId: string) => Promise<AssistantSetupResult>;
+  startLocalCliLogin: (provider: ProviderKind, runId: string) => Promise<AssistantSetupResult>;
+  sendLocalCliLoginInput: (runId: string, text: string) => Promise<{ ok: boolean }>;
+  cancelLocalCliSetup: (runId: string) => Promise<void>;
+  onAssistantStream: (callback: (event: AssistantStreamEvent) => void) => () => void;
+  onAssistantSetupEvent: (callback: (event: AssistantSetupEvent) => void) => () => void;
 }

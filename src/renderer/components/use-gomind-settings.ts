@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ProjectSettingsDraft } from '../../shared/assistant';
 import {
   type GomindAuthStatus,
   type GomindCollectionInfo,
@@ -11,7 +12,8 @@ export const DEFAULT_GOMIND_URL = 'https://mcp.gominddb.com';
 export function useGomindSettings(
   initial: ProjectConfig | null,
   name: string,
-  serverAddress: string
+  serverAddress: string,
+  draft?: ProjectSettingsDraft
 ) {
   // Gomind MCP settings & OAuth status
   const draftIdRef = useRef<string>(
@@ -23,8 +25,8 @@ export function useGomindSettings(
   const projectKeyId = initial?.id ?? draftIdRef.current;
 
   const [gomindDefaults, setGomindDefaults] = useState({
-    url: initial?.gomind?.mcpUrl ?? DEFAULT_GOMIND_URL,
-    collection: initial?.gomind?.collection ?? '',
+    url: initial?.gomind?.mcpUrl ?? draft?.gomindMcpUrl ?? DEFAULT_GOMIND_URL,
+    collection: initial?.gomind?.collection ?? draft?.gomindCollection ?? '',
   });
   const [urlOverride, setGomindMcpUrl] = useState<string>();
   const [collectionOverride, setGomindCollection] = useState<string>();

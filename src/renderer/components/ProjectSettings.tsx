@@ -154,7 +154,10 @@ function submitLabel({ saving, needsSetup, onboarding, initial }: SettingsProps[
   return 'Add project';
 }
 
-function SettingsActions({ settings }: SettingsProps) {
+function SettingsActions({
+  settings,
+  topRightSlot,
+}: SettingsProps & { topRightSlot?: React.ReactNode }) {
   const { dirty, handleTest, testing, showRelayNotice, saving, pending, initial } = settings;
   return (
     <div className="topbar-right">
@@ -178,6 +181,7 @@ function SettingsActions({ settings }: SettingsProps) {
       >
         {submitLabel(settings)}
       </button>
+      {topRightSlot}
     </div>
   );
 }
@@ -264,7 +268,7 @@ export function ProjectSettings(props: ProjectSettingsProps) {
             <strong>{initial ? 'Project settings' : 'New project'}</strong>
             {!initial && section !== 'project' && <ProjectName settings={settings} />}
           </div>
-          <SettingsActions settings={settings} />
+          <SettingsActions settings={settings} topRightSlot={props.topRightSlot} />
         </header>
 
         <SettingsNotice settings={settings} />

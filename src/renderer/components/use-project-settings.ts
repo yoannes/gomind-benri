@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ProjectSettingsDraft } from '../../shared/assistant';
 import { validSharedPath, validSharedProfile } from '../../shared/shared-relay';
 import {
   PROVIDER_KINDS,
@@ -43,6 +44,9 @@ export type SettingsTarget = SettingsSection | 'relay';
 export interface ProjectSettingsProps {
   initial: ProjectConfig | null;
   initialSection: SettingsTarget;
+  draft?: ProjectSettingsDraft;
+  navigationKey?: number;
+  topRightSlot?: React.ReactNode;
   relay?: RelayStatus | null;
   onClose: () => void;
   onSave: (input: ProjectInput, existingId?: string, presetId?: string) => Promise<void>;
@@ -80,19 +84,21 @@ function sshConnection({
 export function useProjectSettings({
   initial,
   initialSection,
+  draft,
+  navigationKey,
   relay = null,
   onClose,
   onSave,
 }: ProjectSettingsProps) {
-  const serverFields = useServerConnection(initial);
+  const serverFields = useServerConnection(initial, draft);
   const { connectionType, serverAddress, sshUser, sshPort, useTailscaleSsh, sshIdentityFile } =
     serverFields;
-  const fields = useProjectFields(initial);
+  const fields = useProjectFields(initial, draft);
   const { name, pollIntervalText, repositoryPath } = fields;
   const connection = sshConnection(serverFields);
   const onboarding = useSharedOnboarding(initial, fields, connection);
   const { sharedRelay, setSharedRelay } = onboarding;
-  const gomind = useGomindSettings(initial, name, serverAddress);
+  const gomind = useGomindSettings(initial, name, serverAddress, draft);
   const {
     gomindStatus,
     gomindMcpUrl,
@@ -146,8 +152,12 @@ export function useProjectSettings({
         setGomindStatus(st);
         // Account discovery can finish after the user starts editing.
         setGomindDefaults({
-          url: initial?.gomind?.mcpUrl || (st.connected && st.mcpUrl) || DEFAULT_GOMIND_URL,
-          collection: initial?.gomind?.collection || st.collection || '',
+          url:
+            initial?.gomind?.mcpUrl ||
+            draft?.gomindMcpUrl ||
+            (st.connected && st.mcpUrl) ||
+            DEFAULT_GOMIND_URL,
+          collection: initial?.gomind?.collection || draft?.gomindCollection || st.collection || '',
         });
         if (st.connected) {
           const res = await window.benri.listGomindCollections(projectKeyId);
@@ -165,6 +175,8 @@ export function useProjectSettings({
     initial?.id,
     initial?.gomind?.mcpUrl,
     initial?.gomind?.collection,
+    draft?.gomindMcpUrl,
+    draft?.gomindCollection,
     loadRelayAccounts,
     mountedRef,
     setGomindCollections,
@@ -279,6 +291,13 @@ export function useProjectSettings({
   }, []);
 
   useLayoutEffect(() => {
+    if (navigationKey === undefined) return;
+    selectSection(initialSection === 'relay' ? 'server' : initialSection);
+    scroll.current?.scrollTo(0, 0);
+    if (initialSection === 'relay') showRelay();
+  }, [navigationKey, initialSection, showRelay]);
+
+  useLayoutEffect(() => {
     if (initialSection === 'relay') showRelay();
     else if (!initial) form.current?.querySelector<HTMLInputElement>('#project-name')?.focus();
   }, [initial, initialSection, showRelay]);
@@ -309,6 +328,7 @@ export function useProjectSettings({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat) return;
+      if (document.querySelector('dialog.benri-assistant[open]')) return;
       event.preventDefault();
       event.stopPropagation();
       leaveSettingsRef.current();

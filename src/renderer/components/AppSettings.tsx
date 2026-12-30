@@ -126,8 +126,19 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function AppSettings() {
-  const [open, setOpen] = useState(false);
+export function AppSettings({
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   return (
     <>
       <button

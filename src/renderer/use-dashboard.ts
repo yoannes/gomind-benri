@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { AssistantAction, ProjectSettingsDraft } from '../shared/assistant';
 import { githubPullUrl, type PullRequestStatus } from '../shared/pull-request';
 import type {
   ContainerInfo,
@@ -67,7 +68,11 @@ export function useDashboard() {
   const [settings, setSettings] = useState<{
     project: ProjectConfig | null;
     section: SettingsTarget;
+    draft?: ProjectSettingsDraft;
+    navigationKey?: number;
   } | null>(null);
+  const [appSettingsOpen, setAppSettingsOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [inspector, setInspector] = useState<InspectorTarget | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [skillRun, setSkillRun] = useState<SkillTarget | null>(null);
@@ -398,11 +403,52 @@ export function useDashboard() {
     };
   }, [snapshot, sessionTabs.total, projectContainers]);
 
+  const openProjectSettingsAction = useCallback(
+    (projectId: string | undefined, requested: SettingsTarget) => {
+      const byId = projectId ? projects.find((item) => item.id === projectId) : undefined;
+      const target = byId ?? selectedProject ?? projects[0] ?? null;
+      const section: SettingsTarget = !target && requested === 'relay' ? 'server' : requested;
+      setAppSettingsOpen(false);
+      setSettings({ project: target, section, navigationKey: Date.now() });
+    },
+    [projects, selectedProject]
+  );
+
+  const handleAssistantAction = useCallback(
+    (action: AssistantAction) => {
+      if (action.kind === 'open_app_settings') {
+        setSettings(null);
+        setAppSettingsOpen(true);
+        return;
+      }
+      if (action.kind === 'open_add_project') {
+        const onlyRepo = Boolean(action.draft?.repositoryPath && !action.draft?.serverAddress);
+        setAppSettingsOpen(false);
+        setSettings({
+          project: null,
+          section: onlyRepo ? 'workspaces' : 'server',
+          draft: action.draft,
+          navigationKey: Date.now(),
+        });
+        return;
+      }
+      if (action.kind === 'open_project_settings') {
+        openProjectSettingsAction(action.projectId, action.section);
+      }
+    },
+    [openProjectSettingsAction]
+  );
+
   return {
     ...workspaceList,
     settings,
     projects,
     setSettings,
+    appSettingsOpen,
+    setAppSettingsOpen,
+    assistantOpen,
+    setAssistantOpen,
+    handleAssistantAction,
     snapshots,
     ...navigation,
     selectProject: (id: string | null) => {

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ProjectSettingsDraft } from '../../shared/assistant';
 import { DEFAULT_POLL_INTERVAL_SEC, type ProjectConfig } from '../../shared/types';
 
 function parsePollInterval(text: string) {
@@ -10,9 +11,11 @@ function parsePollInterval(text: string) {
   return { pollIntervalSec, pollError };
 }
 
-export function useProjectFields(initial: ProjectConfig | null) {
-  const [name, setName] = useState({ value: initial?.name ?? '', suggested: false });
-  const [repositoryPath, setRepositoryPath] = useState(initial?.repositoryPath ?? '');
+export function useProjectFields(initial: ProjectConfig | null, draft?: ProjectSettingsDraft) {
+  const [name, setName] = useState({ value: initial?.name ?? draft?.name ?? '', suggested: false });
+  const [repositoryPath, setRepositoryPath] = useState(
+    initial?.repositoryPath ?? draft?.repositoryPath ?? ''
+  );
   const [pollIntervalText, setPollIntervalText] = useState(
     String(initial?.pollIntervalSec ?? DEFAULT_POLL_INTERVAL_SEC)
   );

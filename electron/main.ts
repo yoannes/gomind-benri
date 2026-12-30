@@ -11,6 +11,7 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
+import type { AssistantSetupEvent, AssistantStreamEvent } from '../src/shared/assistant';
 import type {
   AutopilotEnvSaveRequest,
   AutopilotResumeRequest,
@@ -59,13 +60,16 @@ import type { VoiceStatus } from '../src/shared/voice';
 import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
 import { appIconPath } from './app-icon';
 import { installAppUpdates } from './services/app-updates';
+import { resolveAssistantDocsDir } from './services/assistant-docs';
 import { AutopilotService } from './services/autopilot';
+import { BenriAssistantService } from './services/benri-assistant';
 import { CodeRulesService } from './services/code-rules';
 import { listSshConfigHosts } from './services/discovery';
 import { GitHubService, type GitHubTarget } from './services/github';
 import { GomindAuthService, type SecretCipher } from './services/gomind-auth';
 import { GomindTasksService } from './services/gomind-tasks';
 import { type ConfirmHost, hostSetup, updateSharedRelay } from './services/host-setup';
+import { LocalCliManager } from './services/local-cli';
 import { relaunchMacDevBundle } from './services/mac-dev-bundle';
 import { FactoryMonitor, testProjectConnection } from './services/monitor';
 import { usesPersonalRelay } from './services/personal-relay';
@@ -112,6 +116,7 @@ let taskChat: TaskChatService;
 let projectChats: ProjectChatService;
 let codeRules: CodeRulesService;
 let voiceService: VoiceService;
+let benriAssistant: BenriAssistantService;
 // The main window has a single foreground workspace overview.
 let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
 let teammateRead: { id: string; controller: AbortController } | null = null;
@@ -160,6 +165,18 @@ function broadcastAccountLoginEvent(event: AccountLoginEvent): void {
 function broadcastVoiceStatus(status: VoiceStatus): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('voice:status-update', status);
+  }
+}
+
+function broadcastAssistantStream(event: AssistantStreamEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('assistant:stream', event);
+  }
+}
+
+function broadcastAssistantSetup(event: AssistantSetupEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('assistant:setup-event', event);
   }
 }
 
@@ -226,6 +243,7 @@ function openMainWindow(): void {
     relayUpdates.clear();
     taskChat.clear();
     codeRules.clear();
+    benriAssistant?.clear();
     mainWindow = null;
   });
 
@@ -241,6 +259,7 @@ function applyAutoRefresh(): void {
 }
 
 function stopServices(): void {
+  benriAssistant?.clear();
   codeRules?.clear();
   voiceService?.stop();
   github?.stop();
@@ -1815,6 +1834,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
   );
   registerAutopilotIpcHandlers();
   registerVoiceIpcHandlers();
+  registerAssistantIpcHandlers();
 
   ipcMain.handle('shell:open-external', async (_event, url: string) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
@@ -1885,6 +1905,65 @@ function registerVoiceIpcHandlers(): void {
       return { ok: false, error: 'Invalid audio payload.' };
     }
     return voiceService.transcribe(pcm16, sampleRate);
+  });
+}
+
+function registerAssistantIpcHandlers(): void {
+  ipcMain.handle('assistant:status', (event) => {
+    if (!isAuthorizedFrame(event)) return { clis: [], docsAvailable: false };
+    return benriAssistant.getStatus();
+  });
+
+  ipcMain.handle('assistant:list-docs', (event) => {
+    if (!isAuthorizedFrame(event)) return [];
+    return benriAssistant.listDocs();
+  });
+
+  ipcMain.handle('assistant:read-doc', (event, file: unknown) => {
+    if (!isAuthorizedFrame(event)) return null;
+    return benriAssistant.readDoc(file);
+  });
+
+  ipcMain.handle('assistant:open-history', (event) => {
+    if (!isAuthorizedFrame(event)) return { ok: false, code: 'unavailable' };
+    return benriAssistant.openHistory();
+  });
+
+  ipcMain.handle('assistant:delete-conversation', (event, conversationId: unknown) => {
+    if (!isAuthorizedFrame(event)) return { ok: false, code: 'unavailable' };
+    return benriAssistant.deleteConversation(conversationId);
+  });
+
+  ipcMain.handle('assistant:send', (event, request: unknown) => {
+    if (!isAuthorizedFrame(event)) {
+      return { ok: false, code: 'unavailable', error: 'Unauthorized request.' };
+    }
+    return benriAssistant.send(request);
+  });
+
+  ipcMain.handle('assistant:cancel-turn', (event, turnId: unknown) => {
+    if (!isAuthorizedFrame(event)) return;
+    benriAssistant.cancelTurn(turnId);
+  });
+
+  ipcMain.handle('assistant:install-cli', (event, provider: unknown, runId: unknown) => {
+    if (!isAuthorizedFrame(event)) return { ok: false, error: 'Unauthorized request.' };
+    return benriAssistant.installCli(provider, runId);
+  });
+
+  ipcMain.handle('assistant:login-cli', (event, provider: unknown, runId: unknown) => {
+    if (!isAuthorizedFrame(event)) return { ok: false, error: 'Unauthorized request.' };
+    return benriAssistant.startLogin(provider, runId);
+  });
+
+  ipcMain.handle('assistant:login-input', (event, runId: unknown, text: unknown) => {
+    if (!isAuthorizedFrame(event)) return { ok: false };
+    return benriAssistant.sendLoginInput(runId, text);
+  });
+
+  ipcMain.handle('assistant:cancel-setup', (event, runId: unknown) => {
+    if (!isAuthorizedFrame(event)) return;
+    benriAssistant.cancelSetup(runId);
   });
 }
 
@@ -2001,7 +2080,20 @@ function startApplication(): void {
 
     github = new GitHubService(relayManager);
     voiceService = new VoiceService(userDataDir, broadcastVoiceStatus);
-    registerIpcHandlers(new TaskChatStore(userDataDir, cipher));
+    const chatHistoryStore = new TaskChatStore(userDataDir, cipher);
+    benriAssistant = new BenriAssistantService({
+      history: chatHistoryStore,
+      docsDir: resolveAssistantDocsDir([path.join(app.getAppPath(), 'docs')]),
+      cli: new LocalCliManager(),
+      listProjects: () => store.list(),
+      getSnapshots: () => monitor.getAllSnapshots(),
+      getGomindStatuses: () => gomindAuth.getAllStatuses(),
+      listSshConfigHosts,
+      listTailscalePeers,
+      onStream: broadcastAssistantStream,
+      onSetupEvent: broadcastAssistantSetup,
+    });
+    registerIpcHandlers(chatHistoryStore);
     openMainWindow();
     installAppUpdates();
 
