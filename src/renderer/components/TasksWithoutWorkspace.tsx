@@ -2,12 +2,10 @@ import {
   Brain,
   ChevronDown,
   CornerDownRight,
-  Link2,
   ListTodo,
   Loader2,
   RefreshCw,
   Search,
-  User,
 } from 'lucide-react';
 import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from 'react';
 import { taskStatusLabel } from '../../shared/task-status';
@@ -17,17 +15,12 @@ import type {
   ProjectTasksSnapshot,
   WorkflowConfig,
 } from '../../shared/types';
-import {
-  canCreateTaskWorkspace,
-  findParentTask,
-  matchesGomindUserAssignee,
-} from '../../shared/workflow';
+import { findParentTask, matchesGomindUserAssignee } from '../../shared/workflow';
 import { formatTime } from '../format-time';
 import { taskStatusOptions } from '../task-status-options';
+import { listUnlinkedTasks, type UnlinkedTaskRow } from '../unlinked-task-list';
 import { readTaskStatusFilter, saveTaskStatusFilter } from '../workspace-preferences';
-import { CreateTaskWorkspace } from './CreateTaskWorkspace';
-import { TaskPriorityBadge } from './StatusBadge';
-import { TaskFieldLabel, TaskLabels } from './TaskFields';
+import { TaskCard } from './TaskCard';
 import { TaskStatusFilter } from './TaskStatusFilter';
 import type { WorkspaceCreation } from './use-workspace-creation';
 import './tasks-without-workspace.css';
@@ -112,48 +105,6 @@ interface Props {
   expanded: boolean;
 }
 
-interface ListedTask {
-  task: GomindTaskInfo;
-  parent: GomindTaskInfo | null;
-  nested: boolean;
-}
-
-const subtaskOrder = new Intl.Collator(undefined, { numeric: true });
-
-function orderUnlinkedTasks(
-  visible: GomindTaskInfo[],
-  allTasks: readonly GomindTaskInfo[]
-): ListedTask[] {
-  const byId = new Map(visible.map((task) => [task.id.toLowerCase(), task]));
-  const childrenByParent = new Map<string, GomindTaskInfo[]>();
-  const roots: GomindTaskInfo[] = [];
-  for (const task of visible) {
-    const parentKey = task.parentId?.trim().toLowerCase();
-    if (parentKey && byId.has(parentKey)) {
-      const list = childrenByParent.get(parentKey) ?? [];
-      list.push(task);
-      childrenByParent.set(parentKey, list);
-    } else {
-      roots.push(task);
-    }
-  }
-  const out: ListedTask[] = [];
-  const placed = new Set<string>();
-  const append = (task: GomindTaskInfo, nested: boolean) => {
-    const key = task.id.toLowerCase();
-    if (placed.has(key)) return;
-    placed.add(key);
-    out.push({ task, parent: findParentTask(task, allTasks), nested });
-    const children = (childrenByParent.get(key) ?? []).sort((a, b) =>
-      subtaskOrder.compare(a.id, b.id)
-    );
-    for (const child of children) append(child, true);
-  };
-  for (const root of roots) append(root, false);
-  for (const task of visible) append(task, false);
-  return out;
-}
-
 const NO_WORKSPACE_MINE_STORAGE_KEY = 'benri:noWorkspaceMine:v1';
 
 function readSavedNoWorkspaceMine(projectId: string): boolean {
@@ -214,138 +165,44 @@ function matchesSearch(
   ].some((field) => field?.toLowerCase().includes(query));
 }
 
-function TaskParent({ task, parent, nested, label }: ListedTask & { label?: string }) {
-  const id = parent?.id ?? task.parentId;
-  if (nested || !id) return null;
-  return (
-    <div className="task-list-parent">
-      <CornerDownRight size={12} />
-      <TaskFieldLabel label={label} />
-      <span className="mono">{id}</span>
-      {parent && parent.title !== id && <span>{parent.title}</span>}
-    </div>
-  );
-}
-
-function TaskMetadata({
-  task,
-  fields,
-  isMine,
-  expanded,
+function TaskRows({
+  items,
+  collapsed,
+  renderCard,
+  depth = 0,
 }: {
-  task: GomindTaskInfo;
-  fields: WorkflowConfig['gomind']['fields'];
-  isMine: boolean;
-  expanded: boolean;
+  items: UnlinkedTaskRow[];
+  collapsed: ReadonlySet<string>;
+  renderCard: (item: UnlinkedTaskRow, closed: boolean) => ReactNode;
+  depth?: number;
 }) {
-  return (
-    <>
-      <span className="task-meta-pill" title={task.assignee ?? undefined}>
-        <User size={12} />
-        <span>
-          <TaskFieldLabel label={fields.assignee?.label} />
-          {isMine && !expanded ? 'You' : task.assignee || 'Unassigned'}
-        </span>
-        {isMine && expanded && <span className="badge badge-blue">You</span>}
-      </span>
-      {task.dependsOn.length > 0 && (
-        <span className="task-dependencies">
-          <Link2 size={12} />
-          {fields.dependsOn?.label ?? 'Depends on'} {task.dependsOn.join(', ')}
-        </span>
-      )}
-      {expanded && <TaskLabels label={fields.labels?.label} labels={task.labels} />}
-    </>
-  );
-}
-
-function TaskCard({
-  item,
-  isMine,
-  expanded,
-  config,
-  creation,
-  onOpenTask,
-  onChooseSkill,
-}: Pick<Props, 'config' | 'creation' | 'onOpenTask' | 'onChooseSkill' | 'expanded'> & {
-  item: ListedTask;
-  isMine: boolean;
-}) {
-  const { task, nested } = item;
-  const { fields } = config.gomind;
-  const [details, setDetails] = useState(false);
-  const hasDetails = Boolean(
-    task.description || task.updatedAt || (!expanded && task.labels.length)
-  );
-  return (
-    <li className={nested ? 'task-list-child' : undefined}>
-      {nested && <CornerDownRight size={14} className="task-list-branch" aria-hidden="true" />}
-      <article className="task-card" aria-label={`Task ${task.id}`}>
-        <div className="task-card-heading">
-          <button
-            type="button"
-            className="task-open workspace-key mono"
-            aria-label={`Open task ${task.id}`}
-            onClick={(event) => onOpenTask(task, event.currentTarget)}
-          >
-            {task.id}
-          </button>
-          {task.title !== task.id && (
-            <h3 title={task.title}>
-              <TaskFieldLabel label={fields.title.label} />
-              {task.title}
-            </h3>
+  const indent = depth > 1 ? { marginInlineStart: `min(${(depth - 1) * 36}px, 25%)` } : undefined;
+  return items.map((item) => {
+    const closed = collapsed.has(item.id.toLowerCase());
+    return (
+      <li
+        key={item.kind === 'task' ? `task:${item.task.subject}` : `reference:${item.id}`}
+        className={depth ? 'task-list-child' : undefined}
+      >
+        <div className="task-list-row" style={indent}>
+          {depth > 0 && (
+            <CornerDownRight size={14} className="task-list-branch" aria-hidden="true" />
           )}
-          <TaskPriorityBadge priority={task.priority} label={fields.priority?.label} />
-          <span className={`task-state ${task.lifecycle}`}>
-            <span>
-              <TaskFieldLabel label={fields.status.label} />
-              {taskStatusLabel(task.status, config)}
-            </span>
-          </span>
+          {renderCard(item, closed)}
         </div>
-        <TaskParent {...item} label={fields.parent?.label} />
-        <div className="task-card-footer">
-          <TaskMetadata task={task} fields={fields} isMine={isMine} expanded={expanded} />
-          {hasDetails && (
-            <button
-              type="button"
-              className="workspace-details-toggle"
-              aria-label={`Details for ${task.id}`}
-              aria-expanded={details}
-              onClick={() => setDetails(!details)}
-            >
-              Details <ChevronDown size={12} />
-            </button>
-          )}
-          {canCreateTaskWorkspace(task, config) && (
-            <CreateTaskWorkspace
-              task={task}
-              config={config}
-              creation={creation}
-              onChooseSkill={onChooseSkill}
+        {item.children.length > 0 && (
+          <ul className="task-subtasks" inert={closed}>
+            <TaskRows
+              items={item.children}
+              collapsed={collapsed}
+              renderCard={renderCard}
+              depth={depth + 1}
             />
-          )}
-        </div>
-        {details && hasDetails && (
-          <div className="task-card-details">
-            {task.description && (
-              <p>
-                <TaskFieldLabel label={fields.description?.label} />
-                {task.description}
-              </p>
-            )}
-            {!expanded && <TaskLabels label={fields.labels?.label} labels={task.labels} />}
-            {task.updatedAt && (
-              <span>
-                {fields.updatedAt?.label ?? 'Updated'} {task.updatedAt}
-              </span>
-            )}
-          </div>
+          </ul>
         )}
-      </article>
-    </li>
-  );
+      </li>
+    );
+  });
 }
 
 function TaskSearch({
@@ -398,8 +255,18 @@ export function TasksWithoutWorkspace({
 }: Props) {
   const heading = useId();
   const list = useRef<HTMLUListElement>(null);
+  const [collapsed, setCollapsed] = useState(() => new Set<string>());
+  function toggleGroup(id: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      const key = id.toLowerCase();
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }
   function revealResults() {
-    list.current?.firstElementChild?.scrollIntoView({ block: 'nearest' });
+    setCollapsed(new Set());
+    list.current?.querySelector('.task-list-row')?.scrollIntoView({ block: 'nearest' });
   }
   const [search, setSearch] = useState('');
   const [statuses, setStatuses] = useState(() => readTaskStatusFilter(statusFilterKey));
@@ -424,11 +291,7 @@ export function TasksWithoutWorkspace({
   visible.sort(
     (a, b) => Number(mine.has(b)) - Number(mine.has(a)) || priorityRank(a) - priorityRank(b)
   );
-  const listed = expanded
-    ? orderUnlinkedTasks(visible, allTasks)
-    : visible
-        .slice(0, 3)
-        .map((task) => ({ task, parent: findParentTask(task, allTasks), nested: false }));
+  const listed = listUnlinkedTasks(visible, allTasks, expanded);
 
   return (
     <section className="section task-section" aria-labelledby={heading}>
@@ -477,7 +340,7 @@ export function TasksWithoutWorkspace({
               revealResults();
               setSearch(value);
             }}
-            count={listed.length}
+            count={visible.length}
           />
         )}
       </div>
@@ -491,18 +354,27 @@ export function TasksWithoutWorkspace({
           className={expanded ? 'task-list' : 'task-list task-preview'}
           aria-label="Matching Gomind tasks"
         >
-          {listed.map((item) => (
-            <TaskCard
-              key={item.task.subject}
-              item={item}
-              isMine={mine.has(item.task)}
-              expanded={expanded}
-              config={config}
-              creation={creation}
-              onOpenTask={onOpenTask}
-              onChooseSkill={onChooseSkill}
-            />
-          ))}
+          <TaskRows
+            items={listed}
+            collapsed={collapsed}
+            renderCard={(item, closed) => (
+              <TaskCard
+                task={item.task ?? item.id}
+                reference={item.kind === 'reference'}
+                previewTasks={expanded ? undefined : allTasks}
+                isMine={matchesGomindUserAssignee(item.task?.assignee, user)}
+                group={
+                  item.children.length
+                    ? { collapsed: closed, onToggle: () => toggleGroup(item.id) }
+                    : undefined
+                }
+                config={config}
+                creation={item.kind === 'task' ? creation : undefined}
+                onOpenTask={onOpenTask}
+                onChooseSkill={onChooseSkill}
+              />
+            )}
+          />
         </ul>
       )}
     </section>

@@ -332,6 +332,8 @@ export interface ProjectTasksSnapshot {
   configured: boolean;
   config: WorkflowConfig | null;
   tasks: GomindTaskInfo[];
+  /** Additional display data for parents outside the synced task list. */
+  parentReferences?: GomindTaskInfo[];
   fetchedAt: string | null;
   syncing: boolean;
   error: string | null;

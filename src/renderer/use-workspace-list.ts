@@ -19,6 +19,7 @@ import {
   type WorkspaceAttentionInfo,
 } from '../shared/workflow';
 import { taskStatusOptions } from './task-status-options';
+import { unlinkedTaskData } from './unlinked-task-list';
 
 function normWorkspacePath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
@@ -220,10 +221,16 @@ export function useWorkspaceList({
     [allEnrichedWorkspaces, showRoot]
   );
 
-  const tasksWithoutWorkspace = useMemo(() => {
-    if (!snapshot || !tasksSnap?.config || !tasksSnap.fetchedAt) return [];
-    if (snapshot.gitWorktrees?.error !== null) return [];
-    return getOpenTasksWithoutWorkspace(tasksSnap.tasks, snapshot.workspaces, tasksSnap.config);
+  const unlinkedTasks = useMemo(() => {
+    if (snapshot?.gitWorktrees?.error !== null || !tasksSnap?.config || !tasksSnap.fetchedAt) {
+      return { tasks: [], allTasks: [] };
+    }
+    const tasks = getOpenTasksWithoutWorkspace(
+      tasksSnap.tasks,
+      snapshot.workspaces,
+      tasksSnap.config
+    );
+    return unlinkedTaskData(tasks, tasksSnap);
   }, [snapshot, tasksSnap]);
 
   const availableStatuses = useMemo(() => {
@@ -335,7 +342,7 @@ export function useWorkspaceList({
   );
   return {
     filteredWorkspaces,
-    tasksWithoutWorkspace,
+    unlinkedTasks,
     allEnrichedWorkspaces,
     attentionScopedWorkspaces,
     attentionCounts,

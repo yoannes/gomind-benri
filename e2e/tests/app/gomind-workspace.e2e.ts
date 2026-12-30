@@ -299,8 +299,16 @@ test('links parent and child tasks across no-workspace list, workspace cards, si
     expect(existsSync(parentWorktree)).toBe(true);
     await expect(parentCard).toContainText('1/2 subtasks');
 
-    // Once the parent has a workspace, the still-open popover un-nests the child with a parent breadcrumb.
-    await expect(screen.getByRole('button', /No workspace\s*1/)).toBeVisible({ timeout: 15_000 });
+    // Once the parent has a workspace, the expanded list keeps it as a read-only parent reference
+    // above its unlinked child, while the collapsed overview preview shows a parent breadcrumb.
+    const toggle = screen.getByRole('button', /No workspace\s*1/);
+    await expect(toggle).toBeVisible({ timeout: 15_000 });
+    const parentRef = taskList.getByRole('article', 'Task E2E-10');
+    await expect(parentRef).toContainText('Parent');
+    await expect(parentRef).toContainText('Parent feature');
+    await expect(screen.getByRole('button', 'Create workspace for E2E-10')).toHaveCount(0);
+    await expect(electron.locator('.task-list-child')).toContainText('Child task one');
+    await toggle.tap();
     await expect(electron.locator('.task-list-child')).toHaveCount(0);
     await expect(electron.locator('.task-list-parent')).toContainText('E2E-10');
     await expect(electron.locator('.task-list-parent')).toContainText('Parent feature');

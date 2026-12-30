@@ -269,7 +269,7 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
     activeTab,
     allEnrichedWorkspaces,
     tasksSnap,
-    tasksWithoutWorkspace,
+    unlinkedTasks,
     selectedGomindUser,
     workspaceCreation,
     setSkillRun,
@@ -291,10 +291,10 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
   const overview = activeTab === 'overview';
   const expanded = expandedTab === activeTab;
   const showTasks =
-    tasksSnap?.configured && tasksWithoutWorkspace.length > 0 && (overview || expanded);
+    tasksSnap?.configured && unlinkedTasks.tasks.length > 0 && (overview || expanded);
   const taskList = showTasks &&
     tasksSnap.config && {
-      allTasks: tasksSnap.tasks,
+      ...unlinkedTasks,
       config: tasksSnap.config,
       statusFilterKey: taskStatusFilterKey(
         selectedProject,
@@ -306,7 +306,7 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
     <TaskActions
       toggleRef={taskToggle}
       tasksSnap={tasksSnap}
-      count={tasksWithoutWorkspace.length}
+      count={unlinkedTasks.tasks.length}
       pending={workspaceCreation.requests.some((request) => !request.result)}
       overview={overview}
       expanded={expanded}
@@ -341,7 +341,6 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
         <TasksWithoutWorkspace
           key={`${taskList.statusFilterKey}:${selectedProject.updatedAt}`}
           {...taskList}
-          tasks={tasksWithoutWorkspace}
           user={selectedGomindUser}
           projectId={selectedProject.id}
           creation={workspaceCreation}

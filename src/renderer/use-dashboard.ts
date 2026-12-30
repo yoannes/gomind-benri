@@ -314,7 +314,7 @@ export function useDashboard() {
   const { filteredWorkspaces } = workspaceList;
   const taskPage = useTaskPage(
     sessionTabs.view ? null : selectedProject,
-    workspaceList.tasksWithoutWorkspace,
+    workspaceList.unlinkedTasks,
     tasksSnap?.collection,
     selectedGomindStatus,
     snapshot?.relay?.sharedOwner

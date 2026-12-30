@@ -4,6 +4,7 @@ import type { GomindTaskInfo } from '../../shared/types';
 import { canCreateTaskWorkspace, matchesGomindUserAssignee } from '../../shared/workflow';
 import type { ProjectViewProps } from '../use-dashboard';
 import { CreateTaskWorkspace } from './CreateTaskWorkspace';
+import { TaskCard } from './TaskCard';
 import { TaskChat } from './TaskChat';
 import { TaskPanel } from './TaskPanel';
 import './workspace-overview.css';
@@ -13,13 +14,48 @@ export function TaskPage({
   selectedProject,
   task,
   scope,
-}: ProjectViewProps & { task: GomindTaskInfo; scope: string }) {
+  readOnly,
+}: ProjectViewProps & { task: GomindTaskInfo; scope: string; readOnly: boolean }) {
   const { tasksSnap, taskPage, selectedGomindUser, workspaceCreation, setSkillRun } = dashboard;
   const config = tasksSnap?.config;
   const back = useRef<HTMLButtonElement>(null);
+  const returningCard = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
+    if (returningCard.current) {
+      returningCard.current.focus({ preventScroll: true });
+      returningCard.current.scrollIntoView({ block: 'center' });
+      return;
+    }
     back.current?.focus({ preventScroll: true });
   }, []);
+
+  function chooseSkill(selected: GomindTaskInfo) {
+    setSkillRun({ projectId: selectedProject.id, task: selected });
+  }
+
+  function renderSubtasks(children: GomindTaskInfo[]) {
+    if (!config) return null;
+    return (
+      <ul className="task-list" aria-label="Subtasks">
+        {children.map((child) => (
+          <li key={child.subject} className="task-list-child">
+            <TaskCard
+              task={child}
+              heading="h5"
+              isMine={matchesGomindUserAssignee(child.assignee, selectedGomindUser)}
+              config={config}
+              creation={
+                taskPage.unlinkedSubjects.has(child.subject) ? workspaceCreation : undefined
+              }
+              openRef={taskPage.returnTo === child.subject ? returningCard : undefined}
+              onOpenTask={taskPage.open}
+              onChooseSkill={chooseSkill}
+            />
+          </li>
+        ))}
+      </ul>
+    );
+  }
 
   return (
     <section
@@ -29,28 +65,29 @@ export function TaskPage({
         if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented)
           return;
         if (event.currentTarget.querySelector(':popover-open, dialog[open]')) return;
-        taskPage.close();
+        taskPage.back();
       }}
     >
       <div className="workspace-overview">
         <div className="overview-content">
           <header className="overview-header">
-            <button type="button" className="btn" ref={back} onClick={taskPage.close}>
-              <ArrowLeft size={15} /> Back to tasks
+            <button type="button" className="btn" ref={back} onClick={taskPage.back}>
+              <ArrowLeft size={15} /> Back to {taskPage.parentId ?? 'tasks'}
             </button>
-            {config && canCreateTaskWorkspace(task, config) && (
+            {!readOnly && config && canCreateTaskWorkspace(task, config) && (
               <CreateTaskWorkspace
                 task={task}
                 config={config}
                 creation={workspaceCreation}
-                onChooseSkill={(selected) =>
-                  setSkillRun({ projectId: selectedProject.id, task: selected })
-                }
+                onChooseSkill={chooseSkill}
               />
             )}
           </header>
           <TaskPanel
             task={task}
+            readOnly={readOnly}
+            relatedTasks={dashboard.unlinkedTasks.allTasks}
+            renderSubtasks={renderSubtasks}
             isMine={matchesGomindUserAssignee(task.assignee, selectedGomindUser)}
             projectId={selectedProject.id}
             tasks={tasksSnap}
@@ -59,15 +96,17 @@ export function TaskPage({
           />
         </div>
       </div>
-      <TaskChat
-        scope={scope}
-        project={selectedProject}
-        task={task}
-        connected={dashboard.canLaunchSessions}
-        onManageAccounts={() =>
-          dashboard.setSettings({ project: selectedProject, section: 'providers' })
-        }
-      />
+      {!readOnly && (
+        <TaskChat
+          scope={scope}
+          project={selectedProject}
+          task={task}
+          connected={dashboard.canLaunchSessions}
+          onManageAccounts={() =>
+            dashboard.setSettings({ project: selectedProject, section: 'providers' })
+          }
+        />
+      )}
     </section>
   );
 }

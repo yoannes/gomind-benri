@@ -1675,7 +1675,7 @@ label.account-row {
   font-weight: 500;
 }
 
-:is(.task-card h3, .workspace-name, .task-card-details p, .overview-note) .task-field-label {
+:is(.task-card-title, .workspace-name, .task-card-details p, .overview-note) .task-field-label {
   margin-inline-end: 4px;
 }
 

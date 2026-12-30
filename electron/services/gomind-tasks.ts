@@ -25,6 +25,7 @@ import {
   normalizeRecalledFacts,
   type RecalledFactRow,
 } from './task-facts';
+import { recallParentReferences } from './task-parent-references';
 import { readRepoWorkflow } from './workflow-file';
 
 export { buildTasksFromFactRows } from './task-facts';
@@ -591,26 +592,31 @@ export class GomindTasksService {
     const allRows: RecalledFactRow[] = [];
     const pageSize = 100;
     const maxPages = 12;
-    let hitCap = false;
-    // Request the newest facts first since recall is capped at maxPages.
-    for (let page = 0; page < maxPages; page++) {
+    const recall = async (fields: string[], options: { offset?: number; query?: string } = {}) => {
+      if (this.scopes.get(project.id) !== scope) return [];
       const { parsed } = await this.gomindAuth.callTool(
         project.id,
         'recall',
         {
           entity_type: config.gomind.entityType,
-          predicates,
+          predicates: fields,
           depth: 0,
           limit: pageSize,
-          offset: page * pageSize,
           sort_by: 'created_at',
           sort_order: 'desc',
           collection: config.gomind.collection,
+          ...options,
         },
         project.gomind?.mcpUrl
       );
       if (this.scopes.get(project.id) !== scope) return [];
-      const rows = normalizeRecalledFacts(parsed);
+      return normalizeRecalledFacts(parsed);
+    };
+
+    let hitCap = false;
+    // Request the newest facts first since recall is capped at maxPages.
+    for (let page = 0; page < maxPages; page++) {
+      const rows = await recall(predicates, { offset: page * pageSize });
       allRows.push(...rows);
       if (rows.length < pageSize) break;
       if (page === maxPages - 1) hitCap = true;
@@ -624,25 +630,16 @@ export class GomindTasksService {
       ])
     );
     if (hitCap && linkPredicates.length > 0) {
-      const { parsed } = await this.gomindAuth.callTool(
-        project.id,
-        'recall',
-        {
-          entity_type: config.gomind.entityType,
-          predicates: linkPredicates,
-          depth: 0,
-          limit: pageSize,
-          sort_by: 'created_at',
-          sort_order: 'desc',
-          collection: config.gomind.collection,
-        },
-        project.gomind?.mcpUrl
-      );
-      allRows.push(...normalizeRecalledFacts(parsed));
+      allRows.push(...(await recall(linkPredicates)));
     }
 
-    const commentMap = commentsFor(scope, config);
-    return buildTasksFromFactRows(allRows, config, commentMap);
+    const tasks = buildTasksFromFactRows(allRows, config, commentsFor(scope, config));
+    // Older parents may only appear as links in the capped collection read.
+    const displayFields = predicates.filter((name) => name !== fields.comments?.linkPredicate);
+    const parentReferences = await recallParentReferences(tasks, allRows, config, hitCap, (query) =>
+      recall(displayFields, { query })
+    );
+    return { tasks, parentReferences };
   }
 
   private publishSnapshot(snap: ProjectTasksSnapshot) {
@@ -663,6 +660,7 @@ export class GomindTasksService {
       configured: true,
       config,
       tasks: prev?.tasks ?? [],
+      parentReferences: prev?.parentReferences,
       fetchedAt: prev?.fetchedAt ?? null,
       syncing: false,
       error: null,
@@ -677,9 +675,9 @@ export class GomindTasksService {
       });
     this.publishSnapshot({ ...snapshot, syncing: true });
     try {
-      const tasks = await this.fetchTasks(project, config, scope);
+      const result = await this.fetchTasks(project, config, scope);
       if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
-      return this.publishSnapshot({ ...snapshot, tasks, fetchedAt: new Date().toISOString() });
+      return this.publishSnapshot({ ...snapshot, ...result, fetchedAt: new Date().toISOString() });
     } catch (err) {
       if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       return this.publishSnapshot({
@@ -726,9 +724,12 @@ export class GomindTasksService {
   }
 
   /** A task ID is a capture from the original subject. It need not be reversible. */
-  private syncedTask(project: ProjectConfig, config: WorkflowConfig, id: string) {
+  private syncedTask(project: ProjectConfig, config: WorkflowConfig, id: string, mode?: 'recent') {
     const snap = this.snapshots.get(project.id);
-    const task = snap?.tasks.find((item) => item.id === id);
+    // Supplemental parents can supply recent comments on a detail page, never a write target.
+    const task =
+      snap?.tasks.find((item) => item.id === id) ??
+      (mode === 'recent' ? snap?.parentReferences?.find((item) => item.id === id) : undefined);
     if (
       !task ||
       snap?.collection !== config.gomind.collection ||
@@ -756,7 +757,7 @@ export class GomindTasksService {
       const snap = this.snapshots.get(project.id);
       const cCfg = config.gomind.fields.comments;
       if (!cCfg) return { ok: true, comments: [], error: null };
-      const task = this.syncedTask(project, config, taskId);
+      const task = this.syncedTask(project, config, taskId, mode);
       const taskSubject = task.subject;
       const sequence = commentSequence(cCfg.subjectPattern, task.id);
 
@@ -826,7 +827,7 @@ export class GomindTasksService {
         .map((subj) => cache.get(subj))
         .filter((c): c is GomindTaskComment => Boolean(c));
 
-      if (snap && this.snapshots.get(project.id) === snap) {
+      if (snap?.tasks.includes(task) && this.snapshots.get(project.id) === snap) {
         const latestComment = comments[comments.length - 1] ?? null;
         const updatedSnap: ProjectTasksSnapshot = {
           ...snap,

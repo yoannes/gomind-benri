@@ -8,7 +8,7 @@ import {
   RefreshCw,
   User,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { githubPullUrl, type PullRequestStatus } from '../../shared/pull-request';
 import { taskStatusLabel } from '../../shared/task-status';
 import type {
@@ -27,6 +27,9 @@ interface Props {
   projectId: string;
   task: GomindTaskInfo | null;
   isMine: boolean;
+  readOnly?: boolean;
+  relatedTasks?: readonly GomindTaskInfo[];
+  renderSubtasks?: (children: GomindTaskInfo[]) => ReactNode;
   workspace?: WorkspaceInfo;
   connected: boolean;
   tasks: ProjectTasksSnapshot | null;
@@ -116,27 +119,38 @@ function RecentComments({
   );
 }
 
-function ParentTask({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
+interface RelatedTaskProps {
+  task: GomindTaskInfo;
+  tasks: readonly GomindTaskInfo[];
+  config: ProjectTasksSnapshot['config'];
+}
+
+function ParentTask({ task, tasks, config }: RelatedTaskProps) {
   if (!task.parentId) return null;
-  const parent = findParentTask(task, tasks.tasks);
+  const parent = findParentTask(task, tasks);
   const id = parent?.id ?? task.parentId;
   return (
     <div className="overview-parent">
       <CornerDownRight size={13} />
-      <TaskFieldLabel label={tasks.config?.gomind.fields.parent?.label} />
+      <TaskFieldLabel label={config?.gomind.fields.parent?.label} />
       <span className="mono">{id}</span>
       {parent && parent.title !== parent.id && <span>{parent.title}</span>}
       {parent?.status && (
         <span className={`badge badge-${parent.lifecycle === 'done' ? 'green' : 'gray'}`}>
-          {taskStatusLabel(parent.status, tasks.config)}
+          {taskStatusLabel(parent.status, config)}
         </span>
       )}
     </div>
   );
 }
 
-function Subtasks({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
-  const children = findChildTasks(task, tasks.tasks);
+function Subtasks({
+  task,
+  tasks,
+  config,
+  renderSubtasks,
+}: RelatedTaskProps & Pick<Props, 'renderSubtasks'>) {
+  const children = findChildTasks(task, tasks);
   if (!children.length) return null;
   const doneCount = children.filter((child) => child.lifecycle === 'done').length;
   return (
@@ -144,38 +158,37 @@ function Subtasks({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSn
       <h4>
         <ListTree size={13} /> Subtasks ({doneCount}/{children.length} done)
       </h4>
-      {children.map((child) => (
-        <div key={child.subject} className="overview-inline">
-          <span className="mono">{child.id}</span>
-          {child.title !== child.id && child.title}
-          {child.status && (
-            <span className={`badge badge-${child.lifecycle === 'done' ? 'green' : 'gray'}`}>
-              {taskStatusLabel(child.status, tasks.config)}
-            </span>
-          )}
-        </div>
-      ))}
+      {renderSubtasks?.(children) ??
+        children.map((child) => (
+          <div key={child.subject} className="overview-inline">
+            <span className="mono">{child.id}</span>
+            {child.title !== child.id && child.title}
+            {child.status && (
+              <span className={`badge badge-${child.lifecycle === 'done' ? 'green' : 'gray'}`}>
+                {taskStatusLabel(child.status, config)}
+              </span>
+            )}
+          </div>
+        ))}
     </div>
   );
 }
 
-function Dependencies({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTasksSnapshot }) {
+function Dependencies({ task, tasks, config }: RelatedTaskProps) {
   if (!task.dependsOn.length) return null;
   return (
     <div className="overview-dependencies">
       <h4>
-        <Link2 size={13} /> {tasks.config?.gomind.fields.dependsOn?.label ?? 'Depends on'}
+        <Link2 size={13} /> {config?.gomind.fields.dependsOn?.label ?? 'Depends on'}
       </h4>
       {task.dependsOn.map((id) => {
-        const dependency = tasks.tasks.find((other) => other.id === id);
+        const dependency = tasks.find((other) => other.id === id);
         return (
           <div key={id} className="overview-inline">
             <span className="mono">{id}</span>
             {dependency && dependency.title !== id && dependency.title}
             {dependency?.status && (
-              <span className="badge badge-gray">
-                {taskStatusLabel(dependency.status, tasks.config)}
-              </span>
+              <span className="badge badge-gray">{taskStatusLabel(dependency.status, config)}</span>
             )}
           </div>
         );
@@ -184,13 +197,44 @@ function Dependencies({ task, tasks }: { task: GomindTaskInfo; tasks: ProjectTas
   );
 }
 
+function TaskStatus({
+  task,
+  tasks,
+  readOnly,
+}: {
+  task: GomindTaskInfo;
+  tasks: ProjectTasksSnapshot;
+  readOnly?: boolean;
+}) {
+  if (readOnly) {
+    return (
+      <span className={`badge badge-${task.lifecycle === 'done' ? 'green' : 'blue'}`}>
+        <TaskFieldLabel label={tasks.config?.gomind.fields.status.label} />
+        {task.status ? taskStatusLabel(task.status, tasks.config) : 'No status'}
+      </span>
+    );
+  }
+  return (
+    <TaskStatusSelect
+      key={task.subject}
+      projectId={tasks.projectId}
+      task={task}
+      config={tasks.config}
+      fetchedAt={tasks.fetchedAt}
+      badge
+      disabled={tasks.syncing || !!tasks.error}
+    />
+  );
+}
+
 function TaskDetails({
   task,
   isMine,
+  readOnly,
   workspace,
   prByUrl,
   tasks,
-}: Pick<Props, 'isMine' | 'workspace' | 'prByUrl'> & {
+}: Pick<Props, 'isMine' | 'readOnly' | 'workspace' | 'prByUrl'> & {
   task: GomindTaskInfo;
   tasks: ProjectTasksSnapshot;
 }) {
@@ -200,15 +244,7 @@ function TaskDetails({
     <>
       <div className="overview-inline">
         <strong className="mono">{task.id}</strong>
-        <TaskStatusSelect
-          key={task.subject}
-          projectId={tasks.projectId}
-          task={task}
-          config={tasks.config}
-          fetchedAt={tasks.fetchedAt}
-          badge
-          disabled={tasks.syncing || !!tasks.error}
-        />
+        <TaskStatus task={task} tasks={tasks} readOnly={readOnly} />
         <TaskPriorityBadge priority={task.priority} label={fields?.priority?.label} />
         {url ? (
           <PullRequestChip
@@ -305,6 +341,9 @@ function useTaskRefresh(projectId: string, tasks: ProjectTasksSnapshot | null, e
 export function TaskPanel({
   task: selected,
   isMine,
+  readOnly,
+  relatedTasks,
+  renderSubtasks,
   workspace,
   projectId,
   tasks,
@@ -315,6 +354,7 @@ export function TaskPanel({
   const sync = connected && !!tasks?.configured;
   const { refresh, failed, busy } = useTaskRefresh(projectId, tasks, sync);
   const error = connected && (failed || !!tasks?.error);
+  const related = { tasks: relatedTasks ?? tasks?.tasks ?? [], config: tasks?.config ?? null };
   return (
     <section className="overview-panel">
       <div className="overview-heading">
@@ -343,16 +383,17 @@ export function TaskPanel({
       )}
       {task && tasks ? (
         <>
-          <ParentTask task={task} tasks={tasks} />
+          <ParentTask task={task} {...related} />
           <TaskDetails
             task={task}
             isMine={isMine}
+            readOnly={readOnly}
             workspace={workspace}
             prByUrl={prByUrl}
             tasks={tasks}
           />
-          <Subtasks task={task} tasks={tasks} />
-          <Dependencies task={task} tasks={tasks} />
+          <Subtasks task={task} {...related} renderSubtasks={renderSubtasks} />
+          <Dependencies task={task} {...related} />
           {tasks.config?.gomind.fields.comments && (
             <RecentComments
               key={task.subject}

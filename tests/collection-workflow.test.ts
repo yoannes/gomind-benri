@@ -152,6 +152,38 @@ describe('collection-specific workflows', () => {
     expect(writes()).toHaveLength(0);
   });
 
+  it('permits recent comments on a supplemental parent without granting task writes', async () => {
+    const { service, project, callTool, writes, user } = setup(`${mapping}"thread:{id}/{index}"`);
+    project.workflowYaml = project.workflowYaml?.replace(
+      'title: summary',
+      'title: summary\n    parent: epic'
+    );
+    const parent = 'story:dept/Roadmap';
+    const comment = 'thread:Roadmap/1';
+    const rows = [
+      { subject, predicate: 'epic', object: parent },
+      { subject: parent, predicate: 'summary', object: 'Release plan' },
+      { subject: parent, predicate: 'phase', object: 'À faire', ref: 'r2' },
+      { subject: parent, predicate: 'discussion', object: comment },
+      { subject: comment, predicate: 'message', object: 'Parent comment' },
+    ];
+    callTool.mockImplementation(async (_id, _tool, args) => ({
+      parsed: { facts: rows.filter((row) => row.subject === (args.query ?? subject)) },
+    }));
+    const snap = await service.syncProject(project);
+    expect(snap.parentReferences?.[0]?.subject).toBe(parent);
+    const taskId = 'Roadmap';
+    const recent = await service.getTaskComments(project, taskId, 'recent');
+    expect(recent.comments[0]?.body).toBe('Parent comment');
+    expect(service.getSnapshot(project).tasks.map((task) => task.subject)).toEqual([subject]);
+    expect((await service.addTaskComment(project, { ...request, taskId })).ok).toBe(false);
+    const status = { projectId: project.id, taskId, newStatus: 'En cours' };
+    expect((await service.updateTaskStatus(project, status)).ok).toBe(false);
+    expect(writes()).toHaveLength(0);
+    user.id = 'two';
+    expect((await service.getTaskComments(project, taskId, 'recent')).ok).toBe(false);
+  });
+
   it('drops cached comment bodies and late task reads across account changes', async () => {
     const { project, service, user, callTool } = setup(`${mapping}null`);
     await service.syncProject(project);
