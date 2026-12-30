@@ -445,6 +445,47 @@ pub(crate) fn provider_cli_name(provider: &str) -> Result<&'static str, String> 
     }
 }
 
+fn provider_display_name(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        other => other,
+    }
+}
+
+fn first_line_title(text: &str, fallback: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        fallback.to_string()
+    } else {
+        line.chars().take(80).collect()
+    }
+}
+
+fn resolve_initial_title(title: &str, prompt: &str, provider: &str) -> String {
+    if !title.trim().is_empty() {
+        return title.trim().to_string();
+    }
+    first_line_title(prompt, provider_display_name(provider))
+}
+
+fn maybe_promote_default_title(meta: &mut SessionMeta, user_text: &str) {
+    if meta.last_prompt.is_some() {
+        return;
+    }
+    let provider = meta.provider.as_deref().unwrap_or("");
+    let is_default = meta.title.trim().is_empty()
+        || meta.title.eq_ignore_ascii_case(provider)
+        || meta.title == provider_display_name(provider);
+    if is_default {
+        let next = first_line_title(user_text, &meta.title);
+        if !next.is_empty() {
+            meta.title = next;
+        }
+    }
+}
+
 fn apply_tool_event(
     entries: &mut Vec<Value>,
     tool_index_by_id: &mut HashMap<String, usize>,
@@ -2152,7 +2193,11 @@ pub(crate) fn spawn_agent_session(
     if let Some(ref custom_cwd) = exec_cwd {
         validate_worktree_path(custom_cwd)?;
     }
-    if prompt.trim().is_empty() || prompt.contains('\0') {
+    if prompt.contains('\0') {
+        return Err("Enter a prompt to start an agent.".to_string());
+    }
+    let has_prompt = !prompt.trim().is_empty();
+    if !has_prompt && (autopilot.is_some() || eval_only) {
         return Err("Enter a prompt to start an agent.".to_string());
     }
     let env_overrides = accounts.resolve_account_env(&owner_user_id, &provider, &account_id)?;
@@ -2163,18 +2208,7 @@ pub(crate) fn spawn_agent_session(
     ensure_dir_0700(&dir)?;
 
     let now = unix_ts_secs();
-    let clean_title = if title.trim().is_empty() {
-        prompt
-            .lines()
-            .next()
-            .unwrap_or(&provider)
-            .trim()
-            .chars()
-            .take(80)
-            .collect()
-    } else {
-        title.trim().to_string()
-    };
+    let clean_title = resolve_initial_title(&title, &prompt, &provider);
 
     let mut meta = SessionMeta {
         id: session_id.clone(),
@@ -2186,11 +2220,11 @@ pub(crate) fn spawn_agent_session(
         worktree_path: wt.to_string_lossy().into_owned(),
         command: None,
         provider_session_id: None,
-        turn_id: Some(random_hex(16)),
-        state: "working".to_string(),
+        turn_id: has_prompt.then(|| random_hex(16)),
+        state: if has_prompt { "working" } else { "idle" }.to_string(),
         pid: None,
         exit_code: None,
-        last_prompt: Some(prompt.clone()),
+        last_prompt: has_prompt.then(|| prompt.clone()),
         last_reply: None,
         rate_limit: None,
         autopilot,
@@ -2203,6 +2237,10 @@ pub(crate) fn spawn_agent_session(
         updated_at: now,
     };
     write_json_atomic(&meta_path(&dir), &meta)?;
+    if !has_prompt {
+        crate::shared::started(&meta.worktree_path, "agent");
+        return Ok((session_id, meta));
+    }
     append_jsonl(
         &events_path(&dir),
         &TranscriptLogEvent {
@@ -2512,6 +2550,7 @@ fn launch_agent_turn(
         },
     )?;
     write_json_atomic(&turn_spec_path(dir), spec)?;
+    maybe_promote_default_title(meta, &user_text);
     meta.state = "working".to_string();
     meta.turn_id = Some(random_hex(16));
     meta.last_prompt = Some(user_text);
@@ -4794,5 +4833,55 @@ mod tests {
             eval_envs.get("ACCOUNT_ONLY"),
             Some(&Some("yes".to_string()))
         );
+    }
+
+    #[test]
+    fn empty_prompt_defaults_title_to_provider_and_promotes_first_message() {
+        assert_eq!(resolve_initial_title("", "", "antigravity"), "Antigravity");
+        assert_eq!(resolve_initial_title("Custom", "", "antigravity"), "Custom");
+        assert_eq!(
+            resolve_initial_title("", "First line\nSecond line", "claude"),
+            "First line"
+        );
+
+        let mut meta = SessionMeta {
+            id: "benri-agent-0123456789abcdef".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("antigravity".to_string()),
+            owner_user_id: None,
+            account_id: None,
+            title: "Antigravity".to_string(),
+            worktree_path: "/tmp".to_string(),
+            command: None,
+            provider_session_id: None,
+            turn_id: None,
+            state: "idle".to_string(),
+            pid: None,
+            exit_code: None,
+            last_prompt: None,
+            last_reply: None,
+            rate_limit: None,
+            autopilot: None,
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
+            archived: false,
+            created_at: 1.0,
+            updated_at: 1.0,
+        };
+        maybe_promote_default_title(&mut meta, "Check secret manager\nMore details");
+        assert_eq!(meta.title, "Check secret manager");
+
+        // Custom title is preserved on the first message.
+        meta.title = "My custom chat".to_string();
+        maybe_promote_default_title(&mut meta, "Another prompt");
+        assert_eq!(meta.title, "My custom chat");
+
+        // Subsequent turns do not overwrite the title.
+        meta.title = "Antigravity".to_string();
+        meta.last_prompt = Some("Earlier".to_string());
+        maybe_promote_default_title(&mut meta, "Later");
+        assert_eq!(meta.title, "Antigravity");
     }
 }

@@ -22,37 +22,38 @@ import { type StopJobRequest, validJobId } from '../src/shared/jobs';
 import { type SharedSetupResult, validMembers } from '../src/shared/shared-relay';
 import { isSkillName } from '../src/shared/skills';
 import { DEFAULT_THEME, findTheme, type Theme } from '../src/shared/themes';
-import type {
-  AccountLoginEvent,
-  AccountLoginStartRequest,
-  AgentInfo,
-  AgentMessageRequest,
-  AgentRetryRequest,
-  AgentSteerRequest,
-  BenriTerminalCreateRequest,
-  GomindAuthStatus,
-  InspectorStreamEvent,
-  InspectorSubscribeRequest,
-  McpLoginRequest,
-  McpLoginResult,
-  McpRelayUpdateResult,
-  ProjectChatStartRequest,
-  ProjectConfig,
-  ProjectInput,
-  ProjectSnapshot,
-  ProjectTasksSnapshot,
-  ProviderKind,
-  TaskCommentAddRequest,
-  TaskStatusUpdateRequest,
-  TaskWorkspaceRequest,
-  TerminalInput,
-  TerminalInputRequest,
-  WorkspaceAgentCreateRequest,
-  WorkspaceAgentCreateResult,
-  WorkspaceCommitPage,
-  WorkspaceRemoveRequest,
-  WorkspaceSkillRequest,
-  WorkspaceTerminalCreateRequest,
+import {
+  type AccountLoginEvent,
+  type AccountLoginStartRequest,
+  type AgentInfo,
+  type AgentMessageRequest,
+  type AgentRetryRequest,
+  type AgentSteerRequest,
+  type BenriTerminalCreateRequest,
+  type GomindAuthStatus,
+  type InspectorStreamEvent,
+  type InspectorSubscribeRequest,
+  type McpLoginRequest,
+  type McpLoginResult,
+  type McpRelayUpdateResult,
+  type ProjectChatStartRequest,
+  type ProjectConfig,
+  type ProjectInput,
+  type ProjectSnapshot,
+  type ProjectTasksSnapshot,
+  type ProviderKind,
+  providerLabel,
+  type TaskCommentAddRequest,
+  type TaskStatusUpdateRequest,
+  type TaskWorkspaceRequest,
+  type TerminalInput,
+  type TerminalInputRequest,
+  type WorkspaceAgentCreateRequest,
+  type WorkspaceAgentCreateResult,
+  type WorkspaceCommitPage,
+  type WorkspaceRemoveRequest,
+  type WorkspaceSkillRequest,
+  type WorkspaceTerminalCreateRequest,
 } from '../src/shared/types';
 import type { VoiceStatus } from '../src/shared/voice';
 import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
@@ -321,9 +322,6 @@ async function startBenriWorkspaceAgent(
   if (!isCliAgent(agent)) {
     return { ok: false, error: 'Benri chat mode supports Claude, Codex, and Antigravity.' };
   }
-  if (!prompt) {
-    return { ok: false, error: 'Enter an initial prompt to start a Benri agent chat.' };
-  }
   if (request.accountId || project.sharedRelay) {
     try {
       await accountEnvironment(
@@ -335,7 +333,9 @@ async function startBenriWorkspaceAgent(
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
-  const title = request.title?.trim() || prompt.split('\n', 1)[0].slice(0, 80);
+  const title =
+    request.title?.trim() ||
+    (prompt ? prompt.split('\n', 1)[0].slice(0, 80) : providerLabel(agent));
   const gomindMcp = await prepareProjectGomindMcp(project);
   const started = await relayManager.startBenriAgent({
     projectId: project.id,
@@ -355,13 +355,13 @@ async function startBenriWorkspaceAgent(
     archived: false,
     kind: 'chat',
     agentType: agent,
-    state: 'working',
+    state: prompt ? 'working' : 'idle',
     title,
     worktreeId: workspace.id,
     worktreePath: workspace.path,
     terminalHandle: null,
     paneKey: null,
-    lastPrompt: prompt,
+    lastPrompt: prompt || null,
     lastReply: null,
     createdAt: Date.now() / 1000,
     updatedAt: Date.now() / 1000,

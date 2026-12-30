@@ -31,7 +31,7 @@ async function openProject(
 
 async function startReview(screen: Screen, prompt: string) {
   await screen.getByRole('article', 'demo-app-feature').getByRole('button', 'Agent').tap();
-  await screen.getByLabel('Initial prompt').fill(prompt);
+  await screen.getByLabel('Initial prompt (optional)').fill(prompt);
   await screen.getByLabel('Title (optional)').fill('Local review');
   await screen.getByRole('button', 'Start agent').tap();
   const tab = screen.getByRole('tab', /^Local review · demo-app-feature · /);

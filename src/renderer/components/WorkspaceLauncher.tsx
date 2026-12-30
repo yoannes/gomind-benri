@@ -192,8 +192,7 @@ export function WorkspaceLauncher({
       (!catalogLoading &&
         availableAgents.includes(agent) &&
         (!project.sharedRelay || Boolean(accountId)) &&
-        accountValid &&
-        prompt.trim().length > 0));
+        accountValid));
 
   async function startSkill(selection: SkillSelection) {
     if (kind !== 'skill' || !skill || skill.pending || submitting) return;
@@ -339,15 +338,14 @@ export function WorkspaceLauncher({
           </div>
         </div>
         <div className="field">
-          <label htmlFor={`${id}-prompt`}>Initial prompt</label>
+          <label htmlFor={`${id}-prompt`}>Initial prompt (optional)</label>
           <textarea
             id={`${id}-prompt`}
             className="launcher-prompt"
             rows={4}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="What should the agent work on?"
-            required
+            placeholder="Optional — leave blank to open an empty chat"
           />
         </div>
         <div className="field">
@@ -357,7 +355,7 @@ export function WorkspaceLauncher({
             type="text"
             value={agentTitle}
             onChange={(e) => setAgentTitle(e.target.value)}
-            placeholder="Defaults to first line of prompt"
+            placeholder="Defaults to first line of prompt or agent name"
           />
         </div>
       </>
