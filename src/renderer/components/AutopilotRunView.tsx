@@ -37,11 +37,11 @@ import { ProviderIcon } from './ProviderIcon';
 import { ReviewDetails } from './ReviewDetails';
 import { StepProgress } from './StepProgress';
 import {
-  findStepAgent,
   followupReplyPreview,
   hasActiveFollowup,
-  resolveStepFollowupState,
+  resolveStepFollowup,
   type StepFollowupState,
+  workingReviewSessions,
 } from './step-followup';
 import {
   COMMIT_AND_PUSH_PROMPT,
@@ -190,9 +190,11 @@ function failVerdictHeading(step: AutopilotStepRun): string {
 
 function FailingReviewActions({
   step,
+  workingSessions,
   onOpenReviewEditor,
 }: {
   step: AutopilotStepRun;
+  workingSessions?: ReadonlySet<string>;
   onOpenReviewEditor?: (sessionId: string, path: string) => void;
 }) {
   if (step.stepType !== 'code_review' || !step.review || !onOpenReviewEditor) return null;
@@ -203,7 +205,10 @@ function FailingReviewActions({
   return (
     <div className="autopilot-verdict-actions">
       {failingEditors.slice(0, 2).map((file) => {
-        const sessionId = file.sessions[file.sessions.length - 1];
+        const sessionId =
+          file.sessions.find((id) => workingSessions?.has(id)) ??
+          file.sessions[file.sessions.length - 1];
+        const working = workingSessions?.has(sessionId) ?? false;
         const name = file.path.split('/').pop() || file.path;
         return (
           <button
@@ -213,7 +218,9 @@ function FailingReviewActions({
             title={file.path}
             onClick={() => onOpenReviewEditor(sessionId, file.path)}
           >
-            <MessagesSquare size={12} /> Open editor · {name}
+            {working ? <Loader2 size={12} className="spin" /> : <MessagesSquare size={12} />}
+            Open editor · {name}
+            {working ? ' (Working…)' : ''}
           </button>
         );
       })}
@@ -223,9 +230,11 @@ function FailingReviewActions({
 
 function StepVerdictBox({
   step,
+  workingSessions,
   onOpenReviewEditor,
 }: {
   step: AutopilotStepRun;
+  workingSessions?: ReadonlySet<string>;
   onOpenReviewEditor?: (sessionId: string, path: string) => void;
 }) {
   if (step.stepType === 'code_review' && step.state === 'running' && step.waitSummary) {
@@ -263,7 +272,11 @@ function StepVerdictBox({
       <div className="autopilot-verdict-box fail" role="alert">
         <strong>{failVerdictHeading(step)}</strong>
         <span>{step.verdictReason || step.error || 'Step failed without details.'}</span>
-        <FailingReviewActions step={step} onOpenReviewEditor={onOpenReviewEditor} />
+        <FailingReviewActions
+          step={step}
+          workingSessions={workingSessions}
+          onOpenReviewEditor={onOpenReviewEditor}
+        />
       </div>
     );
   }
@@ -483,6 +496,12 @@ function DirtyReviewAction({
   );
 }
 
+function followupTargetLabel(step: AutopilotStepRun, filePath?: string): string {
+  if (step.stepType !== 'code_review') return 'the step chat';
+  const name = filePath?.split('/').pop();
+  return name ? `the editor chat (${name})` : 'the editor chat';
+}
+
 function StepFollowupNotice({
   step,
   hasNextStep,
@@ -493,14 +512,18 @@ function StepFollowupNotice({
   followup: StepFollowupState | null;
 }) {
   if (!followup) return null;
+  const isReview = step.stepType === 'code_review';
+  const target = followupTargetLabel(step, followup.filePath);
   if (followup.kind === 'working') {
     const preview = followupReplyPreview(followup.agent);
+    const nextHint = isReview
+      ? `Retry Step ${step.index + 1} will be available once it finishes.`
+      : 'Recheck will be available once it finishes.';
     return (
       <div role="status" className="autopilot-verdict-box info">
         <strong>Follow-up in progress</strong>
         <span>
-          {providerLabel(step.harness)} is working on your follow-up in the step chat. Recheck will
-          be available once it finishes.
+          {providerLabel(step.harness)} is working on your follow-up in {target}. {nextHint}
         </span>
         {preview && <span className="autopilot-chain-sub">Latest: {preview}</span>}
       </div>
@@ -508,22 +531,24 @@ function StepFollowupNotice({
   }
   if (followup.kind === 'ready') {
     const stamp = formatTime(new Date(followup.updatedAt * 1000).toISOString());
-    const action = hasNextStep ? 'Recheck & continue' : `Recheck Step ${step.index + 1}`;
+    const action = isReview
+      ? `Review any edits or commits and click Retry Step ${step.index + 1} to re-run Code review.`
+      : `Click ${hasNextStep ? 'Recheck & continue' : `Recheck Step ${step.index + 1}`} to let the judge re-evaluate.`;
     return (
       <div role="status" className="autopilot-verdict-box pass">
         <strong>Follow-up reply ready</strong>
         <span>
-          {providerLabel(step.harness)} finished replying in the step chat ({stamp}). Click {action}{' '}
-          to let the judge re-evaluate.
+          {providerLabel(step.harness)} finished replying in {target} ({stamp}). {action}
         </span>
       </div>
     );
   }
+  const inspectTarget = isReview ? 'editor chat' : 'agent chat';
   return (
     <div role="status" className="autopilot-verdict-box warn">
       <strong>Follow-up ended with an error</strong>
       <span>
-        The follow-up turn in the step chat stopped with an error. Inspect the agent chat or retry
+        The follow-up turn in {target} stopped with an error. Inspect the {inspectTarget} or retry
         Step {step.index + 1}.
       </span>
     </div>
@@ -550,14 +575,25 @@ function StaleReviewNotice({
   );
 }
 
-function retryDisabledTitle(followupWorking: boolean, commitRunning: boolean): string | undefined {
+function retryDisabledTitle(
+  step: AutopilotStepRun,
+  followupWorking: boolean,
+  commitRunning: boolean
+): string | undefined {
   if (followupWorking) {
-    return 'Wait for the follow-up turn in the step chat to finish before retrying';
+    const chat = step.stepType === 'code_review' ? 'editor chat' : 'step chat';
+    return `Wait for the follow-up turn in the ${chat} to finish before retrying`;
   }
   if (commitRunning) {
     return 'Wait for the commit agent to finish before retrying';
   }
   return undefined;
+}
+
+function followupChatButtonLabel(step: AutopilotStepRun, followup: StepFollowupState | null) {
+  if (step.stepType !== 'code_review') return 'Open Agent Chat (Working…)';
+  const name = followup?.filePath?.split('/').pop();
+  return name ? `Open editor · ${name} (Working…)` : 'Open editor chat (Working…)';
 }
 
 function StepRecovery({
@@ -589,12 +625,12 @@ function StepRecovery({
   const followupWorking = followup?.kind === 'working';
   const retryBlocked = commitRunning || followupWorking;
   const retryPrimary = !recheck && !staleReviewStep && !needsCommit && !retryBlocked;
-  const retryTitle = retryDisabledTitle(followupWorking, commitRunning);
+  const retryTitle = retryDisabledTitle(step, followupWorking, commitRunning);
   return (
     <div className="autopilot-recovery-bar">
       {followupWorking && onOpenStepChat && (
         <button type="button" className="btn btn-sm btn-primary" onClick={onOpenStepChat}>
-          <Loader2 size={12} className="spin" /> Open Agent Chat (Working…)
+          <Loader2 size={12} className="spin" /> {followupChatButtonLabel(step, followup)}
         </button>
       )}
       {staleReviewStep && (
@@ -708,6 +744,96 @@ function StepChatButton({ working, onClick }: { working: boolean; onClick: () =>
   );
 }
 
+function ReviewWorkingChatButton({
+  filePath,
+  onClick,
+}: {
+  filePath?: string;
+  onClick: () => void;
+}) {
+  const name = filePath?.split('/').pop();
+  return (
+    <button type="button" className="btn btn-sm" onClick={onClick}>
+      <Loader2 size={12} className="spin" />
+      {name ? `Editor · ${name} · Working…` : 'Editor · Working…'}
+    </button>
+  );
+}
+
+function resolveFollowupChatOpener(
+  step: AutopilotStepRun,
+  run: AutopilotRunInfo,
+  followup: StepFollowupState | null,
+  openStepChat: (() => void) | undefined,
+  openChat: (sessionId: string, label: string, harness: string) => void
+): (() => void) | undefined {
+  if (openStepChat) return openStepChat;
+  const sessionId = followup?.agent.sessionId;
+  if (!sessionId) return undefined;
+  const label = followup.filePath
+    ? `[Code review] ${followup.filePath}`
+    : `[Autopilot] ${run.flowName} · ${step.skill}`;
+  return () => openChat(sessionId, label, step.harness);
+}
+
+function StepHeaderActions({
+  step,
+  run,
+  busy,
+  canSkipWait,
+  followup,
+  openStepChat,
+  openFollowupChat,
+  onResume,
+  openChat,
+}: {
+  step: AutopilotStepRun;
+  run: AutopilotRunInfo;
+  busy: boolean;
+  canSkipWait: boolean;
+  followup: StepFollowupState | null;
+  openStepChat?: () => void;
+  openFollowupChat?: () => void;
+  onResume: StepCardProps['onResume'];
+  openChat: (sessionId: string, label: string, harness: string) => void;
+}) {
+  return (
+    <div className="autopilot-step-card-actions">
+      {canSkipWait && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={busy}
+          onClick={() => onResume('skip_wait', step)}
+        >
+          <FastForward size={12} /> Skip wait &amp; continue
+        </button>
+      )}
+      {openStepChat && (
+        <StepChatButton working={followup?.kind === 'working'} onClick={openStepChat} />
+      )}
+      {!openStepChat && followup?.kind === 'working' && openFollowupChat && (
+        <ReviewWorkingChatButton filePath={followup.filePath} onClick={openFollowupChat} />
+      )}
+      {step.evaluatorSessionId && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() =>
+            openChat(
+              step.evaluatorSessionId ?? '',
+              `[Autopilot Judge] ${run.flowName} · ${step.skill}`,
+              step.evaluatorHarness
+            )
+          }
+        >
+          <ShieldCheck size={12} /> Inspect Judge
+        </button>
+      )}
+    </div>
+  );
+}
+
 function StepCard({
   projectId,
   step,
@@ -733,9 +859,8 @@ function StepCard({
     step.state === 'waiting';
   const hasNextStep = step.index + 1 < run.steps.length;
   const staleReviewStep = findStaleReviewStep(run, step, canRecover);
-  const followup = canRecover
-    ? resolveStepFollowupState(step, findStepAgent(step, workspaceAgents))
-    : null;
+  const followup = canRecover ? resolveStepFollowup(step, workspaceAgents, run.runId) : null;
+  const workingSessions = workingReviewSessions(step, workspaceAgents);
 
   const openChat = (sessionId: string, label: string, harness: string) => {
     const ref = makeAgentSessionRef(sessionId, label, harness, run, workspaceAgents);
@@ -749,6 +874,7 @@ function StepCard({
           step.harness
         )
     : undefined;
+  const openFollowupChat = resolveFollowupChatOpener(step, run, followup, openStepChat, openChat);
 
   return (
     <article className={`autopilot-step-card state-${step.state}`}>
@@ -760,36 +886,17 @@ function StepCard({
           <span className="badge badge-gray">{stepStateLabel(step)}</span>
         </div>
 
-        <div className="autopilot-step-card-actions">
-          {canSkipWait && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => onResume('skip_wait', step)}
-            >
-              <FastForward size={12} /> Skip wait &amp; continue
-            </button>
-          )}
-          {openStepChat && (
-            <StepChatButton working={followup?.kind === 'working'} onClick={openStepChat} />
-          )}
-          {step.evaluatorSessionId && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() =>
-                openChat(
-                  step.evaluatorSessionId ?? '',
-                  `[Autopilot Judge] ${run.flowName} · ${step.skill}`,
-                  step.evaluatorHarness
-                )
-              }
-            >
-              <ShieldCheck size={12} /> Inspect Judge
-            </button>
-          )}
-        </div>
+        <StepHeaderActions
+          step={step}
+          run={run}
+          busy={busy}
+          canSkipWait={canSkipWait}
+          followup={followup}
+          openStepChat={openStepChat}
+          openFollowupChat={openFollowupChat}
+          onResume={onResume}
+          openChat={openChat}
+        />
       </div>
 
       <DependencyTargetChips
@@ -812,6 +919,7 @@ function StepCard({
       />
       <StepVerdictBox
         step={step}
+        workingSessions={workingSessions}
         onOpenReviewEditor={(id, path) => openChat(id, `[Code review] ${path}`, step.harness)}
       />
       <StaleReviewNotice step={step} reviewStep={staleReviewStep} />
@@ -822,6 +930,7 @@ function StepCard({
       {step.review && (
         <ReviewDetails
           report={step.review}
+          workingSessions={workingSessions}
           onOpen={(id, path) => openChat(id, `[Code review] ${path}`, step.harness)}
         />
       )}
@@ -837,7 +946,7 @@ function StepCard({
           onResume={onResume}
           onCommitAndPush={onCommitAndPush}
           onOpenCommitChat={(agent) => onOpenAgent(agent, workspaceName, run.worktreeId ?? null)}
-          onOpenStepChat={openStepChat}
+          onOpenStepChat={openFollowupChat}
         />
       )}
 

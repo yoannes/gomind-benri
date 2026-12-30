@@ -1,3 +1,4 @@
+import { Loader2 } from 'lucide-react';
 import type { CodeReviewFileReport, CodeReviewReport } from '../../shared/autopilot';
 
 function isIssue(file: CodeReviewFileReport): boolean {
@@ -40,9 +41,11 @@ function statusBadge(file: CodeReviewFileReport) {
 
 function ReviewFileRow({
   file,
+  workingSessions,
   onOpen,
 }: {
   file: CodeReviewFileReport;
+  workingSessions?: ReadonlySet<string>;
   onOpen: (id: string, path: string) => void;
 }) {
   return (
@@ -54,17 +57,22 @@ function ReviewFileRow({
           <span className="badge badge-gray mono">Commit {file.commit.slice(0, 8)}</span>
         )}
         {file.finalEdit && <span className="badge badge-gray">Final edit not rescored</span>}
-        {file.sessions.map((id, index) => (
-          <button
-            type="button"
-            key={id}
-            className="btn btn-sm"
-            onClick={() => onOpen(id, file.path)}
-            aria-label={`Open editor ${index + 1} for ${file.path}`}
-          >
-            Editor {index + 1}
-          </button>
-        ))}
+        {file.sessions.map((id, index) => {
+          const working = workingSessions?.has(id) ?? false;
+          return (
+            <button
+              type="button"
+              key={id}
+              className="btn btn-sm"
+              onClick={() => onOpen(id, file.path)}
+              aria-label={`Open editor ${index + 1} for ${file.path}${working ? ' (working)' : ''}`}
+            >
+              {working && <Loader2 size={12} className="spin" />}
+              Editor {index + 1}
+              {working ? ' · Working…' : ''}
+            </button>
+          );
+        })}
       </div>
       {file.error && (
         <div className={`review-file-error${file.status === 'blocked' ? ' is-blocked' : ''}`}>
@@ -79,9 +87,11 @@ function ReviewFileRow({
 
 export function ReviewDetails({
   report,
+  workingSessions,
   onOpen,
 }: {
   report: CodeReviewReport;
+  workingSessions?: ReadonlySet<string>;
   onOpen: (id: string, path: string) => void;
 }) {
   const ordered = [...report.files].sort((a, b) => statusRank(a) - statusRank(b));
@@ -105,7 +115,12 @@ export function ReviewDetails({
       {pinIssues && (
         <div className="review-issues">
           {issues.map((file) => (
-            <ReviewFileRow key={file.path} file={file} onOpen={onOpen} />
+            <ReviewFileRow
+              key={file.path}
+              file={file}
+              workingSessions={workingSessions}
+              onOpen={onOpen}
+            />
           ))}
         </div>
       )}
@@ -122,7 +137,12 @@ export function ReviewDetails({
         </summary>
         <div className="review-files-list">
           {ordered.map((file) => (
-            <ReviewFileRow key={file.path} file={file} onOpen={onOpen} />
+            <ReviewFileRow
+              key={file.path}
+              file={file}
+              workingSessions={workingSessions}
+              onOpen={onOpen}
+            />
           ))}
         </div>
       </details>

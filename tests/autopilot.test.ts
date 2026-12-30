@@ -16,7 +16,10 @@ import {
 import {
   findStepAgent,
   followupReplyPreview,
+  hasActiveFollowup,
+  resolveStepFollowup,
   resolveStepFollowupState,
+  workingReviewSessions,
 } from '../src/renderer/components/step-followup';
 import {
   COMMIT_AND_PUSH_PROMPT,
@@ -1178,6 +1181,99 @@ describe('Dirty code review recovery state', () => {
       kind: 'error',
       agent: errored,
     });
+  });
+
+  it('tracks live follow-up turns on failed code review editor chats', () => {
+    const sid = 'benri-agent-ba45624a0b7e0d6c';
+    const filePath = 'gomind-api/tests/go152_1/helpers_test.go';
+    const run = relayAutopilotRun({
+      runId: 'benri-auto-review-1',
+      status: 'failed',
+      steps: [
+        {
+          index: 0,
+          stepType: 'code_review',
+          state: 'failed',
+          finishedAt: 2000,
+          review: {
+            base: 'a'.repeat(40),
+            head: 'b'.repeat(40),
+            files: [
+              {
+                path: filePath,
+                rules: ['code-rules/go/internal/testing.md'],
+                sessions: [sid],
+                commit: null,
+                finalEdit: false,
+                status: 'blocked',
+                error: 'Blocked: needs human approval',
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const step = run.steps[0];
+    expect(step.review?.files).toHaveLength(1);
+    const editorTag = {
+      runId: run.runId,
+      flowId: run.flowId,
+      stepIndex: 0,
+      attempt: 1,
+      role: 'step' as const,
+    };
+
+    const initial = makeAgent({
+      sessionId: sid,
+      state: 'done',
+      updatedAt: 1995,
+      autopilot: editorTag,
+      title: `[Code review] ${filePath}`,
+    });
+    expect(resolveStepFollowup(step, [initial], run.runId)).toBeNull();
+    expect(hasActiveFollowup(run, [initial])).toBe(false);
+    expect([...workingReviewSessions(step, [initial])]).toEqual([]);
+
+    const working = makeAgent({
+      ...initial,
+      state: 'working',
+      updatedAt: 2010,
+      lastReply: 'Moving Postgres invariants into internal/repository tests...',
+    });
+    expect(resolveStepFollowup(step, [working], run.runId)).toEqual({
+      kind: 'working',
+      agent: working,
+      filePath,
+    });
+    expect(hasActiveFollowup(run, [working])).toBe(true);
+    expect([...workingReviewSessions(step, [working])]).toEqual([sid]);
+
+    // Still detects working editor follow-ups before step.review arrives from the live stream.
+    expect(resolveStepFollowup({ ...step, review: undefined }, [working], run.runId)).toEqual({
+      kind: 'working',
+      agent: working,
+      filePath,
+    });
+
+    const replied = makeAgent({ ...initial, state: 'done', updatedAt: 2050 });
+    expect(resolveStepFollowup(step, [replied], run.runId)).toEqual({
+      kind: 'ready',
+      agent: replied,
+      updatedAt: 2050,
+      filePath,
+    });
+    expect(hasActiveFollowup(run, [replied])).toBe(false);
+
+    const errored = makeAgent({ ...initial, state: 'exited', updatedAt: 2050 });
+    expect(resolveStepFollowup(step, [errored], run.runId)).toEqual({
+      kind: 'error',
+      agent: errored,
+      filePath,
+    });
+
+    // Archived editor chats are ignored.
+    const archived = makeAgent({ ...working, archived: true });
+    expect(resolveStepFollowup(step, [archived], run.runId)).toBeNull();
   });
 
   it('detects stale HEAD failures on verification steps following Code review', () => {
