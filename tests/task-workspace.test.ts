@@ -8,7 +8,11 @@ import { GomindTasksService } from '../electron/services/gomind-tasks';
 import { FactoryMonitor } from '../electron/services/monitor';
 import * as ssh from '../electron/services/ssh';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
-import type { ProjectConfig, ProjectSnapshot } from '../src/shared/types';
+import {
+  buildRemoteHookScript,
+  buildSetupTerminalCommand,
+} from '../electron/services/workspace-scripts';
+import type { ProjectConfig, ProjectSnapshot, TerminalInfo } from '../src/shared/types';
 import {
   buildDefaultWorkflowYaml,
   canCreateTaskWorkspace,
@@ -17,6 +21,7 @@ import {
   parseWorkflowYaml,
   taskWorkspaceNames,
 } from '../src/shared/workflow';
+import { parseWorkspaceScriptsFromYaml } from '../src/shared/workspace-scripts';
 
 const minimal = 'version: 1\ngomind:\n  collection: demo\n';
 const mapped = `${minimal}  statuses: { queued: [todo], active: [in_progress], review: [in_review], done: [done] }
@@ -129,6 +134,9 @@ describe('workspace creation workflow', () => {
       worktreeRoot: '../worktrees',
       allowedStatuses: [],
       baseBranch: null,
+      runSetup: true,
+      setup: null,
+      archive: null,
       statusAfterCreate: null,
       skill: {
         enabled: true,
@@ -396,5 +404,183 @@ describe('create a workspace from a task', () => {
     expect((await before).workspaces).toHaveLength(0);
     expect((await after).workspaces.map((ws) => ws.id)).toEqual([worktree.id]);
     expect(lists).toBe(2);
+  });
+});
+
+describe('workspace scripts in benri.yaml', () => {
+  it('parses workspaceCreate.setup, archive, and runSetup with or without gomind', () => {
+    const standalone = `workspaceCreate:
+  setup: |
+    bash "$BENRI_ROOT_PATH/scripts/orca/worktree-setup.sh"
+  archive: |
+    bash "$BENRI_ROOT_PATH/scripts/orca/worktree-archive.sh"
+`;
+    expect(parseWorkspaceScriptsFromYaml(standalone)).toEqual({
+      ok: true,
+      scripts: {
+        setup: 'bash "$BENRI_ROOT_PATH/scripts/orca/worktree-setup.sh"',
+        archive: 'bash "$BENRI_ROOT_PATH/scripts/orca/worktree-archive.sh"',
+      },
+      runSetup: true,
+    });
+    expect(
+      parseWorkspaceScriptsFromYaml(
+        'workspaceCreate:\n  runSetup: false\n  setup: echo hi\n  archive: null\n'
+      )
+    ).toEqual({
+      ok: true,
+      scripts: { setup: 'echo hi', archive: null },
+      runSetup: false,
+    });
+    expect(parseWorkspaceScriptsFromYaml('workspaceCreate: [echo hi]').ok).toBe(false);
+    expect(parseWorkspaceScriptsFromYaml('workspaceCreate:\n  setup: 42').ok).toBe(false);
+    expect(parseWorkspaceScriptsFromYaml('workspaceCreate:\n  archive: "bad\\u0000"').ok).toBe(
+      false
+    );
+    expect(parseWorkspaceScriptsFromYaml('workspaceCreate:\n  runSetup: "yes"').ok).toBe(false);
+  });
+
+  it('preserves quotes, spaces, env vars, and multiline bodies across shell boundaries', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'benri-scripts-')));
+    try {
+      const rootPath = path.join(dir, "main's root");
+      const worktreePath = path.join(dir, 'worktree with spaces');
+      await fs.mkdir(rootPath);
+      await fs.mkdir(worktreePath);
+      const ctx = {
+        rootPath,
+        worktreePath,
+        worktreeName: 'worktree with spaces',
+        branch: 'feat/go-152',
+      };
+      const script = [
+        'printf "ROOT=%s\\n" "$BENRI_ROOT_PATH"',
+        'printf "WT=%s\\n" "$BENRI_WORKTREE_PATH"',
+        'printf "NAME=%s\\n" "$BENRI_WORKTREE_NAME"',
+        'printf "BRANCH=%s\\n" "$BENRI_WORKTREE_BRANCH"',
+        'printf "PWD=%s\\n" "$(pwd -P)"',
+      ].join('\n');
+
+      const termCmd = buildSetupTerminalCommand(script, ctx);
+      expect(termCmd).not.toContain('\n');
+      expect(termCmd).not.toContain('\r');
+      const termRun = await ssh.execLocal('/bin/sh', [
+        '-c',
+        `cd -P -- "${worktreePath}" && ${termCmd}`,
+      ]);
+      expect(termRun.ok).toBe(true);
+      expect(termRun.stdout).toContain(`ROOT=${rootPath}\n`);
+      expect(termRun.stdout).toContain(`WT=${worktreePath}\n`);
+      expect(termRun.stdout).toContain('NAME=worktree with spaces\n');
+      expect(termRun.stdout).toContain('BRANCH=feat/go-152\n');
+      expect(termRun.stdout).toContain(`PWD=${worktreePath}\n`);
+
+      const remoteScript = buildRemoteHookScript(script, ctx);
+      const remoteRun = await ssh.execLocal('/bin/sh', ['-c', remoteScript]);
+      expect(remoteRun.ok).toBe(true);
+      expect(remoteRun.stdout).toBe(termRun.stdout);
+
+      expect(() =>
+        buildSetupTerminalCommand('echo hi', { ...ctx, worktreePath: rootPath })
+      ).toThrow('main checkout');
+      expect(() => buildRemoteHookScript('echo hi', { ...ctx, worktreePath: rootPath })).toThrow(
+        'main checkout'
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('launches workspaceCreate.setup in a detached Setup terminal on create and via manual runSetup', async () => {
+    const setupYaml = `${mapped}workspaceCreate:
+  setup: |
+    bash "$BENRI_ROOT_PATH/scripts/orca/worktree-setup.sh"
+`;
+    const f = await fixture({ workflowYaml: setupYaml });
+    const createdTerminals: Array<{ worktreePath: string; title?: string; command?: string }> = [];
+    const appliedTerminals: TerminalInfo[] = [];
+    const fakeTerminal: TerminalInfo = {
+      handle: 'benri-term-setup01',
+      source: 'benri',
+      worktreeId: null,
+      worktreePath: worktree.path,
+      title: 'Setup',
+      status: 'running',
+      agentIdentity: null,
+      agentState: null,
+      agentSessionId: null,
+      command: 'setup',
+      cwd: worktree.path,
+      preview: '',
+      tabId: null,
+      leafId: null,
+    };
+    const service = new TaskWorkspaceService(
+      () => f.selected,
+      f.tasks,
+      {
+        pollProject: f.pollProject,
+        applyCliAgent: mock(() => {}),
+        applyWorkspaceTerminal: (_p, term) => {
+          appliedTerminals.push(term);
+        },
+      },
+      {
+        isConnected: () => true,
+        listAccounts: async () => {
+          throw new Error('unused');
+        },
+        createBenriTerminal: async (params) => {
+          createdTerminals.push(params);
+          return { ok: true, terminal: fakeTerminal };
+        },
+      }
+    );
+
+    const res = await service.create(request);
+    expect(res).toMatchObject({ ok: true, workspaceId: worktree.id, setup: { ok: true } });
+    expect(createdTerminals).toHaveLength(1);
+    expect(createdTerminals[0]?.title).toBe('Setup');
+    expect(createdTerminals[0]?.worktreePath).toBe(worktree.path);
+    expect(createdTerminals[0]?.command).toContain("BENRI_ROOT_PATH='/demo'");
+    expect(createdTerminals[0]?.command).toContain('worktree-setup.sh');
+    expect(appliedTerminals[0]?.worktreeId).toBe(worktree.id);
+
+    // Manual runSetup refuses main checkout and runs on non-root worktree.
+    f.state.list = success(
+      '/demo\0worktree /demo\0branch refs/heads/main\0\0' +
+        'worktree /work/ex-110\0branch refs/heads/ex-110\0\0'
+    );
+    expect(await service.runSetup('p', 'git:/demo')).toEqual({
+      ok: false,
+      error: 'Setup scripts do not run on the main checkout.',
+    });
+    const manual = await service.runSetup('p', 'git:/work/ex-110');
+    expect(manual).toMatchObject({ ok: true, terminal: { handle: 'benri-term-setup01' } });
+    expect(createdTerminals).toHaveLength(2);
+  });
+
+  it('skips automatic workspaceCreate.setup when workspaceCreate.runSetup is false', async () => {
+    const f = await fixture({
+      workflowYaml: `${mapped}workspaceCreate:\n  runSetup: false\n  setup: echo setup\n`,
+    });
+    const createTerminal = mock(async () => ({
+      ok: true as const,
+      terminal: {} as TerminalInfo,
+    }));
+    const service = new TaskWorkspaceService(
+      () => f.selected,
+      f.tasks,
+      { pollProject: f.pollProject, applyCliAgent: mock(() => {}) },
+      {
+        isConnected: () => true,
+        listAccounts: async () => {
+          throw new Error('unused');
+        },
+        createBenriTerminal: createTerminal,
+      }
+    );
+    expect(await service.create(request)).toEqual({ ok: true });
+    expect(createTerminal).not.toHaveBeenCalled();
   });
 });

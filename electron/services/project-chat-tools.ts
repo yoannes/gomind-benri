@@ -19,10 +19,12 @@ import type { HostToolCall, HostToolResult, RelayManager } from './relay-manager
 import { isCliAgent, verifyAgentAccount } from './skill-agents';
 import type { TaskWorkspaceService } from './task-workspace';
 import type { WorkspaceRemoveService } from './workspace-remove';
+import { loadWorkspaceScripts, runWorkspaceSetupScript } from './workspace-scripts';
 
 interface ProjectChatDeps {
   getProject: (id: string) => ProjectConfig | undefined;
-  monitor: Pick<FactoryMonitor, 'getAllSnapshots' | 'pollProject' | 'applyProjectChat'>;
+  monitor: Pick<FactoryMonitor, 'getAllSnapshots' | 'pollProject' | 'applyProjectChat'> &
+    Partial<Pick<FactoryMonitor, 'applyWorkspaceTerminal'>>;
   auth: Pick<GomindAuthService, 'getStatus' | 'getMcpConnection'>;
   tasks: Pick<GomindTasksService, 'getSnapshot' | 'syncProject'>;
   taskWorkspaces: Pick<TaskWorkspaceService, 'create'>;
@@ -31,7 +33,7 @@ interface ProjectChatDeps {
     RelayManager,
     'isConnected' | 'sharedOwner' | 'listAccounts' | 'startBenriAgent' | 'listBenriSessions'
   > &
-    Partial<Pick<RelayManager, 'relayOs'>>;
+    Partial<Pick<RelayManager, 'relayOs' | 'createBenriTerminal'>>;
   prepareGomindMcp?: (project: ProjectConfig) => Promise<{ url: string; token: string } | null>;
 }
 
@@ -482,6 +484,14 @@ export class ProjectChatService {
         (ws) =>
           ws.branch === branch || (created.path && normPath(ws.path) === normPath(created.path))
       );
+      const setup = await this.maybeRunCreatedWorktreeSetup(
+        project,
+        created.root,
+        created.path,
+        workspace,
+        name,
+        branch
+      );
       return {
         ok: true,
         result: {
@@ -490,6 +500,7 @@ export class ProjectChatService {
           workspace: workspace
             ? workspaceSummary(workspace, null)
             : { name, branch, path: created.path },
+          ...(setup ? { setup } : {}),
         },
       };
     } catch (err) {
@@ -497,22 +508,50 @@ export class ProjectChatService {
     }
   }
 
+  private async maybeRunCreatedWorktreeSetup(
+    project: ProjectConfig,
+    rootPath: string,
+    createdPath: string | null,
+    workspace: WorkspaceInfo | undefined,
+    name: string,
+    branch: string
+  ): Promise<{ started: boolean; error?: string } | null> {
+    const worktreePath = workspace?.path || createdPath;
+    if (!worktreePath || workspace?.isMainWorktree) return null;
+    const loaded = await loadWorkspaceScripts(project, rootPath);
+    if (!loaded.ok) return { started: false, error: loaded.error };
+    if (!loaded.runSetup || !loaded.scripts.setup) return null;
+    const res = await runWorkspaceSetupScript(
+      project,
+      {
+        rootPath,
+        worktreePath,
+        worktreeName: workspace?.name || name,
+        branch: workspace?.branch ?? branch,
+      },
+      loaded.scripts.setup,
+      { relay: this.deps.relay, monitor: this.deps.monitor, workspaceId: workspace?.id }
+    );
+    return res.ok ? { started: true } : { started: false, error: res.error };
+  }
+
   private async createWorktree(
     project: ProjectConfig,
     root: string,
     config: WorkflowConfig | null,
     spec: { name: string; branch: string; baseBranch: string | null }
-  ): Promise<{ ok: true; path: string | null } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; path: string | null; root: string } | { ok: false; error: string }> {
     const git = await inspectGitRepository(project, root);
     if (this.deps.getProject(project.id)?.updatedAt !== project.updatedAt) {
       return { ok: false, error: 'Project settings changed. Check the repository and try again.' };
     }
-    return createNamedGitWorktree(project, git.root, {
+    const res = await createNamedGitWorktree(project, git.root, {
       name: spec.name,
       branch: spec.branch,
       worktreeRoot: config?.workspaceCreate.worktreeRoot ?? '..',
       baseBranch: spec.baseBranch,
     });
+    return res.ok ? { ok: true, path: res.path, root: git.root } : res;
   }
 
   private async removeWorkspace(

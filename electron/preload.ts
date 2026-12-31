@@ -82,6 +82,8 @@ const api: BenriApi = {
     };
   },
   removeWorkspace: (request) => ipcRenderer.invoke('workspaces:remove', request),
+  runWorkspaceSetup: (projectId, workspaceId) =>
+    ipcRenderer.invoke('workspaces:run-setup', projectId, workspaceId),
   getProjectUsage: (projectId: string, includeUnselected: boolean) =>
     ipcRenderer.invoke('relay:project-usage', projectId, includeUnselected),
   getAllSnapshots: () => ipcRenderer.invoke('monitor:get-snapshots'),

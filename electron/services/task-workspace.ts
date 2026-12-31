@@ -12,6 +12,7 @@ import type {
   WorkflowConfig,
   WorkspaceCommitPage,
   WorkspaceInfo,
+  WorkspaceSetupResult,
   WorkspaceSkillRequest,
 } from '../../src/shared/types';
 import { canCreateTaskWorkspace, matchTaskToWorkspace } from '../../src/shared/workflow';
@@ -22,6 +23,7 @@ import type { RelayManager } from './relay-manager';
 import { accountEnvironment, installedCliAgents, isCliAgent, launchCliAgent } from './skill-agents';
 import { copySkillIntoWorkspace, listProjectSkills } from './skills';
 import { readWorkspaceGit } from './workspace-git';
+import { loadWorkspaceScripts, runWorkspaceSetupScript } from './workspace-scripts';
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -347,6 +349,111 @@ export class TaskWorkspaceService {
     if (project.sharedRelay) await this.relay?.sharedEvent?.(project, linked.path, 'created');
     return this.finishCreation(project, taskId, { task, config }, target, linked, skill);
   }
+  async runSetup(projectId: string, workspaceId: string): Promise<WorkspaceSetupResult> {
+    const project = this.getProject(projectId);
+    if (!project) return { ok: false, error: 'Project not found.' };
+    try {
+      const target = await prepareWorkspace(project);
+      if (this.getProject(project.id)?.updatedAt !== project.updatedAt) {
+        return { ok: false, error: 'Project settings changed. Refresh and try again.' };
+      }
+      const current = target.workspaces.find((ws) => ws.id === workspaceId);
+      if (!current?.path) {
+        return { ok: false, error: 'Workspace not found in the configured repository.' };
+      }
+      if (current.isMainWorktree || current.path === target.root) {
+        return { ok: false, error: 'Setup scripts do not run on the main checkout.' };
+      }
+      const loaded = await loadWorkspaceScripts(project, target.root);
+      if (this.getProject(project.id)?.updatedAt !== project.updatedAt) {
+        return { ok: false, error: 'Project settings changed. Refresh and try again.' };
+      }
+      if (!loaded.ok) return { ok: false, error: loaded.error };
+      if (!loaded.scripts.setup) {
+        return { ok: false, error: 'No workspaceCreate.setup script is configured in benri.yaml.' };
+      }
+      return await runWorkspaceSetupScript(
+        project,
+        {
+          rootPath: target.root,
+          worktreePath: current.path,
+          worktreeName: current.name,
+          branch: current.branch,
+        },
+        loaded.scripts.setup,
+        { relay: this.relay, monitor: this.monitor, workspaceId: current.id }
+      );
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
+  private async maybeRunSetup(
+    project: ProjectConfig,
+    rootPath: string,
+    linked: WorkspaceInfo,
+    config: WorkflowConfig
+  ): Promise<WorkspaceSetupResult | undefined> {
+    const setupScript = config.workspaceCreate.runSetup ? config.workspaceCreate.setup : null;
+    if (!setupScript || !linked.path || linked.isMainWorktree) return undefined;
+    return runWorkspaceSetupScript(
+      project,
+      {
+        rootPath,
+        worktreePath: linked.path,
+        worktreeName: linked.name,
+        branch: linked.branch,
+      },
+      setupScript,
+      { relay: this.relay, monitor: this.monitor, workspaceId: linked.id }
+    );
+  }
+
+  private async applyStatusAfterCreate(
+    project: ProjectConfig,
+    taskId: string,
+    task: GomindTaskInfo,
+    config: WorkflowConfig
+  ): Promise<string | null> {
+    const newStatus = config.workspaceCreate.statusAfterCreate;
+    if (!newStatus || newStatus === task.status) return null;
+    if (this.getProject(project.id)?.updatedAt !== project.updatedAt) {
+      return 'Settings changed. The task status was left unchanged.';
+    }
+    const updated = await this.tasks.updateTaskStatus(
+      project,
+      { projectId: project.id, taskId, newStatus },
+      { task, config }
+    );
+    return updated.ok ? null : updated.error || 'Could not update the Gomind task status.';
+  }
+
+  private async launchCreatedSkill(
+    project: ProjectConfig,
+    taskId: string,
+    expected: { task: GomindTaskInfo; config: WorkflowConfig; status: string | null },
+    target: Target,
+    linked: WorkspaceInfo,
+    skill: SkillSelection
+  ): Promise<SkillRunResult> {
+    try {
+      const fresh = await this.tasks.getWorkspaceTask(project, taskId);
+      if (
+        fresh.task.subject !== expected.task.subject ||
+        fresh.task.status !== expected.status ||
+        !isDeepStrictEqual(fresh.config, expected.config)
+      ) {
+        throw new Error(
+          'The task or workflow changed during creation. Check it before starting the skill.'
+        );
+      }
+      validateSkill(fresh.config, skill);
+      return await this.launch(project, target, linked, skill);
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
   private async finishCreation(
     project: ProjectConfig,
     taskId: string,
@@ -355,39 +462,35 @@ export class TaskWorkspaceService {
     linked: WorkspaceInfo,
     skill?: SkillSelection
   ): Promise<TaskWorkspaceResult> {
-    const newStatus = config.workspaceCreate.statusAfterCreate;
-    if (newStatus && newStatus !== task.status) {
-      if (this.getProject(project.id)?.updatedAt !== project.updatedAt) {
-        return { ok: true, warning: 'Settings changed. The task status was left unchanged.' };
-      }
-      const updated = await this.tasks.updateTaskStatus(
-        project,
-        { projectId: project.id, taskId, newStatus },
-        { task, config }
-      );
-      if (!updated.ok) {
-        return { ok: true, warning: updated.error || 'Could not update the Gomind task status.' };
-      }
+    const statusWarning = await this.applyStatusAfterCreate(project, taskId, task, config);
+    if (statusWarning) return { ok: true, warning: statusWarning };
+
+    const setup = await this.maybeRunSetup(project, target.root, linked, config);
+    const setupWarning = setup ? (setup.ok ? setup.warning : setup.error) : undefined;
+    if (!skill) {
+      return {
+        ok: true,
+        ...(setupWarning ? { warning: setupWarning } : {}),
+        ...(setup ? { workspaceId: linked.id, setup } : {}),
+      };
     }
-    if (!skill) return { ok: true };
     // Creation has committed. A failed launch is retried on the existing card,
     // never by repeating the checkout or a configured status transition.
-    try {
-      const fresh = await this.tasks.getWorkspaceTask(project, taskId);
-      if (
-        fresh.task.subject !== task.subject ||
-        fresh.task.status !== (newStatus || task.status) ||
-        !isDeepStrictEqual(fresh.config, config)
-      ) {
-        throw new Error(
-          'The task or workflow changed during creation. Check it before starting the skill.'
-        );
-      }
-      validateSkill(fresh.config, skill);
-      const result = await this.launch(project, target, linked, skill);
-      return { ok: true, workspaceId: linked.id, skill: result };
-    } catch (err) {
-      return { ok: true, workspaceId: linked.id, skill: { ok: false, error: message(err) } };
-    }
+    const expectedStatus = config.workspaceCreate.statusAfterCreate || task.status;
+    const skillResult = await this.launchCreatedSkill(
+      project,
+      taskId,
+      { task, config, status: expectedStatus },
+      target,
+      linked,
+      skill
+    );
+    return {
+      ok: true,
+      workspaceId: linked.id,
+      skill: skillResult,
+      ...(setupWarning ? { warning: setupWarning } : {}),
+      ...(setup ? { setup } : {}),
+    };
   }
 }

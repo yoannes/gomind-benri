@@ -15,6 +15,33 @@ worktrees created outside Benri.
   protects the root worktree and asks before force-removing uncommitted files or
   deleting the local branch.
 
+## Worktree setup and archive scripts (`benri.yaml`)
+
+Like `orca.yaml`, `benri.yaml` in the primary checkout can define `setup` and
+`archive` hooks under `workspaceCreate` for non-root worktrees:
+
+```yaml
+workspaceCreate:
+  runSetup: true
+  setup: |
+    bash "$BENRI_ROOT_PATH/scripts/orca/worktree-setup.sh"
+  archive: |
+    bash "$BENRI_ROOT_PATH/scripts/orca/worktree-archive.sh"
+```
+
+- Benri always reads `workspaceCreate.setup` and `workspaceCreate.archive` from
+  the **primary checkout's** `benri.yaml` (falling back to saved project YAML),
+  never from the target worktree.
+- Both hooks receive `BENRI_ROOT_PATH`, `BENRI_WORKTREE_PATH`,
+  `BENRI_WORKTREE_NAME`, and `BENRI_WORKTREE_BRANCH` with `cwd` in the worktree.
+- **`workspaceCreate.setup`** runs automatically in a detached **Setup**
+  terminal when creating a worktree (unless `workspaceCreate.runSetup: false`),
+  and can be re-run anytime via **Run setup** on a non-root workspace's
+  **Overview** tab.
+- **`workspaceCreate.archive`** runs synchronously before `git worktree remove`.
+  If it fails, Benri stops removal so you can inspect the error or retry with
+  **Force remove**.
+
 ## Chat surfaces in Benri
 
 Benri keeps different chat scopes cleanly separated:

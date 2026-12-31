@@ -1333,6 +1333,18 @@ function registerIpcHandlers(history: TaskChatStore): void {
   ipcMain.handle('workspaces:remove', (_event, request: WorkspaceRemoveRequest) =>
     workspaceRemovals.remove(request)
   );
+  ipcMain.handle('workspaces:run-setup', (event, projectId: string, workspaceId: string) => {
+    if (
+      !isAuthorizedFrame(event) ||
+      typeof projectId !== 'string' ||
+      typeof workspaceId !== 'string' ||
+      !projectId.trim() ||
+      !workspaceId.trim()
+    ) {
+      return { ok: false, error: 'Invalid workspace setup request.' };
+    }
+    return taskWorkspaces.runSetup(projectId.trim(), workspaceId.trim());
+  });
   projectChats = new ProjectChatService({
     getProject: (id) => store.get(id),
     monitor,

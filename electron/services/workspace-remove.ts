@@ -7,6 +7,7 @@ import type {
 import { inspectGitRepository, removeGitWorktree } from './git-worktrees';
 import type { FactoryMonitor } from './monitor';
 import { isBenriAgentId, isBenriTerminalHandle, type RelayManager } from './relay-manager';
+import { loadWorkspaceScripts, runWorkspaceArchiveScript } from './workspace-scripts';
 
 function normPath(p: string | null | undefined): string {
   return (p ?? '').trim().replace(/\/+$/, '');
@@ -30,7 +31,11 @@ function validateRequest(request: unknown): WorkspaceRemoveRequest | WorkspaceRe
   if (!projectId || !workspaceId) {
     return { ok: false, code: 'invalid_request', error: 'Select a project and workspace first.' };
   }
-  if (!isOptionalBool(raw.force) || !isOptionalBool(raw.deleteBranch)) {
+  if (
+    !isOptionalBool(raw.force) ||
+    !isOptionalBool(raw.deleteBranch) ||
+    !isOptionalBool(raw.runArchiveScript)
+  ) {
     return { ok: false, code: 'invalid_request', error: 'Invalid workspace removal options.' };
   }
   return {
@@ -38,6 +43,7 @@ function validateRequest(request: unknown): WorkspaceRemoveRequest | WorkspaceRe
     workspaceId,
     force: raw.force,
     deleteBranch: raw.deleteBranch,
+    runArchiveScript: raw.runArchiveScript,
   };
 }
 
@@ -198,6 +204,55 @@ export class WorkspaceRemoveService {
     };
   }
 
+  private async maybeRunArchiveScript(
+    project: ProjectConfig,
+    root: string,
+    current: WorkspaceInfo & { path: string },
+    request: WorkspaceRemoveRequest
+  ): Promise<
+    | { ok: true; warning?: string }
+    | { ok: false; code: 'archive_failed' | 'settings_changed'; error: string }
+  > {
+    if (request.runArchiveScript === false) return { ok: true };
+    const loaded = await loadWorkspaceScripts(project, root);
+    if (this.settingsChanged(project)) {
+      return {
+        ok: false,
+        code: 'settings_changed',
+        error: 'Project settings changed. Refresh and try again.',
+      };
+    }
+    if (!loaded.ok) {
+      return request.force
+        ? { ok: true, warning: `Skipped archive script: ${loaded.error}` }
+        : { ok: false, code: 'archive_failed', error: loaded.error };
+    }
+    if (!loaded.scripts.archive) return { ok: true };
+    const res = await runWorkspaceArchiveScript(
+      project,
+      {
+        rootPath: root,
+        worktreePath: current.path,
+        worktreeName: current.name,
+        branch: current.branch,
+      },
+      loaded.scripts.archive
+    );
+    if (this.settingsChanged(project)) {
+      return {
+        ok: false,
+        code: 'settings_changed',
+        error: 'Project settings changed. Refresh and try again.',
+      };
+    }
+    if (!res.ok) {
+      return request.force
+        ? { ok: true, warning: `${res.error} Continued with force remove.` }
+        : { ok: false, code: 'archive_failed', error: res.error };
+    }
+    return { ok: true };
+  }
+
   private async removeGitWorkspace(
     project: ProjectConfig,
     ws: WorkspaceInfo,
@@ -213,7 +268,7 @@ export class WorkspaceRemoveService {
     }
     const git = await inspectGitRepository(project, root);
     const current = git.workspaces.find((item) => normPath(item.path) === normPath(ws.path));
-    if (!current) {
+    if (!current?.path) {
       return {
         ok: false,
         code: 'not_found',
@@ -234,11 +289,21 @@ export class WorkspaceRemoveService {
         error: 'Project settings changed. Refresh and try again.',
       };
     }
-    return removeGitWorktree(project, git.root, current.path, {
+    const archive = await this.maybeRunArchiveScript(
+      project,
+      git.root,
+      { ...current, path: current.path },
+      request
+    );
+    if (!archive.ok) return archive;
+    const removed = await removeGitWorktree(project, git.root, current.path, {
       force: request.force,
       deleteBranch: request.deleteBranch,
       branch: current.branch,
     });
+    if (!removed.ok) return removed;
+    const warning = joinWarnings(archive.warning, removed.warning);
+    return warning ? { ...removed, warning } : removed;
   }
 
   private async reconcileOutcome(

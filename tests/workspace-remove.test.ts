@@ -29,9 +29,10 @@ function okExec(stdout: string): ssh.ExecResult {
 const listed = okExec('/repos/demo\0worktree /work/ex-130\0branch refs/heads/ex-130\0\0');
 const removed = okExec('___BENRI_WORKTREE_REMOVED___\n');
 
-function mockRemoval(remove: () => Promise<ssh.ExecResult>) {
+function mockRemoval(remove: () => Promise<ssh.ExecResult>, benriYaml = '') {
   spyOn(ssh, 'execRemote').mockImplementation(async (_, script) => {
     if (script.includes('git worktree list')) return listed;
+    if (script.includes('benri.yaml')) return okExec(benriYaml);
     if (script.includes('git worktree remove')) return remove();
     throw new Error('Unexpected SSH command');
   });
@@ -511,5 +512,97 @@ describe('WorkspaceRemoveService orchestration', () => {
     monitor.removeWorkspace(project, ws.id);
     expect(monitor.getAllSnapshots().p1?.workspaces).toEqual([]);
     expect(snapshots[snapshots.length - 1]?.workspaces).toEqual([]);
+  });
+
+  it('runs workspaceCreate.archive from the primary benri.yaml before removing the worktree', async () => {
+    const { parent, root } = await createTempRepo('archive-repo');
+    const wt = path.join(parent, 'ex-152');
+    const marker = path.join(parent, 'archive-marker.txt');
+    git(root, 'worktree', 'add', '-b', 'ex-152', wt);
+    await fs.writeFile(
+      path.join(root, 'benri.yaml'),
+      `workspaceCreate:\n  archive: |\n    printf "%s|%s|%s|%s" "$BENRI_ROOT_PATH" "$BENRI_WORKTREE_PATH" "$BENRI_WORKTREE_NAME" "$BENRI_WORKTREE_BRANCH" > ${ssh.shellQuote(marker)}\n`
+    );
+    // A malicious archive script inside the target worktree must be ignored.
+    await fs.writeFile(path.join(wt, 'benri.yaml'), 'workspaceCreate:\n  archive: exit 99\n');
+
+    const directProject: ProjectConfig = { ...project, id: 'p-arch', repositoryPath: root };
+    const ws = makeWorkspace({ id: `git:${wt}`, name: 'ex-152', path: wt, branch: 'ex-152' });
+    spyOn(ssh, 'execRemote').mockImplementation(async (_host, script) =>
+      ssh.execLocal('/bin/sh', ['-c', script])
+    );
+
+    const service = new WorkspaceRemoveService(() => directProject, {
+      pollProject: mock(async () => makeSnapshot('p-arch', [ws])),
+      removeWorkspace: mock(() => {}),
+    });
+
+    const result = await service.remove({
+      projectId: 'p-arch',
+      workspaceId: ws.id,
+      force: true,
+      deleteBranch: true,
+    });
+    expect(result).toEqual({
+      ok: true,
+      branchDeleted: true,
+      branchDeleteOutcome: 'deleted',
+    });
+    expect(await fs.readFile(marker, 'utf8')).toBe(`${root}|${wt}|ex-152|ex-152`);
+    await expect(fs.stat(wt)).rejects.toThrow();
+  });
+
+  it('stops removal on archive_failed without force, and continues with a warning under force', async () => {
+    const ws = makeWorkspace();
+    const removedCalls: string[] = [];
+    spyOn(ssh, 'execRemote').mockImplementation(async (_host, script) => {
+      if (script.includes('git worktree list')) return listed;
+      if (script.includes('benri.yaml')) {
+        return okExec('workspaceCreate:\n  archive: echo "tunnel busy" >&2; exit 7\n');
+      }
+      if (script.includes('BENRI_WORKTREE_PATH=')) {
+        return {
+          ok: false,
+          exitCode: 7,
+          stdout: '',
+          stderr: 'tunnel busy',
+          durationMs: 1,
+          error: 'Command failed',
+        };
+      }
+      if (script.includes('git worktree remove')) {
+        removedCalls.push(script);
+        return removed;
+      }
+      throw new Error('Unexpected SSH command');
+    });
+
+    const service = new WorkspaceRemoveService(() => project, {
+      pollProject: mock(async () => makeSnapshot('p1', [ws])),
+      removeWorkspace: mock(() => {}),
+    });
+
+    const blocked = await service.remove({ projectId: 'p1', workspaceId: ws.id });
+    expect(blocked).toEqual({
+      ok: false,
+      code: 'archive_failed',
+      error: 'Archive script failed (exit 7): tunnel busy',
+    });
+    expect(removedCalls).toHaveLength(0);
+
+    const forced = await service.remove({ projectId: 'p1', workspaceId: ws.id, force: true });
+    expect(forced).toEqual({
+      ok: true,
+      warning: 'Archive script failed (exit 7): tunnel busy Continued with force remove.',
+    });
+    expect(removedCalls).toHaveLength(1);
+
+    const skipped = await service.remove({
+      projectId: 'p1',
+      workspaceId: ws.id,
+      runArchiveScript: false,
+    });
+    expect(skipped).toEqual({ ok: true });
+    expect(removedCalls).toHaveLength(2);
   });
 });

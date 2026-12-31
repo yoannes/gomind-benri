@@ -245,6 +245,14 @@ interface WorkflowWritesConfig {
   defaultAuthor?: string;
 }
 
+export interface WorkspaceScriptsConfig {
+  setup: string | null;
+  archive: string | null;
+}
+
+export type WorkspaceSetupResult =
+  { ok: true; terminal?: TerminalInfo; warning?: string } | { ok: false; error: string };
+
 export interface WorkflowConfig {
   version: 1;
   gomind: {
@@ -285,6 +293,9 @@ export interface WorkflowConfig {
     worktreeRoot: string;
     allowedStatuses: string[];
     baseBranch: string | null;
+    runSetup: boolean;
+    setup: string | null;
+    archive: string | null;
     statusAfterCreate: string | null;
     skill: {
       enabled: boolean;
@@ -375,7 +386,13 @@ export interface TaskWorkspaceRequest {
 }
 
 export type TaskWorkspaceResult =
-  | { ok: true; warning?: string; workspaceId?: string; skill?: SkillRunResult }
+  | {
+      ok: true;
+      warning?: string;
+      workspaceId?: string;
+      skill?: SkillRunResult;
+      setup?: WorkspaceSetupResult;
+    }
   | { ok: false; error: string };
 
 export interface WorkspaceRemoveRequest {
@@ -383,6 +400,7 @@ export interface WorkspaceRemoveRequest {
   workspaceId: string;
   force?: boolean;
   deleteBranch?: boolean;
+  runArchiveScript?: boolean;
 }
 
 export type WorkspaceRemoveErrorCode =
@@ -390,6 +408,7 @@ export type WorkspaceRemoveErrorCode =
   | 'not_found'
   | 'root_protected'
   | 'uncommitted_changes'
+  | 'archive_failed'
   | 'busy'
   | 'settings_changed'
   | 'provider_unavailable'
@@ -1090,6 +1109,7 @@ export interface BenriApi {
   endTaskChat: (viewId: string) => Promise<void>;
   onTaskChatUpdate: (cb: (event: TaskChatUpdateEvent) => void) => () => void;
   removeWorkspace: (request: WorkspaceRemoveRequest) => Promise<WorkspaceRemoveResult>;
+  runWorkspaceSetup: (projectId: string, workspaceId: string) => Promise<WorkspaceSetupResult>;
   getTaskComments: (
     projectId: string,
     taskId: string,

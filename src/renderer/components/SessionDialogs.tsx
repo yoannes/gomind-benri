@@ -115,6 +115,7 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
             pendingRemoveWorkspace.workspace.id,
           ])}
           choiceKey={pendingRemoveWorkspace.choiceKey}
+          hasArchiveScript={dashboard.workspaceScripts.hasArchive}
           target={pendingRemoveWorkspace}
           review={pendingRemoveWorkspace.review}
           onCancel={() => workspaceRemoval.setPending(null)}

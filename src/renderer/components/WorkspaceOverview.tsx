@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Bot,
   Clock,
   FolderGit2,
@@ -8,11 +9,17 @@ import {
   Terminal,
   Trash2,
   Workflow,
+  Wrench,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
 import { taskChatScope } from '../../shared/task-chat';
-import type { GomindAuthStatus, ProjectConfig, ProjectTasksSnapshot } from '../../shared/types';
+import type {
+  GomindAuthStatus,
+  ProjectConfig,
+  ProjectTasksSnapshot,
+  TerminalInfo,
+} from '../../shared/types';
 import { formatIdleDuration } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
 import { TaskChat } from './TaskChat';
@@ -33,6 +40,8 @@ interface Props {
   autoRefresh: boolean;
   onLaunch?: (kind: 'agent' | 'terminal' | 'autopilot') => void;
   onRemove?: () => void;
+  onSetupStarted?: (terminal: TerminalInfo) => void;
+  hasSetupScript?: boolean;
   relayConnected: boolean;
   removing: boolean;
   children: ReactNode;
@@ -41,11 +50,16 @@ interface Props {
 function OverviewActions({
   onLaunch,
   onRemove,
+  onRunSetup,
+  setupRunning,
   relayConnected,
   removing,
   current,
-}: Pick<Props, 'onLaunch' | 'onRemove' | 'relayConnected' | 'removing' | 'current'>) {
-  if (!onLaunch && !onRemove && !removing) return null;
+}: Pick<Props, 'onLaunch' | 'onRemove' | 'relayConnected' | 'removing' | 'current'> & {
+  onRunSetup?: () => void;
+  setupRunning: boolean;
+}) {
+  if (!onLaunch && !onRemove && !onRunSetup && !removing) return null;
   return (
     <div className="overview-actions">
       {onLaunch && (
@@ -62,6 +76,18 @@ function OverviewActions({
             </button>
           )}
         </>
+      )}
+      {onRunSetup && (
+        <button
+          type="button"
+          className="btn"
+          disabled={setupRunning}
+          title="Run workspaceCreate.setup from benri.yaml in this worktree"
+          onClick={onRunSetup}
+        >
+          {setupRunning ? <Loader2 size={14} className="spin" /> : <Wrench size={14} />}
+          {setupRunning ? 'Running setup…' : 'Run setup'}
+        </button>
       )}
       {removing ? (
         <button type="button" className="btn btn-danger" disabled>
@@ -161,8 +187,32 @@ function OverviewContent(props: Props) {
     nowMs,
     autoRefresh,
     removing,
+    hasSetupScript,
+    onSetupStarted,
   } = props;
   const { workspace, isRoot } = current;
+  const [setupRunning, setSetupRunning] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const canRunSetup = Boolean(
+    hasSetupScript && !isRoot && workspace.path && !removing && props.onLaunch
+  );
+  const handleRunSetup = canRunSetup
+    ? () => {
+        if (setupRunning) return;
+        setSetupRunning(true);
+        setSetupError(null);
+        void window.benri
+          .runWorkspaceSetup(projectId, workspace.id)
+          .then((res) => {
+            if (!res.ok) setSetupError(res.error);
+            else if (res.terminal) onSetupStarted?.(res.terminal);
+          })
+          .catch((err) => {
+            setSetupError(err instanceof Error ? err.message : 'Could not run setup script.');
+          })
+          .finally(() => setSetupRunning(false));
+      }
+    : undefined;
   return (
     <div className="workspace-overview">
       <div className="overview-content">
@@ -181,11 +231,21 @@ function OverviewContent(props: Props) {
           <OverviewActions
             onLaunch={props.onLaunch}
             onRemove={props.onRemove}
+            onRunSetup={handleRunSetup}
+            setupRunning={setupRunning}
             relayConnected={props.relayConnected}
             removing={removing}
             current={current}
           />
         </header>
+        {setupError && (
+          <div className="banner banner-error" role="alert">
+            <div className="banner-body">
+              <AlertCircle size={15} />
+              <div className="banner-detail">{setupError}</div>
+            </div>
+          </div>
+        )}
         {workspace.comment && <p className="overview-note">{workspace.comment}</p>}
         <div className="overview-columns">
           <div className="overview-column">

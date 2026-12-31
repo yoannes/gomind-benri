@@ -8,6 +8,7 @@ import './remove-workspace-modal.css';
 interface Props {
   target: PendingRemoveWorkspace;
   choiceKey: string;
+  hasArchiveScript?: boolean;
   review?: RemovalReview;
   onCancel: () => void;
   onConfirm: (choice: RemovalChoice) => void;
@@ -117,7 +118,13 @@ function OptionCheckbox({
   );
 }
 
-function ImpactNotices({ summary }: { summary: ReturnType<typeof summarizeWorkspace> }) {
+function ImpactNotices({
+  summary,
+  hasArchiveScript,
+}: {
+  summary: ReturnType<typeof summarizeWorkspace>;
+  hasArchiveScript?: boolean;
+}) {
   const sessionText = activeSessionSummary(summary.runningTerminals, summary.activeAgents);
   const containerLabel = containerSummaryLabel(summary.totalContainers, summary.runningContainers);
 
@@ -127,8 +134,10 @@ function ImpactNotices({ summary }: { summary: ReturnType<typeof summarizeWorksp
         <div className="skill-warn remove-workspace-warn">
           <AlertTriangle size={14} />
           <span>
-            <strong>{containerLabel}</strong> attached to this workspace. Removing the worktree
-            won’t stop or delete containers.
+            <strong>{containerLabel}</strong> attached to this workspace.{' '}
+            {hasArchiveScript
+              ? 'Benri will run workspaceCreate.archive from benri.yaml before removing the worktree.'
+              : 'Removing the worktree won’t stop or delete containers.'}
           </span>
         </div>
       )}
@@ -160,6 +169,7 @@ interface OptionsPanelProps {
   workspace: WorkspaceInfo;
   deleteBranch: boolean;
   force: boolean;
+  hasArchiveScript?: boolean;
   failureCode: WorkspaceRemoveErrorCode | null;
   onToggleDeleteBranch: (next: boolean) => void;
   onToggleForce: (next: boolean) => void;
@@ -169,6 +179,7 @@ function RemoveOptionsPanel({
   workspace,
   deleteBranch,
   force,
+  hasArchiveScript,
   failureCode,
   onToggleDeleteBranch,
   onToggleForce,
@@ -190,9 +201,15 @@ function RemoveOptionsPanel({
 
       <OptionCheckbox
         checked={force}
-        highlight={force || failureCode === 'uncommitted_changes'}
+        highlight={
+          force || failureCode === 'uncommitted_changes' || failureCode === 'archive_failed'
+        }
         title="Force remove"
-        hint="Discard uncommitted or untracked files in this worktree."
+        hint={
+          hasArchiveScript || failureCode === 'archive_failed'
+            ? 'Discard uncommitted files and continue even if workspaceCreate.archive fails.'
+            : 'Discard uncommitted or untracked files in this worktree.'
+        }
         onChange={onToggleForce}
       />
     </div>
@@ -202,6 +219,7 @@ function RemoveOptionsPanel({
 export function ConfirmRemoveWorkspaceModal({
   target,
   choiceKey,
+  hasArchiveScript,
   review,
   onCancel,
   onConfirm,
@@ -271,15 +289,18 @@ export function ConfirmRemoveWorkspaceModal({
         {workspace.path && <div className="remove-workspace-path mono">{workspace.path}</div>}
 
         <p id={descId} className="remove-workspace-summary">
-          This removes the Git worktree from the project host. The main checkout stays in place.
+          {hasArchiveScript
+            ? 'This runs workspaceCreate.archive from benri.yaml and removes the Git worktree from the project host. The main checkout stays in place.'
+            : 'This removes the Git worktree from the project host. The main checkout stays in place.'}
         </p>
 
-        <ImpactNotices summary={summary} />
+        <ImpactNotices summary={summary} hasArchiveScript={hasArchiveScript} />
 
         <RemoveOptionsPanel
           workspace={workspace}
           deleteBranch={deleteBranch}
           force={force}
+          hasArchiveScript={hasArchiveScript}
           failureCode={review?.failure.code ?? null}
           onToggleDeleteBranch={(next) => setChoice({ ...choice, deleteBranch: next })}
           onToggleForce={(next) => setChoice({ ...choice, force: next })}

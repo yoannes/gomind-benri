@@ -399,6 +399,10 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             nowMs={dashboard.nowMs}
             onLaunch={launch}
             onRemove={remove}
+            hasSetupScript={dashboard.workspaceScripts.hasSetup}
+            onSetupStarted={(terminal) =>
+              tabs.openSession(terminal, current.workspace.name, current.workspace.id)
+            }
             relayConnected={snapshot?.relay?.state === 'connected'}
             removing={removing}
           >

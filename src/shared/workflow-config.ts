@@ -8,6 +8,7 @@ import type {
   WorkflowFieldMapping,
   WorkspaceGroupBy,
 } from './types';
+import { parseWorkspaceCreateScripts, WorkspaceScriptsError } from './workspace-scripts';
 
 const DEFAULT_DEPENDS_ON_PREDICATES = ['depends_on', 'blocked_by'];
 
@@ -369,6 +370,8 @@ function parseWorkspaceCreation(
     enabled: create.enabled !== false,
     worktreeRoot,
     baseBranch: asString(create.baseBranch) || null,
+    runSetup: create.runSetup !== false,
+    ...parseWorkspaceCreateScripts(create),
     ...parseCreationStatuses(create, statuses),
     skill: parseSkillOptions(create.skill),
   };
@@ -447,7 +450,11 @@ export function parseWorkflowYaml(
   try {
     return { ok: true, config: parseDocument(asRecord(doc), fallbackCollection) };
   } catch (err) {
-    if (err instanceof WorkflowError || err instanceof AutopilotConfigError) {
+    if (
+      err instanceof WorkflowError ||
+      err instanceof AutopilotConfigError ||
+      err instanceof WorkspaceScriptsError
+    ) {
       return { ok: false, error: err.message };
     }
     throw err;

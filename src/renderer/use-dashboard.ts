@@ -24,6 +24,7 @@ import { useProjectNavigation } from './use-project-navigation';
 import { useProjectSessions } from './use-project-sessions';
 import { useTaskPage } from './use-task-page';
 import { useWorkspaceList } from './use-workspace-list';
+import { useWorkspaceScripts } from './use-workspace-scripts';
 import { forgetWorkspaceChoices, projectTargetChanged } from './workspace-preferences';
 
 function inspectorMatchesWorkspace(
@@ -162,6 +163,7 @@ export function useDashboard() {
     tasksSnapshots,
     gomindStatuses
   );
+  const workspaceScripts = useWorkspaceScripts(selectedProject, tasksSnap);
   const canLaunchSessions = Boolean(snapshot?.connected && snapshot.relay?.state === 'connected');
   const launchTarget =
     pendingLaunch &&
@@ -497,6 +499,7 @@ export function useDashboard() {
     inspector,
     ...sessionClose,
     workspaceRemoval,
+    workspaceScripts,
     launchTarget,
     skillRun,
     autopilot,
