@@ -26,11 +26,13 @@ import { needsAccountSignIn, pickSignInTarget } from '../account-auth';
 import type { AccountLoginTarget } from './AccountLoginForm';
 import { AccountLoginModal } from './AccountLoginModal';
 import { ChatComposerEditor, type ChatComposerHandle } from './ChatComposerEditor';
+import { useChatImages } from './ChatImages';
 import { ChatRequests } from './ChatRequests';
 import { ChatSelectionQuote } from './ChatSelectionQuote';
 import { ChatTranscript, CopyButton } from './ChatTranscript';
 import { ClaudeLimitNotice } from './ClaudeLimitNotice';
 import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
+import { draftImages } from './chat-image-node';
 import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';
 import { DictationButton } from './DictationButton';
 import { McpPanel, type McpPanelHandle } from './McpPanel';
@@ -107,6 +109,12 @@ function mcpTarget(agent: AgentInfo, available: boolean) {
     agent.autopilot?.role !== 'evaluator'
     ? agent.sessionId
     : null;
+}
+
+function canAttachImages(agent: AgentInfo, writable: boolean) {
+  return (
+    writable && agent.source === 'benri' && !agent.archived && agent.autopilot?.role !== 'evaluator'
+  );
 }
 
 function providerName(provider: string | undefined) {
@@ -240,7 +248,11 @@ export function AgentChat({
     !!sessionId &&
     (working || Boolean(resumeId) || agent.source === 'benri');
   const connected = active && writable && !error && live && !loading;
-  const ready = connected && !draft.sending && !turn.busy && !!draft.text.trim();
+  const images = useMemo(() => draftImages(draft.doc), [draft.doc]);
+  const acceptsImages = canAttachImages(agent, writable);
+  const attachments = useChatImages(input, images, acceptsImages, active, !!draft.sending);
+  const ready =
+    connected && !draft.sending && !turn.busy && attachments.ready && !!draft.text.trim();
   const mcp = useMemo(
     () => (provider === 'claude' && agent.kind === 'chat' ? splitMcpHistory(entries) : null),
     [agent.kind, entries, provider]
@@ -272,6 +284,7 @@ export function AgentChat({
         projectId,
         sessionId,
         text,
+        ...(images.length ? { images: images.map((image) => image.src) } : {}),
         ...(requestAutoRecheck ? { autoRecheck: true } : {}),
       });
       if (requestAutoRecheck && result.ok && result.autoRecheck === false) {
@@ -319,11 +332,13 @@ export function AgentChat({
   };
 
   function renderComposer() {
-    const composerError = draft.error || voiceError;
+    const composerError = attachments.error || draft.error || voiceError;
     const showSignIn = Boolean(providerKind && needsAccountSignIn(draft.error));
     return (
       <form
         className="chat-composer"
+        data-dragging={attachments.dragging}
+        {...attachments.events}
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -336,14 +351,18 @@ export function AgentChat({
           }
         }}
       >
+        {attachments.tray}
         <ChatComposerEditor
+          key={sending ? 'sending' : 'draft'}
           ref={input}
           value={draft.text}
           doc={draft.doc}
           ariaLabel={`Message ${name}`}
           placeholder={waiting ? 'Queue a follow-up…' : `Message ${name}…`}
           readOnly={!!draft.sending}
+          onPreviewImage={attachments.openPreview}
           onChange={(text, doc) => {
+            if (attachments.error) attachments.clearError();
             if (voiceError) setVoiceError(null);
             if (recheckNotice) setRecheckNotice(null);
             onDraft({ type: 'edit', text, doc });
@@ -392,6 +411,7 @@ export function AgentChat({
     const actionLabel = opensMcp ? 'Open MCP servers' : sendLabel;
     return (
       <div className="chat-controls">
+        {attachments.controls}
         {renderDelivery()}
         <span className="chat-hint" role="status">
           {draft.sending ? 'Sending…' : 'Shift + Enter for a new line'}

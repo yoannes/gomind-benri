@@ -34,12 +34,20 @@ function applyMarks(text: string, marks: MarkEntry[] | undefined): string {
   return out;
 }
 
+function imageLabel(node: JSONContent, previous: string, next?: string) {
+  const leading = previous && !/\s$/.test(previous) ? ' ' : '';
+  const trailing = next && !/^[\s.,!?:;)]/.test(next) ? ' ' : '';
+  return `${leading}[Image #${node.attrs?.number}]${trailing}`;
+}
+
 function serializeInline(nodes: JSONContent[] | undefined): string {
   if (!nodes?.length) return '';
   let out = '';
-  for (const node of nodes) {
+  for (const [index, node] of nodes.entries()) {
     if (node.type === 'hardBreak') out += '\n';
-    else if (node.type === 'text' && node.text) out += applyMarks(node.text, node.marks);
+    else if (node.type === 'chatImage') {
+      out += imageLabel(node, out, nodes[index + 1]?.text);
+    } else if (node.type === 'text' && node.text) out += applyMarks(node.text, node.marks);
   }
   return out.replace(/[ \t]+(?=\n|$)/g, '').replace(/\n{3,}/g, '\n\n');
 }

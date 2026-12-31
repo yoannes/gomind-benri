@@ -17,6 +17,7 @@ import {
   textToChatDoc,
 } from '../src/renderer/components/chat-markdown';
 import { splitMcpHistory } from '../src/renderer/components/chat-mcp';
+import { validChatImages } from '../src/shared/chat-images';
 import type { ProjectConfig, ProjectSnapshot, WorkspaceInfo } from '../src/shared/types';
 
 const project: ProjectConfig = {
@@ -196,6 +197,43 @@ describe('Claude MCP browser authorization', () => {
 });
 
 describe('rich chat markdown & drafts', () => {
+  it('sends numbered image references in Markdown without embedding image data', () => {
+    const image = (number: number) => ({
+      type: 'chatImage',
+      attrs: { number, src: 'private-data' },
+    });
+    const doc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [image(1), { type: 'text', text: 'Compare' }, image(2), image(3)],
+        },
+        { type: 'blockquote', content: [{ type: 'paragraph', content: [image(4)] }] },
+      ],
+    };
+    expect(serializeChatDoc(doc)).toBe('[Image #1] Compare [Image #2] [Image #3]\n\n> [Image #4]');
+  });
+
+  it('rejects paths, active content, malformed and oversized attachment batches at IPC', () => {
+    const png =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    expect(validChatImages([png])).toBe(true);
+    for (const invalid of [
+      null,
+      [],
+      ['file:///fixture.png'],
+      ['https://example.org/image.png'],
+      ['data:image/svg+xml;base64,AAAA'],
+      [png, 3],
+      [`${png}%`],
+      [png.replace('png', 'jpeg')],
+      new Array(5).fill(png),
+      new Array(4).fill(`${png.slice(0, -4)}${'A'.repeat(1600000)}`),
+    ])
+      expect(validChatImages(invalid)).toBe(false);
+  });
+
   it('serializes rich Tiptap documents cleanly to Markdown', () => {
     const quote = quoteTextToNode('first line\r\nsecond line\r\n\r\nnext para');
     expect(quote).not.toBeNull();

@@ -18,6 +18,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
+import { validChatImages } from '../src/shared/chat-images';
 import { hasControlCharacters } from '../src/shared/control-characters';
 import { type StopJobRequest, validJobId } from '../src/shared/jobs';
 import { type SharedSetupResult, validMembers } from '../src/shared/shared-relay';
@@ -75,12 +76,7 @@ import { usesPersonalRelay } from './services/personal-relay';
 import { ProjectChatService } from './services/project-chat-tools';
 import { PullRequestCache } from './services/pull-requests';
 import { isRelayMessageId } from './services/relay-events';
-import {
-  isBenriAgentId,
-  isBenriTerminalHandle,
-  RelayManager,
-  selectedProjectAccounts,
-} from './services/relay-manager';
+import { isBenriAgentId, isBenriTerminalHandle, RelayManager } from './services/relay-manager';
 import { normPath } from './services/session-merge';
 import { type ConfirmCheckout, repairSharedCheckout } from './services/shared-checkout';
 import {
@@ -1406,6 +1402,10 @@ function registerIpcHandlers(history: TaskChatStore): void {
     if (
       !isAuthorizedFrame(event) ||
       !isBenriAgentId(request?.sessionId) ||
+      typeof request.projectId !== 'string' ||
+      typeof request.text !== 'string' ||
+      !request.text.trim() ||
+      request.text.includes('\0') ||
       (request.autoRecheck !== undefined && typeof request.autoRecheck !== 'boolean')
     )
       return { ok: false, error: 'Invalid agent session.' };
@@ -1413,16 +1413,15 @@ function registerIpcHandlers(history: TaskChatStore): void {
     if (!project) {
       return { ok: false, error: 'This chat is no longer available in the selected project.' };
     }
+    if (request.images !== undefined && !validChatImages(request.images)) {
+      return { ok: false, error: 'Invalid or oversized image attachments.' };
+    }
+    const current = () =>
+      store.get(project.id) === project &&
+      (!request.images || projectChat(project.id, request.sessionId)?.source === 'benri');
+    if (!current()) return { ok: false, error: 'Reopen this chat before sending images.' };
     const gomindMcp = await prepareProjectGomindMcp(project);
-    const result = await relayManager.sendBenriAgentMessage(
-      project.id,
-      request.sessionId,
-      request.text,
-      gomindMcp,
-      selectedProjectAccounts(project),
-      undefined,
-      request.autoRecheck === true
-    );
+    const result = await relayManager.sendBenriAgentMessage(project, request, gomindMcp, current);
     if (result.ok) void monitor.pollProject(project, true).catch(() => {});
     return result;
   });

@@ -861,6 +861,8 @@ export interface AgentQuestion {
 }
 
 export interface AgentMessageRequest {
+  /** Normalized PNG/JPEG data URLs in the order of the inline image references. */
+  images?: string[];
   projectId: string;
   sessionId: string;
   text: string;

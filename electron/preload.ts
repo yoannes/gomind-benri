@@ -97,7 +97,8 @@ const api: BenriApi = {
   subscribeInspector: (req: InspectorSubscribeRequest) =>
     ipcRenderer.invoke('inspector:subscribe', req),
   unsubscribeInspector: (subId: string) => ipcRenderer.invoke('inspector:unsubscribe', subId),
-  sendAgentMessage: (request) => ipcRenderer.invoke('benri:agent-send', request),
+  sendAgentMessage: ({ projectId, sessionId, text, autoRecheck, images }) =>
+    ipcRenderer.invoke('benri:agent-send', { projectId, sessionId, text, autoRecheck, images }),
   startMcpLogin: (request) => ipcRenderer.invoke('benri:mcp-login', request),
   cancelMcpLogin: (projectId, attemptId) =>
     ipcRenderer.invoke('benri:mcp-cancel', projectId, attemptId),

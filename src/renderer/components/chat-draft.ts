@@ -102,7 +102,12 @@ export function updateDraft(draft: ChatDraft, action: ChatAction): ChatDraft {
         doc: undefined,
         outgoing: draft.outgoing.map((item) =>
           item.id === id
-            ? { ...item, status: result.queued ? 'queued' : 'accepted', queueId: result.queueId }
+            ? {
+                ...item,
+                draftDoc: undefined,
+                status: result.queued ? 'queued' : 'accepted',
+                queueId: result.queueId,
+              }
             : item
         ),
       };

@@ -4,6 +4,7 @@ import type { EditorView } from '@tiptap/pm/view';
 import { type Editor, EditorContent, type JSONContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import { ChatImageNode, insertImages, updateImage } from './chat-image-node';
 import { quoteTextToNode, serializeChatDoc, textToChatDoc } from './chat-markdown';
 
 interface FocusOptions {
@@ -14,6 +15,8 @@ export interface ChatComposerHandle {
   focus: (options?: FocusOptions) => void;
   insertQuote: (text: string) => void;
   insertText: (text: string) => void;
+  insertImages: (sources: string[]) => boolean;
+  updateImage: (id: string, src?: string) => void;
 }
 
 interface Props {
@@ -25,6 +28,7 @@ interface Props {
   readOnly: boolean;
   onChange: (text: string, doc: JSONContent) => void;
   onSubmit: () => void;
+  onPreviewImage: (id: string) => void;
 }
 
 function liveEditor(editor: Editor | null): Editor | null {
@@ -124,7 +128,7 @@ function insertPlainText(editor: Editor, rawText: string) {
 
 function handleShiftEnter(editor: Editor): boolean {
   if (editor.isActive('codeBlock')) return false;
-  const emptyParent = editor.state.selection.$from.parent.textContent.length === 0;
+  const emptyParent = editor.state.selection.$from.parent.content.size === 0;
   if (editor.isActive('listItem')) {
     return emptyParent
       ? editor.commands.liftListItem('listItem')
@@ -183,11 +187,14 @@ export function ChatComposerEditor({
   readOnly,
   onChange,
   onSubmit,
+  onPreviewImage,
 }: Props) {
   const placeholderRef = useRef(placeholder);
   placeholderRef.current = placeholder;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const previewRef = useRef(onPreviewImage);
+  previewRef.current = onPreviewImage;
   const onSubmitRef = useRef(onSubmit);
   onSubmitRef.current = onSubmit;
   const editorRef = useRef<Editor | null>(null);
@@ -202,6 +209,7 @@ export function ChatComposerEditor({
         underline: false,
         trailingNode: false,
       }),
+      ChatImageNode,
       Placeholder.configure({
         placeholder: () => placeholderRef.current,
       }),
@@ -218,6 +226,13 @@ export function ChatComposerEditor({
       immediatelyRender: false,
       editorProps: {
         attributes: editorAttributes(ariaLabel, readOnly),
+        handleClickOn: (view, _pos, node, nodePos) => {
+          if (node.type.name !== 'chatImage') return false;
+          const cursor = TextSelection.create(view.state.doc, nodePos + node.nodeSize);
+          view.dispatch(view.state.tr.setSelection(cursor));
+          previewRef.current(node.attrs.id);
+          return true;
+        },
         handleKeyDown: (view, event) =>
           handleEditorKeyDown(view, event, editorRef.current, () => onSubmitRef.current()),
       },
@@ -248,6 +263,14 @@ export function ChatComposerEditor({
       insertQuote: (text: string) => {
         const active = liveEditor(editor);
         if (active?.isEditable) insertQuoteBlock(active, text);
+      },
+      insertImages: (sources) => {
+        const active = liveEditor(editor);
+        return !!active?.isEditable && insertImages(active, sources);
+      },
+      updateImage: (id, src) => {
+        const active = liveEditor(editor);
+        if (active?.isEditable) updateImage(active, id, src);
       },
       insertText: (text: string) => {
         const active = liveEditor(editor);

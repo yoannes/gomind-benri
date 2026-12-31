@@ -16,6 +16,7 @@ import type {
   AccountLoginEvent,
   AccountLoginStartRequest,
   AgentInfo,
+  AgentMessageRequest,
   AgentMessageResult,
   AgentRetryRequest,
   AgentRetryResult,
@@ -256,6 +257,7 @@ const agentRequests = new Set([
 
 class ProjectRelayConnection {
   private supportsMcpLogin = false;
+  private supportsChatImages = false;
   private supportsMcpTerminal = false;
   private detachedPrompts = false;
   private autopilotModels = false;
@@ -395,6 +397,7 @@ class ProjectRelayConnection {
 
   private teardownProc(): void {
     this.supportsMcpLogin = false;
+    this.supportsChatImages = false;
     this.agentRuntime = null;
     this.binary = null;
     this.sharedArtifact = null;
@@ -428,7 +431,9 @@ class ProjectRelayConnection {
   sendCommand(cmd: Record<string, unknown>): boolean {
     if (!this.proc || this.proc.killed || !this.proc.stdin.writable) return false;
     try {
-      this.proc.stdin.write(`${JSON.stringify(cmd)}\n`);
+      const frame = `${JSON.stringify(cmd)}\n`;
+      if (Buffer.byteLength(frame) > 8 * 1024 * 1024) return false;
+      this.proc.stdin.write(frame);
       return true;
     } catch {
       return false;
@@ -451,6 +456,9 @@ class ProjectRelayConnection {
       return Promise.reject(
         new Error(`Server relay is ${this.status.state} (wait for Relay to connect first).`)
       );
+    }
+    if (cmd.type === 'benri_agent_send' && cmd.images && !this.supportsChatImages) {
+      return Promise.reject(new Error('Update the project relay before sending images.'));
     }
     // An older shared daemon may still answer monitoring and stop requests.
     // Never submit work to it without the Linux launch policy.
@@ -883,6 +891,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     const arch = typeof msg.arch === 'string' ? msg.arch : null;
     this.agentRuntime = this.resolveAgentRuntime(os, msg.agentSandbox);
     this.supportsMcpLogin = msg.mcpLogin === true;
+    this.supportsChatImages = msg.chatImages === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     this.detachedPrompts = msg.detachedPrompts === true;
     this.autopilotModels = msg.autopilotModels === true;
@@ -2037,21 +2046,21 @@ export class RelayManager {
   }
 
   async sendBenriAgentMessage(
-    projectId: string,
-    sessionId: string,
-    text: string,
-    gomindMcp?: { url: string; token: string } | null,
-    selectedAccounts?: Partial<Record<ProviderKind, string>>,
-    gomindMcpUrl?: string,
-    autoRecheck?: boolean
+    project: ProjectConfig,
+    { sessionId, text, images, autoRecheck }: AgentMessageRequest,
+    gomindMcp: { url: string; token: string } | null | undefined,
+    current: () => boolean
   ): Promise<AgentMessageResult> {
+    const projectId = project.id;
     const relay = this.relays.get(projectId);
     if (relay?.getStatus().state !== 'connected') {
       return { ok: false, error: 'Server relay is not connected.' };
     }
     const ownerUserId = (await this.callbacks.resolveOwnerUserId?.(projectId)) ?? '';
-    const hasSelectedAccounts =
-      selectedAccounts && Object.values(selectedAccounts).some((id) => Boolean(id?.trim()));
+    if (!current() || relay !== this.relays.get(projectId) || relay.getProject() !== project) {
+      return { ok: false, error: 'The project changed. Open the chat again.' };
+    }
+    const selectedAccounts = selectedProjectAccounts(project);
     try {
       const res = await relay.callRpc<{
         ok?: boolean;
@@ -2064,9 +2073,10 @@ export class RelayManager {
           ownerUserId,
           sessionId,
           text,
+          images,
           gomindMcp: gomindMcp ?? undefined,
-          gomindMcpUrl: gomindMcpUrl ?? gomindMcp?.url ?? undefined,
-          selectedAccounts: hasSelectedAccounts ? selectedAccounts : undefined,
+          gomindMcpUrl: gomindMcp?.url,
+          selectedAccounts: Object.keys(selectedAccounts).length ? selectedAccounts : undefined,
           autoRecheck: autoRecheck ? true : undefined,
         },
         20000
