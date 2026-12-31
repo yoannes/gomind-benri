@@ -49,6 +49,19 @@ impl Endpoint {
         &self.path
     }
 
+    // Linux already exposes this one turn's TMPDIR inside Bubblewrap. On
+    // macOS create it lazily and give it the same endpoint lifetime.
+    pub(crate) fn image_dir(&mut self, meta: &SessionMeta) -> io::Result<&std::path::Path> {
+        if self.owned_temp.is_none() && cfg!(target_os = "macos") {
+            let dir = turn_temp(meta.turn_id.as_deref().ok_or(io::ErrorKind::InvalidInput)?)?;
+            fs::create_dir(&dir)?;
+            self.owned_temp = Some(dir);
+        }
+        self.owned_temp
+            .as_deref()
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
+
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
@@ -180,9 +193,11 @@ fn turn_temp(turn: &str) -> io::Result<PathBuf> {
 
 // A killed worker doesn't run the endpoint's Drop implementation.
 pub(crate) fn cleanup_turn(meta: &SessionMeta) {
-    if cfg!(target_os = "linux") && meta.kind == "agent" {
+    if meta.kind == "agent" {
         if let Some(turn) = meta.turn_id.as_deref() {
-            crate::gomind::cleanup_antigravity_overlay(turn);
+            if cfg!(target_os = "linux") {
+                crate::gomind::cleanup_antigravity_overlay(turn);
+            }
             if let Ok(dir) = turn_temp(turn) {
                 if ensure_socket_dir().is_ok() {
                     let _ = fs::remove_dir_all(dir);

@@ -170,6 +170,7 @@ fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
         Arc::clone(accounts),
         req_id,
         sessions::AgentSend {
+            images: msg.get("images").cloned(),
             owner_user_id: str_field(msg, "ownerUserId"),
             session_id: str_field(msg, "sessionId"),
             text: str_field(msg, "text"),
@@ -418,6 +419,7 @@ fn run(mcp_only: bool) {
         "mcpLogin": true,
         "mcpLoginTerminal": true,
         "detachedPrompts": true,
+        "chatImages": true,
         "autopilotModels": true,
         "projectChat": host_bridge.is_some(),
         "agentSandbox": cfg!(target_os = "linux").then_some("bubblewrap"),

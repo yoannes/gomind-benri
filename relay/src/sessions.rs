@@ -1,3 +1,4 @@
+mod images;
 pub(crate) mod mcp_login;
 mod queue;
 pub(crate) mod rate_limit;
@@ -150,6 +151,8 @@ impl SessionMeta {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentTurnSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    images: Option<images::Images>,
     prompt: String,
     provider: String,
     worktree_path: String,
@@ -1053,6 +1056,7 @@ fn configure_work_command(
     settings: &ModelSettings,
     cli_path: Option<&str>,
     gomind: Option<&GomindAgentMcp<'_>>,
+    image_paths: &[PathBuf],
 ) -> Result<bool, String> {
     let benri_mcp = spec.project_chat.then_some(cli_path).flatten();
     let worktree = Path::new(&spec.worktree_path);
@@ -1066,6 +1070,9 @@ fn configure_work_command(
                 "stream-json",
                 "--dangerously-skip-permissions",
             ]);
+            if spec.images.is_some() {
+                cmd.args(["--input-format", "stream-json"]);
+            }
             if let Some(ref sys) = spec.system_prompt {
                 if !sys.trim().is_empty() {
                     cmd.args(["--append-system-prompt", sys]);
@@ -1107,6 +1114,9 @@ fn configure_work_command(
                 "--skip-git-repo-check",
             ]);
             settings.apply("codex", cmd)?;
+            for file in image_paths {
+                cmd.arg("--image").arg(file);
+            }
             cmd.args(&spec.resume_session_id).arg("-");
             Ok(true)
         }
@@ -1121,7 +1131,15 @@ fn configure_work_command(
             if let Some(ref sid) = spec.resume_session_id {
                 cmd.args(["--resume", sid]);
             }
-            cmd.arg(format!("--print={}", effective_prompt(spec)));
+            let mut prompt = effective_prompt(spec);
+            for (index, file) in image_paths.iter().enumerate() {
+                prompt.push_str(&format!(
+                    "\nOpen [Image #{}] at {}",
+                    index + 1,
+                    file.display()
+                ));
+            }
+            cmd.arg(format!("--print={prompt}"));
             Ok(false)
         }
         other => Err(format!("Unsupported provider: {other}")),
@@ -1134,7 +1152,8 @@ fn agent_command(
     autopilot: Option<&AgentAutopilotTag>,
     cli_path: Option<&str>,
     gomind: Option<&GomindAgentMcp<'_>>,
-) -> Result<(Command, bool), String> {
+    image_paths: &[PathBuf],
+) -> Result<(Command, Option<Vec<u8>>), String> {
     let mut cmd = Command::new(bin_path);
     let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
     cmd.current_dir(cwd).env("PATH", augmented_path());
@@ -1149,7 +1168,7 @@ fn agent_command(
         cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
         configure_eval_command(&mut cmd, spec, settings)?
     } else {
-        configure_work_command(&mut cmd, spec, settings, cli_path, gomind)?
+        configure_work_command(&mut cmd, spec, settings, cli_path, gomind, image_paths)?
     };
     let autopilot_env = if spec.eval_only {
         Vec::new()
@@ -1165,7 +1184,14 @@ fn agent_command(
         &autopilot_env,
         &spec.env_overrides,
     );
-    Ok((cmd, send_prompt_stdin))
+    let input = if !send_prompt_stdin {
+        None
+    } else if let ("claude", Some(images)) = (spec.provider.as_str(), &spec.images) {
+        Some(images.claude_input(&effective_prompt(spec))?)
+    } else {
+        Some(effective_prompt(spec).into_bytes())
+    };
+    Ok((cmd, input))
 }
 
 fn apply_agent_env(
@@ -1360,6 +1386,7 @@ fn finish_turn(
             )?;
             meta.last_prompt = Some(next.text.clone());
             spec.prompt = next.text;
+            spec.images = next.images;
             spec.resume_session_id.clone_from(&meta.provider_session_id);
             meta.turn_id = Some(random_hex(16));
             meta.updated_at = unix_ts_secs();
@@ -1375,6 +1402,12 @@ fn finish_turn(
             .then(|| rate_limit::record(meta, turn, rejection, stream.used_tools, retried))
             .flatten()
     });
+    if let (Some(limit), Some(images)) = (&mut meta.rate_limit, &spec.images) {
+        images.save_retry(dir)?;
+        limit.has_images = true;
+    } else {
+        images::clear_retry(dir);
+    }
     if rate_limit::scheduled(meta) {
         meta.state = "working".into();
     } else {
@@ -1441,6 +1474,10 @@ fn run_agent_worker(dir: &Path) {
         .ok()
         .filter(|t| !t.is_empty());
 
+    let _ = write_atomic(
+        &dir.join("image-worker"),
+        std::process::id().to_string().as_bytes(),
+    );
     let mut turn_counter: u64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -1473,9 +1510,21 @@ fn run_agent_worker(dir: &Path) {
                     return;
                 }
             };
-        let (endpoint, endpoint_env) = match opened_endpoint {
+        let (mut endpoint, endpoint_env) = match opened_endpoint {
             Some((ep, env)) => (Some(ep), Some(env)),
             None => (None, None),
+        };
+        let image_paths = match spec
+            .images
+            .as_ref()
+            .map(|images| images.files(endpoint.as_mut(), &meta))
+            .transpose()
+        {
+            Ok(files) => files.unwrap_or_default(),
+            Err(error) => {
+                record_worker_failure(dir, &mut meta, error, 1);
+                return;
+            }
         };
         let cli_path = crate::cli::command_path()
             .ok()
@@ -1513,12 +1562,13 @@ fn run_agent_worker(dir: &Path) {
             proxy: proxy_binding,
             http_fallback: http_fallback.as_ref(),
         });
-        let (mut cmd, send_prompt_stdin) = match agent_command(
+        let (mut cmd, prompt_input) = match agent_command(
             &bin_path,
             &spec,
             meta.autopilot.as_ref(),
             cli_path.as_deref(),
             gomind_mcp.as_ref(),
+            &image_paths,
         ) {
             Ok(command) => command,
             Err(message) => {
@@ -1539,7 +1589,7 @@ fn run_agent_worker(dir: &Path) {
                 return;
             }
         };
-        cmd.stdin(if send_prompt_stdin {
+        cmd.stdin(if prompt_input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -1559,13 +1609,10 @@ fn run_agent_worker(dir: &Path) {
             }
         };
 
-        if send_prompt_stdin {
-            if let Some(mut stdin) = child.stdin.take() {
-                let bytes = effective_prompt(&spec).into_bytes();
-                thread::spawn(move || {
-                    let _ = stdin.write_all(&bytes);
-                });
-            }
+        if let (Some(bytes), Some(mut stdin)) = (prompt_input, child.stdin.take()) {
+            thread::spawn(move || {
+                let _ = stdin.write_all(&bytes);
+            });
         }
 
         let stderr_dir = dir.to_path_buf();
@@ -2423,6 +2470,7 @@ pub(crate) fn spawn_agent_session(
     write_json_atomic(
         &turn_spec_path(&dir),
         &AgentTurnSpec {
+            images: None,
             prompt,
             provider,
             worktree_path: meta.worktree_path.clone(),
@@ -2689,6 +2737,7 @@ fn try_missing_resume_handoff(
 }
 
 pub struct AgentSend {
+    pub images: Option<Value>,
     pub owner_user_id: String,
     pub session_id: String,
     pub text: String,
@@ -2727,7 +2776,10 @@ fn launch_agent_turn(
     meta.exit_code = None;
     meta.updated_at = now;
     write_json_atomic(&meta_path(dir), meta)?;
-    let pid = spawn_detached_worker_with_mcp("agent", dir, gomind_token)?;
+    images::clear_retry(dir);
+    let pid = spawn_detached_worker_with_mcp("agent", dir, gomind_token).inspect_err(|_| {
+        let _ = fs::remove_file(turn_spec_path(dir));
+    })?;
     meta.pid = Some(pid);
     write_json_atomic(&meta_path(dir), meta)?;
     Ok(())
@@ -2774,6 +2826,7 @@ pub(crate) fn continue_agent_session(
         (build_account_handoff_prompt(&dir, &text, false), None)
     };
     let spec = AgentTurnSpec {
+        images: None,
         prompt: worker_prompt,
         provider,
         worktree_path: meta.worktree_path.clone(),
@@ -2792,6 +2845,7 @@ pub(crate) fn continue_agent_session(
 
 pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request: AgentSend) {
     let AgentSend {
+        images,
         owner_user_id,
         session_id,
         text,
@@ -2837,7 +2891,13 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                 auto_recheck,
             )?;
             if meta.state == "working" {
-                let id = queue.push(text)?;
+                let (account, _) = resolve_send_account(
+                    &meta,
+                    &selected_accounts,
+                    meta.provider.as_deref().unwrap_or_default(),
+                );
+                let batch = images::Images::parse(images, &meta, &account)?;
+                let id = queue.push(text, batch, &meta)?;
                 persist_auto_recheck(&dir, recheck_spec.as_ref())?;
                 // A detached worker from before the update cannot echo IDs.
                 if meta.turn_id.is_none() {
@@ -2873,7 +2933,20 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                     (text.clone(), meta.provider_session_id.clone())
                 };
 
+            apply_account_switch(&mut meta, &owner_user_id, &account_id, account_switched);
+            if resolved_gomind_url.is_some()
+                && meta
+                    .owner_user_id
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                && !owner_user_id.trim().is_empty()
+            {
+                meta.owner_user_id = Some(owner_user_id.trim().to_owned());
+            }
             let spec = AgentTurnSpec {
+                images: images::Images::parse(images, &meta, &account_id)?,
                 prompt: worker_prompt,
                 provider,
                 worktree_path: meta.worktree_path.clone(),
@@ -2887,18 +2960,6 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                 autopilot_env_repo: meta.autopilot_env_repo.clone(),
             };
 
-            apply_account_switch(&mut meta, &owner_user_id, &account_id, account_switched);
-            if resolved_gomind_url.is_some()
-                && meta
-                    .owner_user_id
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .is_empty()
-                && !owner_user_id.trim().is_empty()
-            {
-                meta.owner_user_id = Some(owner_user_id.trim().to_owned());
-            }
             meta.gomind_mcp_url = resolved_gomind_url;
             launch_agent_turn(
                 &dir,
@@ -4887,6 +4948,7 @@ mod tests {
             updated_at: now,
         };
         let spec = AgentTurnSpec {
+            images: None,
             prompt: "are we done here?".to_string(),
             provider: "antigravity".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4900,6 +4962,37 @@ mod tests {
             autopilot_env_repo: None,
         };
         (dir, meta, spec)
+    }
+
+    #[test]
+    fn image_payloads_are_bounded_and_bound_to_the_sending_account() {
+        let (dir, mut meta, _) = missing_resume_fixture();
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let parse = |input| images::Images::parse(Some(input), &meta, "acc-1");
+        for invalid in [
+            json!([]),
+            json!([png, png, png, png, png]),
+            json!(["file:///fixture.png"]),
+            json!([png.replace("png", "jpeg")]),
+            json!([png.replace("I=", "J=")]),
+            json!([png.replace("AAA", "!!?")]),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+        let batch = parse(json!([png])).unwrap().unwrap();
+        assert!(batch.check_scope(&meta).is_ok());
+        let user: Value =
+            serde_json::from_slice(&batch.claude_input("[Image #1]").unwrap()).unwrap();
+        let content = &user["message"]["content"];
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert_eq!(content[0]["source"]["data"], png.split_once(',').unwrap().1);
+        assert_eq!(content[1]["text"], "[Image #1]");
+        meta.account_id = Some("acc-2".into());
+        assert!(batch.check_scope(&meta).is_err());
+        meta.account_id = Some("acc-1".into());
+        meta.owner_user_id = Some("another-user".into());
+        assert!(batch.check_scope(&meta).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

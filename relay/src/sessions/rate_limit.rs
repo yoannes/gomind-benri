@@ -1,3 +1,4 @@
+use super::images::Images;
 use super::{
     is_pid_alive, is_session_read_only_for, meta_path, random_hex, read_meta, session_dir_for,
     spawn_detached_worker, unix_ts_secs, write_json_atomic, AccountManager, AgentTurnSpec, Queue,
@@ -26,6 +27,8 @@ pub(crate) struct UsageLimit {
     reset_at: Option<u64>,
     message: Option<String>,
     partial: bool,
+    #[serde(default)]
+    pub(super) has_images: bool,
     checkout: Option<String>,
     pub(super) retry_at: Option<u64>,
     error: Option<String>,
@@ -131,6 +134,7 @@ pub(super) fn record(
             .message
             .or_else(|| meta.last_reply.as_deref().and_then(limit_message)),
         partial,
+        has_images: false,
         checkout,
         retry_at,
         error: None,
@@ -166,6 +170,7 @@ fn current(meta: &SessionMeta) -> Option<UsageLimit> {
         reset_at: None,
         message: Some(message),
         partial: meta.provider_session_id.is_some(),
+        has_images: false,
         checkout: None,
         retry_at: None,
         error: None,
@@ -185,7 +190,11 @@ fn checkout(worktree: &str) -> Result<String, String> {
     workspace_identity(worktree).ok_or_else(|| WORKSPACE_CHANGED.into())
 }
 
-fn resumed_spec(meta: &SessionMeta, limit: &UsageLimit) -> Result<AgentTurnSpec, String> {
+fn resumed_spec(
+    dir: &Path,
+    meta: &SessionMeta,
+    limit: &UsageLimit,
+) -> Result<AgentTurnSpec, String> {
     if crate::shared::revoked()
         || limit.checkout.as_deref() != Some(&checkout(&meta.worktree_path)?)
     {
@@ -208,6 +217,10 @@ fn resumed_spec(meta: &SessionMeta, limit: &UsageLimit) -> Result<AgentTurnSpec,
         original.to_owned()
     };
     Ok(AgentTurnSpec {
+        images: limit
+            .has_images
+            .then(|| Images::load_retry(dir))
+            .transpose()?,
         prompt,
         provider: "claude".into(),
         worktree_path: meta.worktree_path.clone(),
@@ -244,7 +257,7 @@ pub(super) fn wait(dir: &Path) -> Option<(SessionMeta, AgentTurnSpec)> {
     }
     let _queue = Queue::lock(dir).ok()?;
     let (mut meta, mut limit) = pending(dir, pid)?;
-    match resumed_spec(&meta, &limit) {
+    match resumed_spec(dir, &meta, &limit) {
         Ok(spec) => {
             meta.turn_id = Some(random_hex(16));
             meta.exit_code = None;

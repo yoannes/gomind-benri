@@ -1,5 +1,6 @@
 //! The relay and detached worker are separate processes. Lock the stable session
 //! directory across queue changes and the decision to finish or start another turn.
+use super::images::Images;
 use super::{
     append_jsonl, is_pid_alive, is_session_read_only_for, random_hex, read_meta, unix_ts_secs,
     write_atomic, write_json_atomic, SessionMeta,
@@ -17,6 +18,8 @@ pub(super) struct QueuedPrompt {
     // Earlier workers wrote just text and ts. Those prompts still run in FIFO order.
     pub id: Option<String>,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Images>,
     ts: f64,
 }
 
@@ -60,10 +63,29 @@ impl<'a> Queue<'a> {
         Ok(Self { dir, _lock: file })
     }
 
-    pub fn push(&self, text: String) -> Result<String, String> {
+    pub fn push(
+        &self,
+        text: String,
+        images: Option<Images>,
+        meta: &SessionMeta,
+    ) -> Result<String, String> {
+        if let Some(batch) = &images {
+            batch.check_scope(meta)?;
+            // A detached worker can predate the relay. Never let it silently
+            // consume only the text of an image message.
+            let ready = fs::read_to_string(self.dir.join("image-worker")).ok();
+            if meta.pid.is_none_or(|pid| ready != Some(pid.to_string())) {
+                return Err("Wait for this turn to finish before sending images.".into());
+            }
+            if fs::metadata(self.dir.join("queue.jsonl")).is_ok_and(|m| m.len() > 18 * 1024 * 1024)
+            {
+                return Err("Wait for queued images to finish before adding more.".into());
+            }
+        }
         let id = random_hex(16);
         let item = QueuedPrompt {
             id: Some(id.clone()),
+            images,
             text,
             ts: unix_ts_secs(),
         };
