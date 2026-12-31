@@ -89,3 +89,10 @@ source. If a rule seems incorrect, report a minimal example. See
 - Review the diff for generated binaries, secrets, unrelated lockfile churn
   and missing notices. Report what changed, what passed and what remains
   unverified. Leave commits and publication to an explicit request.
+
+## Rules
+
+Be concise. Lead with the answer in 1-3 sentences.
+No intro, no restating my question, no summary at the end, no "let me know if".
+Use bullets only for real lists, max 5.
+Only expand if I ask for detail.
