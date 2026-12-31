@@ -525,7 +525,9 @@ button.overview-filename:is(:hover, :focus-visible) {
   font-size: 13px;
 }
 
-.overview-page:has(.task-chat-trigger, .task-chat) .overview-content {
+.overview-page:has(.task-chat-trigger, .task-chat) .overview-content,
+.terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)
+  .overview-content {
   padding-bottom: 80px;
 }
 

@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
-import { taskChatScope } from '../../shared/task-chat';
 import type {
   GomindAuthStatus,
   ProjectConfig,
@@ -22,7 +21,6 @@ import type {
 } from '../../shared/types';
 import { formatIdleDuration } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
-import { TaskChat } from './TaskChat';
 import { TaskPanel } from './TaskPanel';
 import type { WorkspaceFileTabs } from './use-file-tabs';
 import { workspaceRemovalTitle } from './use-workspace-removal';
@@ -31,8 +29,6 @@ import './workspace-overview.css';
 
 interface Props {
   project: ProjectConfig;
-  sharedOwner?: string | null;
-  onManageAccounts: () => void;
   current: EnrichedWorkspace;
   tasks: ProjectTasksSnapshot | null;
   gomind?: GomindAuthStatus;
@@ -156,26 +152,9 @@ function WorkspaceSessions({
 }
 
 export function WorkspaceOverview(props: Props) {
-  const { project, current, tasks, gomind, sharedOwner } = props;
-  const { workspace, task } = current;
-  const scope =
-    task && tasks?.fetchedAt && tasks.collection && gomind?.connected
-      ? taskChatScope(project, workspace, task, tasks.collection, gomind, sharedOwner)
-      : null;
   return (
     <div className="overview-page">
       <OverviewContent {...props} />
-      {scope && task && !props.removing && workspace.path && (
-        <TaskChat
-          key={scope}
-          scope={scope}
-          project={project}
-          workspaceId={workspace.id}
-          task={task}
-          connected={props.relayConnected}
-          onManageAccounts={props.onManageAccounts}
-        />
-      )}
     </div>
   );
 }

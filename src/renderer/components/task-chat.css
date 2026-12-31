@@ -2,7 +2,7 @@
 .task-chat-trigger {
   position: absolute;
   inset: auto 22px 20px auto;
-  z-index: 1;
+  z-index: 12;
   margin: 0;
   box-shadow: 0 8px 28px #0005;
 }

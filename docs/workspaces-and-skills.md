@@ -78,7 +78,7 @@ Benri keeps different chat scopes cleanly separated:
 | --- | --- | --- | --- |
 | **Benri Assistant** (top right) | App-wide | Local CLI (`claude`, `codex`, `agy`) | Explains Benri, checks sanitized app state, navigates/prefills setup screens |
 | **Project chat** (bottom right) | Selected project | Remote relay (root checkout) | Lists/creates/removes workspaces, queries or updates GoMind tasks |
-| **Task chat** (`Ask agent` on Overview / Task page) | One GoMind task | Remote relay | Discusses a single task and its commits/comments (and GoMind facts when attached); encrypted local history |
+| **Task chat** (`Ask agent` in task workspaces / Task page) | One GoMind task | Remote relay | Discusses a single task and its commits/comments (and GoMind facts when attached); encrypted local history |
 | **Workspace Agent chat** (`Agent` / `+` tab) | One worktree | Remote relay (sandboxed on Linux) | Full coding agent working inside that worktree; supports follow-ups and **Steer** |
 | **Rule assistant** (`Project settings → Code Rules`) | Project code rules | Remote relay (read-only) | Inspects stack manifests and drafts Markdown rules with official links |
 

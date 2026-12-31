@@ -37,6 +37,10 @@
   flex: 1;
 }
 
+.file-preview {
+  isolation: isolate;
+}
+
 .file-bar,
 .file-location,
 .file-search,

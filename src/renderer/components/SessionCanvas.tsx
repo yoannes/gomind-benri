@@ -1,14 +1,17 @@
 import { AlertCircle, LoaderCircle, PanelRight, Plus } from 'lucide-react';
 import { type KeyboardEvent, lazy, type ReactNode, Suspense, useId, useRef, useState } from 'react';
+import { taskChatScope } from '../../shared/task-chat';
 import type { ProjectSnapshot } from '../../shared/types';
 import { workspaceFileTarget } from '../../shared/workspace-files';
 import { formatTime } from '../format-time';
 import type { Dashboard } from '../use-dashboard';
 import type { SessionRow } from '../workspace-sessions';
 import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
+import { ProjectChat } from './ProjectChat';
 import { SessionChoices, SessionPicker, SessionTabs } from './SessionTabs';
 import { SharedActivityButton } from './SharedActivity';
 import { resolveAgentAutoRecheck } from './step-followup';
+import { TaskChat } from './TaskChat';
 import { TerminalSession } from './TerminalSession';
 import { WorkspaceFilePreview } from './WorkspaceFilePreview';
 import { WorkspaceFiles } from './WorkspaceFiles';
@@ -41,6 +44,7 @@ interface Props {
     | 'allEnrichedWorkspaces'
     | 'gomindStatuses'
     | 'tasksSnap'
+    | 'taskPage'
     | 'autoRefresh'
     | 'nowMs'
     | 'prByUrl'
@@ -184,6 +188,83 @@ function CanvasOfflineBanner({
   );
 }
 
+function resolveWorkspaceChat(
+  dashboard: Props['dashboard'],
+  projectId: string,
+  actions: ReturnType<typeof workspaceCanvasActions>,
+  previewing: boolean
+) {
+  const { sessionTabs: tabs, selectedProject: project, tasksSnap: tasks, snapshot } = dashboard;
+  const { current, removing } = actions;
+  const overviewVisible = Boolean(current && !previewing && !tabs.active && project);
+  const gomind = dashboard.gomindStatuses[projectId];
+  const canTaskChat = Boolean(
+    tabs.view &&
+      project &&
+      current?.task &&
+      !removing &&
+      current.workspace.path &&
+      tasks?.fetchedAt &&
+      tasks.collection &&
+      gomind?.connected
+  );
+  const taskScope =
+    canTaskChat && project && current?.task && tasks?.collection && gomind
+      ? taskChatScope(
+          project,
+          current.workspace,
+          current.task,
+          tasks.collection,
+          gomind,
+          snapshot?.relay?.sharedOwner
+        )
+      : null;
+  const showProjectChat = !dashboard.taskPage.active && !taskScope && (!tabs.view || !!current);
+  return { overviewVisible, taskScope, showProjectChat };
+}
+
+function WorkspaceFloatingChat({
+  dashboard,
+  projectId,
+  current,
+  taskScope,
+  showProjectChat,
+}: {
+  dashboard: Props['dashboard'];
+  projectId: string;
+  current: ReturnType<typeof workspaceCanvasActions>['current'];
+  taskScope: string | null;
+  showProjectChat: boolean;
+}) {
+  const project = dashboard.selectedProject;
+  if (!project) return null;
+  const onManageAccounts = () => dashboard.setSettings({ project, section: 'providers' });
+  return (
+    <>
+      {taskScope && current?.task && (
+        <TaskChat
+          key={taskScope}
+          scope={taskScope}
+          project={project}
+          workspaceId={current.workspace.id}
+          task={current.task}
+          connected={dashboard.snapshot?.relay?.state === 'connected'}
+          onManageAccounts={onManageAccounts}
+        />
+      )}
+      <ProjectChat
+        project={project}
+        snapshot={dashboard.snapshot}
+        gomindStatus={dashboard.gomindStatuses[projectId]}
+        tasksConfigured={!!dashboard.tasksSnap?.configured}
+        hidden={!showProjectChat}
+        onManageAccounts={onManageAccounts}
+        onManageRelay={() => dashboard.setSettings({ project, section: 'relay' })}
+      />
+    </>
+  );
+}
+
 export function SessionCanvas({ dashboard, projectId, children }: Props) {
   const { sessionTabs: tabs, snapshot } = dashboard;
   const panelId = useId();
@@ -195,6 +276,12 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
   const [treeOpen, setTreeOpen] = useState(false);
   const fileTabs = dashboard.fileTabsFor(files, tabs.view);
   const previewing = !!fileTabs.active;
+  const { overviewVisible, taskScope, showProjectChat } = resolveWorkspaceChat(
+    dashboard,
+    projectId,
+    actions,
+    previewing
+  );
 
   // Capture before Monaco or a terminal handles a workspace shortcut.
   function workspaceShortcut(event: KeyboardEvent<HTMLElement>) {
@@ -274,7 +361,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
                 discard={fileTabs.discard}
               />
             ))}
-          {current && !previewing && !tabs.active && dashboard.selectedProject && (
+          {overviewVisible && current && dashboard.selectedProject && (
             <WorkspaceOverview
               key={JSON.stringify([
                 tabs.scope,
@@ -286,10 +373,6 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
                 dashboard.selectedGomindUser?.id,
               ])}
               project={dashboard.selectedProject}
-              sharedOwner={snapshot?.relay?.sharedOwner}
-              onManageAccounts={() =>
-                dashboard.setSettings({ project: dashboard.selectedProject, section: 'providers' })
-              }
               current={current}
               tasks={dashboard.tasksSnap}
               gomind={dashboard.gomindStatuses[projectId]}
@@ -321,6 +404,13 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
               previewing={previewing}
             />
           )}
+          <WorkspaceFloatingChat
+            dashboard={dashboard}
+            projectId={projectId}
+            current={current}
+            taskScope={taskScope}
+            showProjectChat={showProjectChat}
+          />
         </section>
         {treeOpen && files && (
           <WorkspaceFiles

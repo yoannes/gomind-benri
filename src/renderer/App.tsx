@@ -5,7 +5,6 @@ import { AutopilotSection } from './components/AutopilotSection';
 import { BenriAssistantButton } from './components/BenriAssistantButton';
 import { BenriMark } from './components/BenriBrand';
 import { HostStrip } from './components/HostStrip';
-import { ProjectChat } from './components/ProjectChat';
 import {
   DashboardToolbar,
   ProjectAlerts,
@@ -30,7 +29,7 @@ const BenriAssistant = lazy(() =>
 );
 
 function ProjectDashboard({ dashboard, selectedProject }: ProjectViewProps) {
-  const { sessionTabs, taskPage, setSettings } = dashboard;
+  const { sessionTabs, taskPage } = dashboard;
   const hidden = !!sessionTabs.view || !!taskPage.active;
   return (
     <>
@@ -42,15 +41,6 @@ function ProjectDashboard({ dashboard, selectedProject }: ProjectViewProps) {
         <ProjectTerminals dashboard={dashboard} selectedProject={selectedProject} />
         <ProjectContainers dashboard={dashboard} selectedProject={selectedProject} />
       </div>
-      <ProjectChat
-        project={selectedProject}
-        snapshot={dashboard.snapshot}
-        gomindStatus={dashboard.gomindStatuses[selectedProject.id]}
-        tasksConfigured={!!dashboard.tasksSnap?.configured}
-        hidden={hidden}
-        onManageAccounts={() => setSettings({ project: selectedProject, section: 'providers' })}
-        onManageRelay={() => setSettings({ project: selectedProject, section: 'relay' })}
-      />
       {taskPage.active && (
         <TaskPage
           key={taskPage.active.scope}
