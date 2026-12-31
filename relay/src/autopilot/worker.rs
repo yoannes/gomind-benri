@@ -1,6 +1,9 @@
 use super::depend::{evaluate_dependencies, DependencyEval};
 use super::preflight::{prepare_flow_skills, read_skill_summary, verify_worktree_belongs_to_repo};
 use super::recheck::Recheck;
+use super::recovery::{
+    self, RecoveryRun, SkillRecoveryDecision, SkillRecoveryInput, WorktreeSnapshot,
+};
 use super::rounds;
 use super::verdict::{
     build_evaluator_prompt, build_step_prompt, extract_step_output_summary,
@@ -8,15 +11,15 @@ use super::verdict::{
 };
 use super::{
     eval_cwd_path, read_control, read_plan, read_run_meta, run_control_path, run_meta_path,
-    AutopilotControl, AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep, DirLock,
-    EVALUATOR_TIMEOUT_SECS,
+    AutopilotControl, AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep,
+    AutopilotRecoveryPlan, DirLock, EVALUATOR_TIMEOUT_SECS,
 };
 use crate::accounts::AccountManager;
 use crate::protocol::unix_ts_secs;
 use crate::sessions::{
-    ensure_dir_0700, force_stop_agent_session, read_agent_entries, read_reconciled_meta,
-    session_dir_for, spawn_agent_session, write_json_atomic, AgentAutopilotTag, InternalAgentStart,
-    SessionMeta,
+    continue_agent_session, ensure_dir_0700, force_stop_agent_session, read_agent_entries,
+    read_reconciled_meta, session_dir_for, spawn_agent_session, write_json_atomic,
+    AgentAutopilotTag, InternalAgentStart, SessionMeta,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -380,12 +383,19 @@ fn start_step_agent(
         u32::try_from(s.attempts.len() + 1).unwrap_or(u32::MAX)
     });
     let completed_deps = preceding_dependencies(ctx.plan, step_idx);
+    let user_name = ctx
+        .plan
+        .owner_user_name
+        .clone()
+        .or_else(|| crate::sessions::git_user_name(&ctx.plan.worktree_path));
+    let author = crate::sessions::format_agent_author(user_name.as_deref(), Some(&step.harness));
     let mut prompt = build_step_prompt(
         &step.skill,
         &step.arguments,
         ctx.plan.context.as_deref(),
         step.expected_output.as_deref(),
         &completed_deps,
+        author.as_deref(),
     );
     prompt.push_str(&round_instructions);
     let title = format!("[Autopilot] {} · {}", ctx.plan.flow_name, step.skill);
@@ -393,6 +403,7 @@ fn start_step_agent(
         ctx.accounts,
         InternalAgentStart {
             owner_user_id: ctx.plan.owner_user_id.clone(),
+            owner_user_name: ctx.plan.owner_user_name.clone(),
             account_id: account_for_harness(ctx.plan, &step.harness).to_string(),
             provider: step.harness.clone(),
             worktree_path: ctx.plan.worktree_path.clone(),
@@ -404,6 +415,7 @@ fn start_step_agent(
                 step_index: step_idx,
                 attempt,
                 role: "step".to_string(),
+                settings: step.models.agent.clone(),
             }),
             eval_only: false,
             exec_cwd: None,
@@ -462,6 +474,7 @@ fn start_evaluator_agent(
         ctx.accounts,
         InternalAgentStart {
             owner_user_id: ctx.plan.owner_user_id.clone(),
+            owner_user_name: ctx.plan.owner_user_name.clone(),
             account_id: account_for_harness(ctx.plan, &step.evaluator_harness).to_string(),
             provider: step.evaluator_harness.clone(),
             worktree_path: ctx.plan.worktree_path.clone(),
@@ -473,6 +486,7 @@ fn start_evaluator_agent(
                 step_index: step_idx,
                 attempt,
                 role: "evaluator".to_string(),
+                settings: step.models.evaluator_settings.clone(),
             }),
             eval_only: true,
             exec_cwd: Some(eval_cwd.to_string_lossy().into_owned()),
@@ -493,7 +507,7 @@ fn start_evaluator_agent(
     Ok(Some(session_id))
 }
 
-fn read_assistant_text(session_id: &str, fallback: Option<&str>) -> String {
+pub(super) fn read_assistant_text(session_id: &str, fallback: Option<&str>) -> String {
     let Ok(dir) = session_dir_for(session_id) else {
         return fallback.unwrap_or("").to_string();
     };
@@ -510,16 +524,28 @@ fn read_assistant_text(session_id: &str, fallback: Option<&str>) -> String {
     }
 }
 
-fn evaluate_step_result(
+enum StepEvalResult {
+    NextStep(usize),
+    Failed {
+        failure: StepFailure,
+        evidence: StepEvidence,
+        step_sid: Option<String>,
+    },
+    Aborted,
+}
+
+fn evaluate_step_outcome(
     ctx: &WorkerCtx<'_>,
     step: &AutopilotPlanStep,
     step_idx: usize,
     evidence: StepEvidence,
     skill_summary: &str,
     recheck: Option<&Recheck>,
-) -> Option<usize> {
+    step_sid: Option<String>,
+) -> StepEvalResult {
     let exit_code = evidence.exit_code;
-    let failure_head = rounds::failure_head(&ctx.plan.steps, step_idx, &evidence.output);
+    let failure_head =
+        rounds::failure_head(&ctx.plan.steps, step_idx, &evidence.output).map(str::to_owned);
     let eval_prompt = build_evaluator_prompt(&EvalPromptInput {
         flow_name: &ctx.plan.flow_name,
         step_number: step_idx + 1,
@@ -537,14 +563,14 @@ fn evaluate_step_result(
 
     let eval_sid = match start_evaluator_agent(ctx, step, step_idx, exit_code, eval_prompt) {
         Ok(Some(id)) => id,
-        Ok(None) => return None,
+        Ok(None) => return StepEvalResult::Aborted,
         Err(err) => {
             fail_run(
                 ctx,
                 Some(step_idx),
                 simple_failure(format!("Could not start evaluator: {err}"), exit_code),
             );
-            return None;
+            return StepEvalResult::Aborted;
         }
     };
 
@@ -557,7 +583,7 @@ fn evaluate_step_result(
         WaitOutcome::Cancelled => {
             let _ =
                 force_stop_agent_session(&eval_sid, Some("Stopped by user (Autopilot cancelled)."));
-            return None;
+            return StepEvalResult::Aborted;
         }
         WaitOutcome::TimedOut => {
             let _ = force_stop_agent_session(
@@ -569,7 +595,7 @@ fn evaluate_step_result(
                 Some(step_idx),
                 simple_failure("Evaluator agent timed out after 3 minutes.", exit_code),
             );
-            return None;
+            return StepEvalResult::Aborted;
         }
         WaitOutcome::Missing => {
             fail_run(
@@ -577,7 +603,7 @@ fn evaluate_step_result(
                 Some(step_idx),
                 simple_failure("Evaluator session disappeared.", exit_code),
             );
-            return None;
+            return StepEvalResult::Aborted;
         }
     };
 
@@ -592,48 +618,448 @@ fn evaluate_step_result(
             Some(step_idx),
             simple_failure(format!("Evaluator failed: {detail}"), exit_code),
         );
-        return None;
+        return StepEvalResult::Aborted;
     }
 
     let eval_text = read_assistant_text(&eval_sid, eval_meta.last_reply.as_deref());
-    let result = parse_evaluator_verdict(&eval_text).and_then(|verdict| {
-        apply_verdict(ctx, step_idx, verdict, failure_head, recheck, exit_code)
-    });
-    match result {
-        Ok(next) => next,
+    let verdict = match parse_evaluator_verdict(&eval_text) {
+        Ok(v) => v,
         Err(err) => {
             fail_run(ctx, Some(step_idx), simple_failure(err, exit_code));
-            None
+            return StepEvalResult::Aborted;
         }
-    }
+    };
+    apply_verdict(
+        ctx,
+        verdict,
+        VerdictContext {
+            step_idx,
+            failure_head: failure_head.as_deref(),
+            recheck,
+            exit_code,
+            evidence,
+            step_sid,
+        },
+    )
+}
+
+struct VerdictContext<'a> {
+    step_idx: usize,
+    failure_head: Option<&'a str>,
+    recheck: Option<&'a Recheck>,
+    exit_code: Option<i32>,
+    evidence: StepEvidence,
+    step_sid: Option<String>,
 }
 
 fn apply_verdict(
     ctx: &WorkerCtx<'_>,
-    step_idx: usize,
     verdict: ParsedVerdict,
-    failure_head: Option<&str>,
-    recheck: Option<&Recheck>,
-    exit_code: Option<i32>,
-) -> Result<Option<usize>, String> {
-    if let Some(start) = rounds::decide(ctx, step_idx, failure_head, &verdict, recheck.is_some())? {
-        return Ok(Some(start));
+    vc: VerdictContext<'_>,
+) -> StepEvalResult {
+    match rounds::decide(
+        ctx,
+        vc.step_idx,
+        vc.failure_head,
+        &verdict,
+        vc.recheck.is_some(),
+    ) {
+        Ok(Some(start)) => return StepEvalResult::NextStep(start),
+        Ok(None) => (),
+        Err(err) => {
+            fail_run(ctx, Some(vc.step_idx), simple_failure(err, vc.exit_code));
+            return StepEvalResult::Aborted;
+        }
     }
     if verdict.success && !verdict.needs_input {
-        let passed = commit_pass(ctx, step_idx, verdict.reason, None, recheck)?;
-        return Ok(passed.then_some(step_idx + 1));
+        return match commit_pass(ctx, vc.step_idx, verdict.reason, None, vc.recheck) {
+            Ok(true) => StepEvalResult::NextStep(vc.step_idx + 1),
+            Ok(false) => StepEvalResult::Aborted,
+            Err(err) => {
+                fail_run(ctx, Some(vc.step_idx), simple_failure(err, vc.exit_code));
+                StepEvalResult::Aborted
+            }
+        };
     }
-    fail_run(
-        ctx,
-        Some(step_idx),
-        StepFailure {
+    StepEvalResult::Failed {
+        failure: StepFailure {
             reason: verdict.reason.clone(),
             verdict_reason: Some(verdict.reason),
             needs_input: verdict.needs_input,
-            exit_code,
+            exit_code: vc.exit_code,
         },
+        evidence: vc.evidence,
+        step_sid: vc.step_sid,
+    }
+}
+
+fn latest_passed_review_before(ctx: &WorkerCtx<'_>, step_idx: usize) -> Option<usize> {
+    let meta = read_run_meta(ctx.dir)?;
+    ctx.plan
+        .steps
+        .iter()
+        .take(step_idx)
+        .enumerate()
+        .rev()
+        .find_map(|(i, s)| {
+            (s.step_type == "code_review"
+                && s.review_options.auto_fix()
+                && meta.steps.get(i).is_some_and(|m| m.state == "passed"))
+            .then_some(i)
+        })
+}
+
+fn set_step_running_note(ctx: &WorkerCtx<'_>, step_idx: usize, note: &str) {
+    let Ok(_lock) = DirLock::lock(ctx.dir) else {
+        return;
+    };
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
+        return;
+    }
+    let Some(mut meta) = read_run_meta(ctx.dir) else {
+        return;
+    };
+    if let Some(step) = meta.steps.get_mut(step_idx) {
+        step.state = "running".to_owned();
+        step.wait_summary = Some(note.to_owned());
+    }
+    meta.updated_at = unix_ts_secs();
+    let _ = write_json_atomic(&run_meta_path(ctx.dir), &meta);
+}
+
+fn wait_and_evaluate_step(
+    ctx: &WorkerCtx<'_>,
+    step: &AutopilotPlanStep,
+    step_idx: usize,
+    step_sid: String,
+    summary: &str,
+) -> StepEvalResult {
+    let step_meta = match wait_for_agent(ctx, &step_sid, None) {
+        WaitOutcome::Finished(m) => m,
+        WaitOutcome::Cancelled => {
+            let _ =
+                force_stop_agent_session(&step_sid, Some("Stopped by user (Autopilot cancelled)."));
+            return StepEvalResult::Aborted;
+        }
+        WaitOutcome::TimedOut | WaitOutcome::Missing => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure("Step agent session disappeared.", None),
+            );
+            return StepEvalResult::Aborted;
+        }
+    };
+    let Ok(step_dir) = session_dir_for(&step_sid) else {
+        fail_run(
+            ctx,
+            Some(step_idx),
+            simple_failure("Step session log missing.", step_meta.exit_code),
+        );
+        return StepEvalResult::Aborted;
+    };
+    let evidence = StepEvidence::read(&step_dir, &step_meta);
+    if step_meta.state != "done" || step_meta.exit_code != Some(0) {
+        let code = step_meta.exit_code.unwrap_or(1);
+        let detail = step_meta
+            .last_reply
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("{} exited with code {}.", step.harness, code));
+        return StepEvalResult::Failed {
+            failure: simple_failure(detail, step_meta.exit_code),
+            evidence,
+            step_sid: Some(step_sid),
+        };
+    }
+    evaluate_step_outcome(ctx, step, step_idx, evidence, summary, None, Some(step_sid))
+}
+
+fn run_step_attempt(
+    ctx: &WorkerCtx<'_>,
+    step: &AutopilotPlanStep,
+    step_idx: usize,
+    summary: &str,
+) -> StepEvalResult {
+    let step_sid = match start_step_agent(ctx, step, step_idx) {
+        Ok(Some(id)) => id,
+        Ok(None) => return StepEvalResult::Aborted,
+        Err(err) => {
+            fail_run(ctx, Some(step_idx), simple_failure(err, None));
+            return StepEvalResult::Aborted;
+        }
+    };
+    wait_and_evaluate_step(ctx, step, step_idx, step_sid, summary)
+}
+
+fn handle_post_review_git_change(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    review_idx: usize,
+    before: &WorktreeSnapshot,
+    summary: &str,
+    max_recovery: u8,
+) -> Result<Option<usize>, String> {
+    let rules_dir = ctx.plan.review.as_ref().map(|r| r.directory.as_str());
+    let (head_after, clean, _) = recovery::verify_post_recovery_git(
+        &ctx.plan.worktree_path,
+        before,
+        false,
+        true,
+        rules_dir,
+    )?;
+    if !clean {
+        return Err(
+            "Recovery left uncommitted code edits after Code review. Inspect the Recovery chat and working tree."
+                .into(),
+        );
+    }
+    if head_after == before.head {
+        return Ok(None);
+    }
+    recovery::record_recovery_summary(
+        ctx,
+        step_idx,
+        format!("Committed in-scope fix ({summary}); re-running Code review."),
     );
-    Ok(None)
+    rounds::loop_back_to_review(
+        ctx,
+        step_idx,
+        review_idx,
+        &before.head,
+        summary,
+        max_recovery,
+    )
+    .map(Some)
+}
+
+fn execute_recovery_reply(
+    ctx: &WorkerCtx<'_>,
+    rc: &RecoveryAttemptContext<'_>,
+    step_sid: String,
+    message: String,
+    review_idx: Option<usize>,
+    before: &WorktreeSnapshot,
+) -> StepEvalResult {
+    set_step_running_note(ctx, rc.step_idx, "Running follow-up from recovery…");
+    let account = account_for_harness(ctx.plan, &rc.step.harness);
+    if let Err(err) = continue_agent_session(
+        ctx.accounts,
+        &step_sid,
+        &ctx.plan.owner_user_id,
+        account,
+        message,
+    ) {
+        fail_run(
+            ctx,
+            Some(rc.step_idx),
+            simple_failure(format!("Could not send recovery follow-up: {err}"), None),
+        );
+        return StepEvalResult::Aborted;
+    }
+    let result = wait_and_evaluate_step(ctx, rc.step, rc.step_idx, step_sid, rc.summary);
+    if let Some(rev_idx) = review_idx {
+        match handle_post_review_git_change(
+            ctx,
+            rc.step_idx,
+            rev_idx,
+            before,
+            "Follow-up committed code changes",
+            rc.recovery_plan.max_attempts,
+        ) {
+            Ok(Some(next)) => return StepEvalResult::NextStep(next),
+            Ok(None) => (),
+            Err(err) => {
+                fail_run(ctx, Some(rc.step_idx), simple_failure(err, None));
+                return StepEvalResult::Aborted;
+            }
+        }
+    }
+    result
+}
+
+struct RecoveryAttemptContext<'a> {
+    step: &'a AutopilotPlanStep,
+    step_idx: usize,
+    summary: &'a str,
+    recovery_plan: &'a AutopilotRecoveryPlan,
+    attempt_num: u8,
+}
+
+fn attempt_skill_recovery(
+    ctx: &WorkerCtx<'_>,
+    rc: &RecoveryAttemptContext<'_>,
+    failure: StepFailure,
+    evidence: StepEvidence,
+    step_sid: Option<String>,
+) -> StepEvalResult {
+    let review_idx = latest_passed_review_before(ctx, rc.step_idx);
+    let before = match recovery::snapshot_worktree(&ctx.plan.worktree_path) {
+        Ok(snap) => snap,
+        Err(err) => {
+            fail_run(
+                ctx,
+                Some(rc.step_idx),
+                simple_failure(err, failure.exit_code),
+            );
+            return StepEvalResult::Aborted;
+        }
+    };
+    let input = SkillRecoveryInput {
+        flow_name: &ctx.plan.flow_name,
+        step_number: rc.step_idx + 1,
+        total_steps: ctx.plan.steps.len(),
+        attempt_num: rc.attempt_num,
+        max_attempts: rc.recovery_plan.max_attempts,
+        harness: &rc.step.harness,
+        skill: &rc.step.skill,
+        arguments: &rc.step.arguments,
+        expected_output: rc.step.expected_output.as_deref(),
+        run_context: ctx.plan.context.as_deref(),
+        task_id: ctx.plan.task_id.as_deref(),
+        failure_reason: &failure.reason,
+        needs_input: failure.needs_input,
+        exit_code: failure.exit_code,
+        tool_summary: &evidence.tool_summary,
+        step_output: &evidence.output,
+        has_step_session: step_sid.is_some(),
+        post_review_step: review_idx.is_some(),
+    };
+    let (decision, rec_tools, rec_output) =
+        match recovery::run_skill_recovery(ctx, rc.recovery_plan, rc.step_idx, &input) {
+            RecoveryRun::Cancelled => return StepEvalResult::Aborted,
+            RecoveryRun::Failed(err) => {
+                recovery::record_recovery_summary(ctx, rc.step_idx, err);
+                fail_run(ctx, Some(rc.step_idx), failure);
+                return StepEvalResult::Aborted;
+            }
+            RecoveryRun::Completed {
+                decision,
+                tool_summary,
+                output,
+                ..
+            } => (decision, tool_summary, output),
+        };
+    if let SkillRecoveryDecision::Escalate {
+        needs_input,
+        reason,
+    } = decision
+    {
+        recovery::record_recovery_summary(ctx, rc.step_idx, reason.clone());
+        fail_run(
+            ctx,
+            Some(rc.step_idx),
+            StepFailure {
+                reason: reason.clone(),
+                verdict_reason: Some(reason),
+                needs_input,
+                exit_code: failure.exit_code,
+            },
+        );
+        return StepEvalResult::Aborted;
+    }
+    let note = match &decision {
+        SkillRecoveryDecision::ReplyStep { summary, .. }
+        | SkillRecoveryDecision::RetryStep { summary }
+        | SkillRecoveryDecision::Recheck { summary } => summary.clone(),
+        SkillRecoveryDecision::Escalate { .. } => unreachable!(),
+    };
+    if let Some(rev_idx) = review_idx {
+        match handle_post_review_git_change(
+            ctx,
+            rc.step_idx,
+            rev_idx,
+            &before,
+            &note,
+            rc.recovery_plan.max_attempts,
+        ) {
+            Ok(Some(next)) => return StepEvalResult::NextStep(next),
+            Ok(None) => (),
+            Err(err) => {
+                fail_run(
+                    ctx,
+                    Some(rc.step_idx),
+                    simple_failure(err, failure.exit_code),
+                );
+                return StepEvalResult::Aborted;
+            }
+        }
+    }
+    recovery::record_recovery_summary(ctx, rc.step_idx, note);
+    match decision {
+        SkillRecoveryDecision::ReplyStep { message, .. } => match step_sid {
+            Some(sid) => execute_recovery_reply(ctx, rc, sid, message, review_idx, &before),
+            None => run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary),
+        },
+        SkillRecoveryDecision::RetryStep { .. } => {
+            run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary)
+        }
+        SkillRecoveryDecision::Recheck { .. } => {
+            let combined = StepEvidence {
+                exit_code: Some(0),
+                tool_summary: if rec_tools.is_empty() {
+                    evidence.tool_summary
+                } else {
+                    format!("{} | Recovery: {}", evidence.tool_summary, rec_tools)
+                },
+                output: format!(
+                    "{}\n\n[Recovery supervisor report]\n{}",
+                    evidence.output, rec_output
+                ),
+            };
+            evaluate_step_outcome(
+                ctx,
+                rc.step,
+                rc.step_idx,
+                combined,
+                rc.summary,
+                None,
+                step_sid,
+            )
+        }
+        SkillRecoveryDecision::Escalate { .. } => unreachable!(),
+    }
+}
+
+fn execute_skill_step(
+    ctx: &WorkerCtx<'_>,
+    step: &AutopilotPlanStep,
+    step_idx: usize,
+    summary: &str,
+) -> Option<usize> {
+    let mut recovery_used: u8 = 0;
+    let mut outcome = run_step_attempt(ctx, step, step_idx, summary);
+    loop {
+        match outcome {
+            StepEvalResult::NextStep(next) => return Some(next),
+            StepEvalResult::Aborted => return None,
+            StepEvalResult::Failed {
+                failure,
+                evidence,
+                step_sid,
+            } => {
+                let Some(recovery_plan) = ctx
+                    .plan
+                    .recovery
+                    .as_ref()
+                    .filter(|r| recovery_used < r.max_attempts)
+                else {
+                    fail_run(ctx, Some(step_idx), failure);
+                    return None;
+                };
+                recovery_used += 1;
+                let rc = RecoveryAttemptContext {
+                    step,
+                    step_idx,
+                    summary,
+                    recovery_plan,
+                    attempt_num: recovery_used,
+                };
+                outcome = attempt_skill_recovery(ctx, &rc, failure, evidence, step_sid);
+            }
+        }
+    }
 }
 
 fn execute_single_step(
@@ -663,62 +1089,8 @@ fn execute_single_step(
             }
         };
     }
-    let step_sid = match start_step_agent(ctx, step, step_idx) {
-        Ok(Some(id)) => id,
-        Ok(None) => return None,
-        Err(err) => {
-            fail_run(ctx, Some(step_idx), simple_failure(err, None));
-            return None;
-        }
-    };
-    let step_meta = match wait_for_agent(ctx, &step_sid, None) {
-        WaitOutcome::Finished(m) => m,
-        WaitOutcome::Cancelled => {
-            let _ =
-                force_stop_agent_session(&step_sid, Some("Stopped by user (Autopilot cancelled)."));
-            return None;
-        }
-        WaitOutcome::TimedOut | WaitOutcome::Missing => {
-            fail_run(
-                ctx,
-                Some(step_idx),
-                simple_failure("Step agent session disappeared.", None),
-            );
-            return None;
-        }
-    };
-    if step_meta.state != "done" || step_meta.exit_code != Some(0) {
-        let code = step_meta.exit_code.unwrap_or(1);
-        let detail = step_meta
-            .last_reply
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("{} exited with code {}.", step.harness, code));
-        fail_run(
-            ctx,
-            Some(step_idx),
-            simple_failure(detail, step_meta.exit_code),
-        );
-        return None;
-    }
-    let Ok(step_dir) = session_dir_for(&step_sid) else {
-        fail_run(
-            ctx,
-            Some(step_idx),
-            simple_failure("Step session log missing.", step_meta.exit_code),
-        );
-        return None;
-    };
     let summary = summaries.get(&step.skill).map(String::as_str).unwrap_or("");
-    evaluate_step_result(
-        ctx,
-        step,
-        step_idx,
-        StepEvidence::read(&step_dir, &step_meta),
-        summary,
-        None,
-    )
+    execute_skill_step(ctx, step, step_idx, summary)
 }
 
 fn execute_recheck(ctx: &WorkerCtx<'_>, step_idx: usize, check: &Recheck) -> bool {
@@ -744,7 +1116,14 @@ fn execute_recheck(ctx: &WorkerCtx<'_>, step_idx: usize, check: &Recheck) -> boo
         Path::new(&ctx.plan.worktree_path),
         &step.skill,
     );
-    evaluate_step_result(ctx, step, step_idx, evidence, &summary, Some(check)).is_some()
+    match evaluate_step_outcome(ctx, step, step_idx, evidence, &summary, Some(check), None) {
+        StepEvalResult::NextStep(_) => true,
+        StepEvalResult::Failed { failure, .. } => {
+            fail_run(ctx, Some(step_idx), failure);
+            false
+        }
+        StepEvalResult::Aborted => false,
+    }
 }
 
 fn load_startup_state(dir: &Path) -> Option<(AutopilotPlan, AutopilotControl)> {

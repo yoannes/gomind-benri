@@ -41,7 +41,7 @@ struct RuleScope {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Scope {
-    directory: String,
+    pub(super) directory: String,
     branch: String,
     rules: Vec<RuleScope>,
     #[serde(default)]
@@ -68,6 +68,10 @@ impl Options {
     fn iterations(&self) -> u8 {
         self.max_iterations.unwrap_or(2)
     }
+}
+
+pub(super) fn check_eligible(path: &str, directory: &str) -> Result<bool, String> {
+    paths::eligible(path, directory)
 }
 
 pub(super) fn verify_head(ctx: &WorkerCtx<'_>, expected: &str) -> Result<(), String> {
@@ -454,6 +458,7 @@ mod tests {
 
     fn sample_step(state: &str, outcomes: &[&str]) -> AutopilotStepMeta {
         AutopilotStepMeta {
+            models: Default::default(),
             review_round: None,
             review_active: Vec::new(),
             index: 2,
@@ -468,6 +473,9 @@ mod tests {
             state: state.into(),
             step_session_id: None,
             evaluator_session_id: None,
+            recovery_session_id: None,
+            recovery_summary: None,
+            recovery_attempts: 0,
             exit_code: None,
             verdict_reason: None,
             needs_input: false,
@@ -481,6 +489,7 @@ mod tests {
                     attempt: u32::try_from(i + 1).unwrap_or(u32::MAX),
                     step_session_id: None,
                     evaluator_session_id: None,
+                    recovery_session_id: None,
                     outcome: (*outcome).into(),
                     reason: None,
                     exit_code: None,

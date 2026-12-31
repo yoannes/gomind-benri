@@ -14,6 +14,7 @@
 }
 
 .autopilot-flow-card {
+  overflow-wrap: anywhere;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -106,18 +107,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Flow builder dialog */
-
-.skill-picker.autopilot-dialog {
-  width: min(1024px, 100% - 48px);
-}
-
-.autopilot-steps-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .review-report {
   display: flex;
   flex-direction: column;
@@ -180,71 +169,9 @@
   overflow-wrap: anywhere;
 }
 
-.autopilot-step-col-headers,
-.autopilot-step-row {
-  display: grid;
-  grid-template-columns: 24px 122px minmax(108px, 126px) minmax(130px, 165px) minmax(105px, 1fr) minmax(
-      140px,
-      1.3fr
-    ) 82px;
-  gap: 6px;
-}
-
-.autopilot-step-depend-fields {
-  grid-column: 3 / 7;
-  display: grid;
-  grid-template-columns: minmax(190px, 1.35fr) minmax(140px, 1fr);
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.autopilot-step-depend-auto {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: 6px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-size: 12px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.autopilot-step-row {
-  align-items: center;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-}
-
-.autopilot-step-row select,
-.autopilot-step-row input {
-  width: 100%;
-  min-width: 0;
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 12px;
-}
-
-.autopilot-step-row-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.autopilot-review-rounds {
-  grid-column: 2 / -2;
-  display: flex;
-  flex-wrap: wrap;
+.field.autopilot-review-rounds {
+  grid-column: 1 / -1;
+  flex-flow: row wrap;
   align-items: center;
   gap: 6px 12px;
   color: var(--text-secondary);
@@ -268,28 +195,6 @@
 
 .autopilot-review-rounds select[aria-invalid="true"] + span {
   color: var(--amber);
-}
-
-.autopilot-step-col-headers {
-  padding: 0 9px;
-  font-size: 11px;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.autopilot-save-target {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
 .autopilot-target-radios {
@@ -425,6 +330,7 @@
 }
 
 .autopilot-invoke-step-top {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -540,6 +446,7 @@
 }
 
 .autopilot-step-card {
+  overflow-wrap: anywhere;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -554,7 +461,8 @@
 }
 
 .autopilot-step-card.state-running,
-.autopilot-step-card.state-evaluating {
+.autopilot-step-card.state-evaluating,
+.autopilot-step-card.state-recovering {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
@@ -738,38 +646,4 @@
   background: var(--gray-soft);
   border-color: var(--border);
   color: var(--text-secondary);
-}
-
-@media (max-width: 960px) {
-  .autopilot-step-col-headers {
-    display: none;
-  }
-  .autopilot-step-row {
-    grid-template-columns: 24px repeat(2, minmax(0, 1fr)) auto;
-    grid-template-rows: repeat(3, auto);
-  }
-  .autopilot-step-outcome,
-  .autopilot-step-depend-fields {
-    grid-column: 2 / -2;
-  }
-  .autopilot-step-row .autopilot-step-num,
-  .autopilot-step-row-controls {
-    grid-row: 1 / -1;
-  }
-  .autopilot-step-row-controls {
-    grid-column: -2;
-  }
-}
-
-@media (max-width: 600px) {
-  .autopilot-step-row {
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    grid-template-rows: repeat(5, auto);
-  }
-  .autopilot-step-depend-fields {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .autopilot-dialog .form-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

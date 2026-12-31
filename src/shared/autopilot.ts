@@ -1,4 +1,10 @@
 import YAML from 'yaml';
+import {
+  type AutopilotModelSettings,
+  isReasoningEffort,
+  modelSettings,
+  validModelId,
+} from './autopilot-model';
 import { hasControlCharacters } from './control-characters';
 import type { BenriJob, StageProgress } from './jobs';
 import { isSkillName, type RepoSkill, validSkillArguments } from './skills';
@@ -11,17 +17,15 @@ export interface AutopilotDependencyTarget {
   taskId?: string | null;
 }
 
-interface AutopilotSkillStep {
+interface AutopilotSkillStep extends AutopilotAgentConfig {
   type: 'skill';
-  harness: ProviderKind;
   skill: string;
   arguments?: string;
   expectedOutput?: string;
 }
 
-export interface AutopilotCodeReviewStep {
+export interface AutopilotCodeReviewStep extends AutopilotAgentConfig {
   type: 'code_review';
-  harness: ProviderKind;
   autoFix?: boolean;
   maxIterations?: number;
   maxRounds?: number;
@@ -36,8 +40,13 @@ interface AutopilotDependOnStep {
 
 export type AutopilotStep = AutopilotSkillStep | AutopilotDependOnStep | AutopilotCodeReviewStep;
 
-interface AutopilotEvaluatorConfig {
+export interface AutopilotAgentConfig extends AutopilotModelSettings {
   harness: ProviderKind;
+}
+
+export interface AutopilotEvaluatorConfig extends AutopilotAgentConfig {
+  /** Max automatic recovery attempts per failed step before escalating (0, 1, or 2). */
+  recoveryAttempts?: number;
 }
 
 export interface AutopilotFlow {
@@ -57,7 +66,7 @@ export interface AgentAutopilotTag {
   flowId: string;
   stepIndex: number;
   attempt: number;
-  role: 'step' | 'evaluator';
+  role: 'step' | 'evaluator' | 'recovery';
 }
 
 export type AutopilotStepState =
@@ -65,6 +74,7 @@ export type AutopilotStepState =
   | 'waiting'
   | 'running'
   | 'evaluating'
+  | 'recovering'
   | 'passed'
   | 'failed'
   | 'bypassed'
@@ -77,6 +87,7 @@ export interface AutopilotStepAttempt {
   attempt: number;
   stepSessionId: string | null;
   evaluatorSessionId: string | null;
+  recoverySessionId?: string | null;
   outcome: 'passed' | 'failed' | 'cancelled';
   reason: string | null;
   exitCode: number | null;
@@ -103,7 +114,8 @@ export interface CodeReviewReport {
   files: CodeReviewFileReport[];
 }
 
-export interface AutopilotStepRun {
+export interface AutopilotStepRun extends AutopilotModelSettings {
+  evaluatorSettings?: AutopilotModelSettings;
   review?: CodeReviewReport;
   reviewRound?: { number: number; limit: number };
   progress?: StageProgress[] | null;
@@ -121,6 +133,9 @@ export interface AutopilotStepRun {
   state: AutopilotStepState;
   stepSessionId: string | null;
   evaluatorSessionId: string | null;
+  recoverySessionId?: string | null;
+  recoverySummary?: string | null;
+  recoveryAttempts?: number;
   exitCode: number | null;
   verdictReason: string | null;
   needsInput: boolean;
@@ -417,11 +432,18 @@ export function expandAutopilotArguments(
   return out;
 }
 
+export function effectiveEvaluator(
+  config: Pick<AutopilotConfig, 'evaluator'>,
+  flow: Pick<AutopilotFlow, 'evaluator'>
+): AutopilotEvaluatorConfig {
+  return flow.evaluator ?? config.evaluator;
+}
+
 export function effectiveEvaluatorHarness(
   config: Pick<AutopilotConfig, 'evaluator'>,
   flow: Pick<AutopilotFlow, 'evaluator'>
 ): ProviderKind {
-  return flow.evaluator?.harness ?? config.evaluator.harness;
+  return effectiveEvaluator(config, flow).harness;
 }
 
 export interface ActiveAutopilotStep {
@@ -458,13 +480,21 @@ export function selectActiveAutopilotSteps(
   return active;
 }
 
-export function autopilotProviders(flow: AutopilotFlow, evaluator: ProviderKind): ProviderKind[] {
+export function autopilotProviders(
+  flow: AutopilotFlow,
+  evaluator: ProviderKind,
+  recoveryAttempts = 0
+): ProviderKind[] {
   const providers = new Set<ProviderKind>();
   for (const step of flow.steps) {
     if (step.type === 'skill' || (step.type === 'code_review' && step.autoFix !== false))
       providers.add(step.harness);
   }
-  if (flow.steps.some((step) => step.type === 'skill')) providers.add(evaluator);
+  const needsEvaluator =
+    flow.steps.some((step) => step.type === 'skill') ||
+    (recoveryAttempts > 0 &&
+      flow.steps.some((step) => step.type === 'code_review' && step.autoFix !== false));
+  if (needsEvaluator) providers.add(evaluator);
   return [...providers];
 }
 
@@ -475,12 +505,48 @@ function asObject(value: unknown, path: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function parseModelSettings(
+  obj: Record<string, unknown>,
+  path: string,
+  harness: ProviderKind
+): AutopilotModelSettings {
+  const settings: AutopilotModelSettings = {};
+  if (obj.model !== undefined) {
+    if (!validModelId(obj.model))
+      throw new AutopilotConfigError(
+        `${path}.model must be a valid model ID of up to 128 characters.`
+      );
+    settings.model = obj.model;
+  }
+  if (obj.reasoningEffort !== undefined) {
+    if (!isReasoningEffort(harness, obj.reasoningEffort))
+      throw new AutopilotConfigError(`${path}.reasoningEffort is invalid for ${harness}.`);
+    settings.reasoningEffort = obj.reasoningEffort;
+  }
+  return settings;
+}
+
 function parseEvaluator(raw: unknown, path: string): AutopilotEvaluatorConfig {
   const obj = asObject(raw, path);
   if (!isAutopilotHarness(obj.harness)) {
     throw new AutopilotConfigError(`${path}.harness must be claude, codex or antigravity.`);
   }
-  return { harness: obj.harness };
+  const result: AutopilotEvaluatorConfig = {
+    harness: obj.harness,
+    ...parseModelSettings(obj, path, obj.harness),
+  };
+  if (obj.recoveryAttempts !== undefined) {
+    if (
+      typeof obj.recoveryAttempts !== 'number' ||
+      !Number.isInteger(obj.recoveryAttempts) ||
+      obj.recoveryAttempts < 0 ||
+      obj.recoveryAttempts > 2
+    ) {
+      throw new AutopilotConfigError(`${path}.recoveryAttempts must be 0, 1 or 2.`);
+    }
+    result.recoveryAttempts = obj.recoveryAttempts;
+  }
+  return result;
 }
 
 function applyOptionalStepFields(
@@ -526,17 +592,34 @@ function parseDependOnStep(obj: Record<string, unknown>, path: string): Autopilo
   return step;
 }
 
+export function validReviewBaseBranch(base: string): boolean {
+  return !base.startsWith('-') && !base.includes('..') && /^[\p{L}\p{N}._/-]+$/u.test(base);
+}
+
 function parseReviewStep(
   obj: Record<string, unknown>,
   path: string,
   harness: ProviderKind
 ): AutopilotCodeReviewStep {
   // A misspelled opt-out must never enable automatic commits.
-  const fields = ['type', 'harness', 'autoFix', 'maxIterations', 'maxRounds', 'baseBranch'];
+  const fields = [
+    'type',
+    'harness',
+    'model',
+    'reasoningEffort',
+    'autoFix',
+    'maxIterations',
+    'maxRounds',
+    'baseBranch',
+  ];
   if (Object.keys(obj).some((key) => !fields.includes(key))) {
     throw new AutopilotConfigError(`${path} contains an unsupported code review setting.`);
   }
-  const step: AutopilotCodeReviewStep = { type: 'code_review', harness };
+  const step: AutopilotCodeReviewStep = {
+    type: 'code_review',
+    harness,
+    ...parseModelSettings(obj, path, harness),
+  };
   if (obj.autoFix !== undefined) {
     if (typeof obj.autoFix !== 'boolean')
       throw new AutopilotConfigError(`${path}.autoFix must be true or false.`);
@@ -551,7 +634,7 @@ function parseReviewStep(
   }
   if (obj.baseBranch !== undefined) {
     const base = parseOptionalSingleLine(obj.baseBranch, `${path}.baseBranch`);
-    if (!base || base.startsWith('-') || base.includes('..') || !/^[\p{L}\p{N}._/-]+$/u.test(base))
+    if (!base || !validReviewBaseBranch(base))
       throw new AutopilotConfigError(`${path}.baseBranch must be a branch name.`);
     step.baseBranch = base;
   }
@@ -574,6 +657,13 @@ export function reviewRoundError(steps: AutopilotStep[], index: number): string 
 function parseStep(raw: unknown, path: string): AutopilotStep {
   const obj = asObject(raw, path);
   const type = obj.type === undefined ? 'skill' : obj.type;
+  if (
+    (type === 'depend_on' || (type === 'code_review' && obj.autoFix === false)) &&
+    (obj.model !== undefined || obj.reasoningEffort !== undefined)
+  )
+    throw new AutopilotConfigError(
+      `${path} does not run an agent. Remove model and reasoningEffort.`
+    );
   if (type !== 'code_review' && obj.maxRounds !== undefined)
     throw new AutopilotConfigError(`${path}.maxRounds is only supported on code_review steps.`);
   if (type === 'depend_on') return parseDependOnStep(obj, path);
@@ -588,7 +678,12 @@ function parseStep(raw: unknown, path: string): AutopilotStep {
   if (!isSkillName(skill)) {
     throw new AutopilotConfigError(`${path}.skill must be a valid skill directory name.`);
   }
-  const step: AutopilotSkillStep = { type: 'skill', harness: obj.harness, skill };
+  const step: AutopilotSkillStep = {
+    type: 'skill',
+    harness: obj.harness,
+    skill,
+    ...parseModelSettings(obj, path, obj.harness),
+  };
   applyOptionalStepFields(obj, path, step);
   return step;
 }
@@ -705,6 +800,7 @@ function serializeStep(step: AutopilotStep): Record<string, unknown> {
   const out: Record<string, unknown> = {
     type: 'skill',
     harness: step.harness,
+    ...modelSettings(step),
     skill: step.skill,
   };
   if (step.arguments?.trim()) out.arguments = step.arguments.trim();
@@ -717,14 +813,14 @@ function serializeFlow(flow: AutopilotFlow): Record<string, unknown> {
     id: flow.id.trim(),
     name: flow.name.trim(),
   };
-  if (flow.evaluator) out.evaluator = { harness: flow.evaluator.harness };
+  if (flow.evaluator) out.evaluator = { ...flow.evaluator };
   out.steps = flow.steps.map(serializeStep);
   return out;
 }
 
 function serializeAutopilot(config: AutopilotConfig): Record<string, unknown> {
   return {
-    evaluator: { harness: config.evaluator.harness },
+    evaluator: { ...config.evaluator },
     flows: config.flows.map(serializeFlow),
   };
 }

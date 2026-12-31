@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AutopilotService } from '../electron/services/autopilot';
 import { resolveAutopilotAccounts } from '../electron/services/autopilot-accounts';
-import { relayAutopilotRun } from '../electron/services/relay-events';
+import { relayAgent, relayAutopilotRun, relayStreamEvent } from '../electron/services/relay-events';
 import * as ssh from '../electron/services/ssh';
 import { ProjectStore } from '../electron/services/store';
 import {
@@ -17,6 +17,7 @@ import {
   findStepAgent,
   followupReplyPreview,
   hasActiveFollowup,
+  resolveAgentAutoRecheck,
   resolveStepFollowup,
   resolveStepFollowupState,
   workingReviewSessions,
@@ -189,6 +190,57 @@ describe('Autopilot account isolation', () => {
 });
 
 describe('Autopilot benri.yaml parsing and AST updates', () => {
+  it('preserves agent overrides separately from evaluator settings and omits CLI defaults', () => {
+    const config: AutopilotConfig = {
+      evaluator: { harness: 'codex', reasoningEffort: 'medium' },
+      flows: [
+        {
+          id: 'ship',
+          name: 'Ship',
+          evaluator: { harness: 'claude', model: 'sonnet', reasoningEffort: 'low' },
+          steps: [
+            {
+              type: 'skill',
+              skill: 'one',
+              harness: 'codex',
+              model: 'Org/Model-v2',
+              reasoningEffort: 'xhigh',
+            },
+            { type: 'code_review', harness: 'claude', model: 'opus[1m]' },
+            { type: 'skill', skill: 'two', harness: 'antigravity', reasoningEffort: 'none' },
+            { type: 'skill', skill: 'three', harness: 'codex' },
+          ],
+        },
+      ],
+    };
+    const saved = updateAutopilotInYaml('version: 1\n', config);
+    expect(parseAutopilotYaml(saved)).toEqual({ ok: true, config });
+    expect(saved.match(/model:/g)).toHaveLength(3);
+    expect(saved.match(/reasoningEffort:/g)).toHaveLength(4);
+  });
+
+  it('rejects invalid CLI options and settings for steps without an agent', () => {
+    const config = sampleConfig('build');
+    const flow = config.flows[0];
+    for (const bad of [
+      { model: '--other-option' },
+      { model: '' },
+      { model: 'a'.repeat(129) },
+      { model: 'test\n--flag' },
+      { model: 3 },
+      { reasoningEffort: 'unknown' },
+      { harness: 'claude', reasoningEffort: 'minimal' },
+      { type: 'depend_on', model: 'model' },
+      { type: 'code_review', harness: 'codex', autoFix: false, reasoningEffort: 'low' },
+    ]) {
+      const step = bad.type ? bad : { harness: 'codex', skill: 'build', ...bad };
+      const raw = { autopilot: { flows: [{ ...flow, steps: [step] }] } };
+      expect(parseAutopilotYaml(JSON.stringify(raw)).ok).toBe(false);
+    }
+    const badEvaluator = { ...config, evaluator: { harness: 'codex', model: '--config' } };
+    expect(parseAutopilotYaml(JSON.stringify({ autopilot: badEvaluator })).ok).toBe(false);
+  });
+
   it('round-trips the round limit separately from the per-file edit limit', () => {
     const config = sampleConfig('coverage');
     const steps = config.flows[0].steps;
@@ -1299,6 +1351,96 @@ describe('Dirty code review recovery state', () => {
       isStaleReviewHeadFailure({ ...run.steps[1], error: 'Tests failed.' }, run.steps[0])
     ).toBe(false);
   });
+
+  it('resolves auto-recheck eligibility and parses relay autoRecheck flags', () => {
+    const stepSessionId = 'benri-agent-4444444444444444';
+    const run = relayAutopilotRun({
+      runId: 'benri-auto-recheck1',
+      flowId: 'review',
+      status: 'failed',
+      currentStepIndex: 0,
+      steps: [
+        {
+          index: 0,
+          stepType: 'skill',
+          harness: 'claude',
+          state: 'failed',
+          stepSessionId,
+        },
+      ],
+    });
+    const agent = relayAgent({
+      sessionId: stepSessionId,
+      agentType: 'claude',
+      state: 'done',
+      autoRecheck: false,
+      autopilot: {
+        runId: run.runId,
+        flowId: run.flowId,
+        stepIndex: 0,
+        attempt: 1,
+        role: 'step',
+      },
+    });
+    expect(agent.autoRecheck).toBeUndefined();
+    expect(resolveAgentAutoRecheck(agent, [run])).toEqual({
+      canAutoRecheck: true,
+      rechecking: false,
+    });
+
+    const armedAgent = relayAgent({
+      sessionId: stepSessionId,
+      agentType: 'claude',
+      state: 'working',
+      autoRecheck: true,
+      autopilot: agent.autopilot,
+    });
+    expect(armedAgent.autoRecheck).toBe(true);
+    expect(
+      relayStreamEvent({
+        type: 'benri_agent_state',
+        subId: 'sub-1',
+        state: 'working',
+        autoRecheck: true,
+        entries: [],
+      })?.autoRecheck
+    ).toBe(true);
+
+    // Switches from eligible to rechecking once Autopilot resumes evaluation.
+    const evaluatingRun = {
+      ...run,
+      status: 'running' as const,
+      steps: [{ ...run.steps[0], state: 'evaluating' as const }],
+    };
+    expect(resolveAgentAutoRecheck(agent, [evaluatingRun])).toEqual({
+      canAutoRecheck: false,
+      rechecking: true,
+    });
+
+    // Rejects read-only, archived, evaluator, or code_review steps.
+    expect(resolveAgentAutoRecheck({ ...agent, readOnly: true }, [run])).toEqual({
+      canAutoRecheck: false,
+      rechecking: false,
+    });
+    expect(resolveAgentAutoRecheck(agent, [{ ...run, readOnly: true }])).toEqual({
+      canAutoRecheck: false,
+      rechecking: false,
+    });
+    expect(
+      resolveAgentAutoRecheck(
+        {
+          ...agent,
+          autopilot: agent.autopilot ? { ...agent.autopilot, role: 'evaluator' } : null,
+        },
+        [run]
+      )
+    ).toEqual({ canAutoRecheck: false, rechecking: false });
+    expect(
+      resolveAgentAutoRecheck(agent, [
+        { ...run, steps: [{ ...run.steps[0], stepType: 'code_review' }] },
+      ])
+    ).toEqual({ canAutoRecheck: false, rechecking: false });
+  });
 });
 
 describe('Autopilot skipped steps at launch', () => {
@@ -1497,5 +1639,95 @@ describe('Autopilot skipped steps at launch', () => {
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Autopilot error recovery config and wire parsing', () => {
+  it('parses, validates, and preserves evaluator recoveryAttempts in benri.yaml', () => {
+    const parsed = parseAutopilotYaml(`
+version: 1
+autopilot:
+  evaluator:
+    harness: codex
+    recoveryAttempts: 1
+  flows:
+    - id: review
+      name: Review
+      evaluator:
+        harness: codex
+        recoveryAttempts: 2
+      steps:
+        - type: code_review
+          harness: claude
+`);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok || !parsed.config) throw new Error('expected valid config');
+    expect(parsed.config.evaluator.recoveryAttempts).toBe(1);
+    expect(parsed.config.flows[0].evaluator?.recoveryAttempts).toBe(2);
+
+    // Code-review-only flow includes evaluator provider only when recovery is enabled.
+    expect(autopilotProviders(parsed.config.flows[0], 'codex', 0)).toEqual(['claude']);
+    expect(autopilotProviders(parsed.config.flows[0], 'codex', 2)).toEqual(['claude', 'codex']);
+
+    // Explicit 0 is preserved through serialization.
+    const disabled = {
+      ...parsed.config,
+      flows: [
+        {
+          ...parsed.config.flows[0],
+          evaluator: { harness: 'codex' as const, recoveryAttempts: 0 },
+        },
+      ],
+    };
+    const roundTrip = parseAutopilotYaml(updateAutopilotInYaml(null, disabled));
+    expect(roundTrip.ok).toBe(true);
+    if (roundTrip.ok) {
+      expect(roundTrip.config?.flows[0].evaluator?.recoveryAttempts).toBe(0);
+    }
+
+    for (const bad of ['-1', '3', '1.5', '"yes"']) {
+      const invalid = parseAutopilotYaml(`
+version: 1
+autopilot:
+  evaluator:
+    harness: codex
+    recoveryAttempts: ${bad}
+  flows: []
+`);
+      expect(invalid.ok).toBe(false);
+    }
+  });
+
+  it('parses recovering step state, recovery session IDs, and summary from relay payloads', () => {
+    const run = relayAutopilotRun({
+      runId: 'benri-auto-rec1',
+      flowId: 'review',
+      status: 'running',
+      currentStepIndex: 0,
+      steps: [
+        {
+          index: 0,
+          stepType: 'code_review',
+          harness: 'codex',
+          state: 'recovering',
+          waitSummary: 'Analyzing error & checking ticket (recovery 1/2)…',
+          recoverySessionId: 'benri-agent-aaaa1111bbbb2222',
+          recoverySummary: 'Updated collection_index_mutation.go caller.',
+          recoveryAttempts: 1,
+          attempts: [
+            {
+              attempt: 1,
+              outcome: 'failed',
+              recoverySessionId: 'benri-agent-cccc3333dddd4444',
+            },
+          ],
+        },
+      ],
+    });
+    expect(run.steps[0].state).toBe('recovering');
+    expect(run.steps[0].recoverySessionId).toBe('benri-agent-aaaa1111bbbb2222');
+    expect(run.steps[0].recoverySummary).toBe('Updated collection_index_mutation.go caller.');
+    expect(run.steps[0].recoveryAttempts).toBe(1);
+    expect(run.steps[0].attempts[0].recoverySessionId).toBe('benri-agent-cccc3333dddd4444');
   });
 });

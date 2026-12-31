@@ -25,8 +25,13 @@ fn failed_step(run: &AutopilotRunMeta) -> Option<&AutopilotStepMeta> {
     (step.index == index && step.step_type == "skill" && step.state == "failed").then_some(step)
 }
 
-fn matches_step(session: &SessionMeta, run: &AutopilotRunMeta, step: &AutopilotStepMeta) -> bool {
-    session.completed_agent()
+fn matches_step_identity(
+    session: &SessionMeta,
+    run: &AutopilotRunMeta,
+    step: &AutopilotStepMeta,
+) -> bool {
+    session.kind == "agent"
+        && !session.archived
         && Some(session.id.as_str()) == step.step_session_id.as_deref()
         && session.worktree_path == run.worktree_path
         && session.owner_user_id == run.owner_user_id
@@ -37,6 +42,21 @@ fn matches_step(session: &SessionMeta, run: &AutopilotRunMeta, step: &AutopilotS
                 && tag.step_index == step.index
                 && tag.role == "step"
         })
+}
+
+fn matches_step(session: &SessionMeta, run: &AutopilotRunMeta, step: &AutopilotStepMeta) -> bool {
+    session.completed_agent() && matches_step_identity(session, run, step)
+}
+
+pub(super) fn schedulable_step(
+    run: &AutopilotRunMeta,
+    session: &SessionMeta,
+) -> Option<(usize, usize)> {
+    if crate::shared::revoked() {
+        return None;
+    }
+    let step = failed_step(run)?;
+    matches_step_identity(session, run, step).then_some((step.index, step.attempts.len() + 1))
 }
 
 pub(super) fn available_step(run: &AutopilotRunMeta) -> Option<usize> {

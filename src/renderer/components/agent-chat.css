@@ -612,6 +612,40 @@
   padding-right: 4px;
 }
 
+.chat-panel .chat-auto-recheck {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.chat-panel .chat-auto-recheck:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.chat-panel .chat-auto-recheck:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.chat-panel .chat-auto-recheck[data-active="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.chat-panel .chat-auto-recheck[data-active="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-card));
+}
+
 .chat-panel .chat-send {
   width: 30px;
   height: 30px;

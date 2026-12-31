@@ -187,3 +187,40 @@ export function followupReplyPreview(agent: AgentInfo, maxChars = 180): string |
   if (singleLine.length <= maxChars) return singleLine;
   return `${singleLine.slice(0, maxChars - 1).trimEnd()}…`;
 }
+
+export interface StepAutoRecheckContext {
+  canAutoRecheck: boolean;
+  rechecking: boolean;
+}
+
+export function resolveAgentAutoRecheck(
+  agent: AgentInfo,
+  runs: AutopilotRunInfo[] | undefined
+): StepAutoRecheckContext {
+  if (
+    agent.source !== 'benri' ||
+    agent.archived ||
+    agent.readOnly ||
+    !agent.sessionId ||
+    agent.autopilot?.role !== 'step' ||
+    !runs?.length
+  ) {
+    return { canAutoRecheck: false, rechecking: false };
+  }
+  const tag = agent.autopilot;
+  const run = runs.find((item) => item.runId === tag.runId && !item.archived && !item.readOnly);
+  if (!run || run.flowId !== tag.flowId || run.currentStepIndex !== tag.stepIndex) {
+    return { canAutoRecheck: false, rechecking: false };
+  }
+  const step = run.steps[tag.stepIndex];
+  if (!step || step.index !== tag.stepIndex || step.stepType !== 'skill') {
+    return { canAutoRecheck: false, rechecking: false };
+  }
+  if (step.stepSessionId !== agent.sessionId || step.harness !== agent.agentType) {
+    return { canAutoRecheck: false, rechecking: false };
+  }
+  return {
+    canAutoRecheck: run.status === 'failed' && step.state === 'failed',
+    rechecking: run.status === 'running' && step.state === 'evaluating',
+  };
+}

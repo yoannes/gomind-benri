@@ -253,6 +253,7 @@ const api: BenriApi = {
   getAutopilotEnv: (projectId) => ipcRenderer.invoke('autopilot:get-env', projectId),
   saveAutopilotEnv: (request) => ipcRenderer.invoke('autopilot:save-env', request),
   listAutopilotCatalog: (projectId) => ipcRenderer.invoke('autopilot:list-catalog', projectId),
+  listAutopilotCodexModels: (projectId) => ipcRenderer.invoke('autopilot:codex-models', projectId),
   listAutopilotRuns: (projectId) => ipcRenderer.invoke('autopilot:list-runs', projectId),
   resolveAutopilotDependencies: (projectId, workspaceId) =>
     ipcRenderer.invoke('autopilot:resolve-dependencies', projectId, workspaceId),

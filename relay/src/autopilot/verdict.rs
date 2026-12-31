@@ -61,6 +61,7 @@ pub fn build_step_prompt(
     run_context: Option<&str>,
     expected_output: Option<&str>,
     completed_deps: &[AutopilotDependencyTarget],
+    author: Option<&str>,
 ) -> String {
     let args = arguments.trim();
     let invocation = if args.is_empty() {
@@ -77,6 +78,11 @@ pub fn build_step_prompt(
         let safe_ctx = ctx.replace("<<<END_RUN_CONTEXT>>>", "[END_RUN_CONTEXT]");
         prompt.push_str(&format!(
             "\n\nAdditional workspace context from the user for this Autopilot run:\n<<<RUN_CONTEXT>>>\n{safe_ctx}\n<<<END_RUN_CONTEXT>>>"
+        ));
+    }
+    if let Some(author_label) = author.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str(&format!(
+            "\n\nAuthor attribution for tracker comments and status changes: {author_label}"
         ));
     }
     prompt.push_str(
@@ -380,11 +386,14 @@ mod tests {
             Some("Focus on auth refresh"),
             Some("Zero blocking issues remain."),
             &deps,
+            Some("Yo (Claude)"),
         );
         assert!(prompt.contains("Follow .agents/skills/code-review/SKILL.md in this workspace."));
         assert!(prompt.contains("code-review ex-110"));
         assert!(prompt.contains("- go-86 (branch: go-86, task: GO-86)"));
         assert!(prompt.contains("<<<RUN_CONTEXT>>>\nFocus on auth refresh\n<<<END_RUN_CONTEXT>>>"));
+        assert!(prompt
+            .contains("Author attribution for tracker comments and status changes: Yo (Claude)"));
         assert!(prompt.contains("factual completion report"));
         assert!(prompt.contains("Expected outcome for this step: Zero blocking issues remain."));
     }

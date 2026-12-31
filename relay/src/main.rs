@@ -115,6 +115,9 @@ fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
         .map(str::to_owned);
     let request = sessions::AgentStart {
         owner_user_id: str_field(msg, "ownerUserId"),
+        owner_user_name: sessions::sanitize_user_name(
+            msg.get("ownerUserName").and_then(Value::as_str),
+        ),
         account_id: str_field(msg, "accountId"),
         provider: str_field(msg, "provider"),
         worktree_path: str_field(msg, "worktreePath"),
@@ -173,8 +176,30 @@ fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
             gomind_mcp,
             gomind_mcp_url,
             selected_accounts: parse_selected_accounts(msg),
+            auto_recheck: msg
+                .get("autoRecheck")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         },
     );
+}
+
+fn parse_resume_recovery(
+    msg: &Value,
+) -> Result<Option<Option<autopilot::AutopilotRecoveryPlan>>, String> {
+    if !msg
+        .get("hasRecoveryUpdate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    match msg.get("recovery") {
+        None | Some(Value::Null) => Ok(Some(None)),
+        Some(raw) => serde_json::from_value::<autopilot::AutopilotRecoveryPlan>(raw.clone())
+            .map(|plan| Some(Some(plan)))
+            .map_err(|err| format!("Invalid autopilot recovery configuration: {err}")),
+    }
 }
 
 fn dispatch_autopilot_command(
@@ -184,6 +209,14 @@ fn dispatch_autopilot_command(
     subs: &mut HashMap<String, SubHandle>,
 ) {
     match cmd_type {
+        "autopilot_codex_models" => {
+            autopilot::model::list_codex_models(
+                Arc::clone(accounts),
+                str_field(msg, "reqId"),
+                str_field(msg, "ownerUserId"),
+                str_field(msg, "accountId"),
+            );
+        }
         "autopilot_env_get" => {
             autopilot::env::handle_get(str_field(msg, "reqId"), str_field(msg, "repoRoot"));
         }
@@ -223,16 +256,46 @@ fn dispatch_autopilot_command(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let recovery_update = match parse_resume_recovery(msg) {
+                Ok(update) => update,
+                Err(error) => {
+                    send(&json!({
+                        "type": "rpc_result",
+                        "reqId": str_field(msg, "reqId"),
+                        "ok": false,
+                        "error": error,
+                    }));
+                    return;
+                }
+            };
+            let recovery_account_id = msg
+                .get("recoveryAccountId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let task_id = msg
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let owner_user_name =
+                sessions::sanitize_user_name(msg.get("ownerUserName").and_then(Value::as_str));
             autopilot::handle_autopilot_resume(
                 Arc::clone(accounts),
                 autopilot::AutopilotResumeRequest {
                     req_id: str_field(msg, "reqId"),
                     owner_user_id: str_field(msg, "ownerUserId"),
+                    owner_user_name,
                     run_id: str_field(msg, "runId"),
                     mode: str_field(msg, "mode"),
                     step_index,
                     expected_attempt,
                     gomind_mcp_url,
+                    recovery_update,
+                    recovery_account_id,
+                    task_id,
                 },
             );
         }
@@ -355,6 +418,7 @@ fn run(mcp_only: bool) {
         "mcpLogin": true,
         "mcpLoginTerminal": true,
         "detachedPrompts": true,
+        "autopilotModels": true,
         "projectChat": host_bridge.is_some(),
         "agentSandbox": cfg!(target_os = "linux").then_some("bubblewrap"),
         "arch": std::env::consts::ARCH,

@@ -417,6 +417,7 @@ mod tests {
             title: "Agent".to_string(),
             command: None,
             owner_user_id: Some("alice".to_string()),
+            owner_user_name: None,
             account_id: None,
             provider_session_id: None,
             state: state.to_string(),

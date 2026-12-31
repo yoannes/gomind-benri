@@ -25,6 +25,7 @@ import type {
   AutopilotStartRequest,
   AutopilotStartResult,
 } from './autopilot';
+import type { CodexModelChoice } from './autopilot-model';
 import type { CodeRule, RuleLibrary, RuleMatches, RuleQuestion, RuleResult } from './code-rules';
 import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
 import type { BenriJob, StopJobRequest, StopJobResult } from './jobs';
@@ -659,6 +660,8 @@ export interface AgentInfo {
   lastPrompt: string | null;
   lastReply: string | null;
   autopilot?: AgentAutopilotTag | null;
+  /** True while a Benri follow-up turn is armed to automatically recheck its failed Autopilot step. */
+  autoRecheck?: boolean;
   projectChat?: boolean;
   createdAt?: number | null;
   updatedAt?: number | null;
@@ -861,10 +864,12 @@ export interface AgentMessageRequest {
   projectId: string;
   sessionId: string;
   text: string;
+  autoRecheck?: boolean;
 }
 
 export type AgentMessageResult =
-  { ok: true; queued: boolean; queueId?: string } | { ok: false; error: string };
+  | { ok: true; queued: boolean; queueId?: string; autoRecheck?: boolean }
+  | { ok: false; error: string };
 
 export interface AgentSteerRequest {
   projectId: string;
@@ -933,6 +938,7 @@ export interface InspectorStreamEvent {
   /** Present only for a running, writable Benri turn that can be resumed. */
   turnId?: string;
   providerSessionId?: string | null;
+  autoRecheck?: boolean;
   autopilotRun?: AutopilotRunInfo;
   jobs?: BenriJob[] | null;
   readOnly?: boolean;
@@ -1202,6 +1208,7 @@ export interface BenriApi {
   getAutopilotEnv: (projectId: string) => Promise<AutopilotEnvSnapshot>;
   saveAutopilotEnv: (request: AutopilotEnvSaveRequest) => Promise<AutopilotEnvSnapshot>;
   listAutopilotCatalog: (projectId: string) => Promise<AutopilotCatalogResult>;
+  listAutopilotCodexModels: (projectId: string) => Promise<CodexModelChoice[] | null>;
   listAutopilotRuns: (projectId: string) => Promise<{
     ok: boolean;
     runs: AutopilotRunInfo[];

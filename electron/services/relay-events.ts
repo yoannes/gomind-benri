@@ -11,6 +11,13 @@ import {
   type CodeReviewReport,
   isAutopilotHarness,
 } from '../../src/shared/autopilot';
+import {
+  type AutopilotModelSettings,
+  type CodexModelChoice,
+  isReasoningEffort,
+  type ReasoningEffort,
+  validModelId,
+} from '../../src/shared/autopilot-model';
 import type {
   AccountLoginEvent,
   AgentInfo,
@@ -111,7 +118,8 @@ function parseAgentAutopilotTag(raw: unknown): AgentAutopilotTag | null {
   const obj = raw as Message;
   const runId = stringField(obj.runId);
   const flowId = stringField(obj.flowId);
-  const role = obj.role === 'step' || obj.role === 'evaluator' ? obj.role : null;
+  const role =
+    obj.role === 'step' || obj.role === 'evaluator' || obj.role === 'recovery' ? obj.role : null;
   const stepIndex = typeof obj.stepIndex === 'number' ? obj.stepIndex : null;
   const attempt = typeof obj.attempt === 'number' ? obj.attempt : 1;
   if (!runId || !flowId || !role || stepIndex === null) return null;
@@ -139,6 +147,7 @@ export function relayAgent(raw: Message): AgentInfo {
     lastPrompt: stringField(raw.lastPrompt),
     lastReply: stringField(raw.lastReply),
     autopilot: parseAgentAutopilotTag(raw.autopilot),
+    autoRecheck: raw.autoRecheck === true || undefined,
     projectChat: raw.projectChat === true || undefined,
     createdAt: timestamp(raw.createdAt),
     updatedAt: timestamp(raw.updatedAt),
@@ -157,6 +166,7 @@ function normalizeAutopilotStepState(raw: unknown): AutopilotStepState {
     case 'waiting':
     case 'running':
     case 'evaluating':
+    case 'recovering':
     case 'passed':
     case 'failed':
     case 'bypassed':
@@ -192,6 +202,7 @@ function parseStepAttempt(raw: unknown): AutopilotStepAttempt | null {
     attempt: typeof obj.attempt === 'number' ? obj.attempt : 1,
     stepSessionId: stringField(obj.stepSessionId),
     evaluatorSessionId: stringField(obj.evaluatorSessionId),
+    recoverySessionId: stringField(obj.recoverySessionId),
     outcome,
     reason: stringField(obj.reason),
     exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : null,
@@ -304,6 +315,50 @@ function reviewRound(step: Message): AutopilotStepRun['reviewRound'] {
     return { number, limit };
 }
 
+export function relayCodexModels(raw: unknown): CodexModelChoice[] | null {
+  if (!Array.isArray(raw) || raw.length > 100) return null;
+  const choices = new Map<string, CodexModelChoice>();
+  for (const item of raw) {
+    if (
+      !item ||
+      !validModelId(item.model) ||
+      !Array.isArray(item.efforts) ||
+      item.efforts.length > 16
+    )
+      continue;
+    const efforts = new Set<ReasoningEffort>();
+    for (const level of item.efforts) {
+      if (isReasoningEffort('codex', level)) efforts.add(level);
+    }
+    choices.set(item.model, {
+      model: item.model,
+      efforts: [...efforts],
+      ...(item.isDefault === true && { isDefault: true }),
+      ...(isReasoningEffort('codex', item.defaultEffort) &&
+        efforts.has(item.defaultEffort) && { defaultEffort: item.defaultEffort }),
+    });
+  }
+  return [...choices.values()];
+}
+
+function relayModelSettings(raw: unknown, harness: ProviderKind): AutopilotModelSettings {
+  if (!raw || typeof raw !== 'object') return {};
+  const settings: AutopilotModelSettings = {};
+  if ('model' in raw && validModelId(raw.model)) settings.model = raw.model;
+  if ('reasoningEffort' in raw && isReasoningEffort(harness, raw.reasoningEffort))
+    settings.reasoningEffort = raw.reasoningEffort;
+  return settings;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : undefined;
+}
+
+function relayEvaluatorSettings(obj: Message, provider: ProviderKind) {
+  if (!obj.evaluatorSettings) return undefined;
+  return relayModelSettings(obj.evaluatorSettings, provider);
+}
+
 function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepRun | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Message;
@@ -332,12 +387,17 @@ function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepR
     arguments: typeof obj.arguments === 'string' ? obj.arguments : '',
     expectedOutput: stringField(obj.expectedOutput),
     evaluatorHarness,
+    ...relayModelSettings(obj, harness),
+    evaluatorSettings: relayEvaluatorSettings(obj, evaluatorHarness),
     dependsOn,
     waitSummary: stringField(obj.waitSummary),
     state: normalizeAutopilotStepState(obj.state),
     stepSessionId: stringField(obj.stepSessionId),
     evaluatorSessionId: stringField(obj.evaluatorSessionId),
-    exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : null,
+    recoverySessionId: stringField(obj.recoverySessionId),
+    recoverySummary: stringField(obj.recoverySummary),
+    recoveryAttempts: optionalNumber(obj.recoveryAttempts),
+    exitCode: optionalNumber(obj.exitCode) ?? null,
     verdictReason: stringField(obj.verdictReason),
     needsInput: Boolean(obj.needsInput),
     error: stringField(obj.error),
@@ -475,6 +535,7 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
     claudeUsageLimit: agentUsageLimit(msg.rateLimit),
     turnId: isRelayMessageId(msg.turnId) ? msg.turnId : undefined,
     providerSessionId: stringField(msg.providerSessionId),
+    autoRecheck: typeof msg.autoRecheck === 'boolean' ? msg.autoRecheck : undefined,
     readOnly: Boolean(msg.readOnly),
     limited: Boolean(msg.limited),
     source: typeof msg.source === 'string' ? msg.source : 'benri session log',

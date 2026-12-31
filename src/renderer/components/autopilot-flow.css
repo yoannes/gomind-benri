@@ -1,0 +1,458 @@
+.skill-picker.autopilot-dialog {
+  width: min(972px, 100% - 48px);
+  overflow: hidden;
+}
+
+.skill-picker.autopilot-dialog form {
+  display: flex;
+  flex-direction: column;
+  height: min(710px, 100vh - 52px);
+  padding: 0;
+  gap: 0;
+}
+
+.autopilot-dialog h2,
+.autopilot-dialog h3,
+.autopilot-dialog h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.flow-dialog-head,
+.flow-nav-head,
+.flow-step-head,
+.flow-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.flow-dialog-head {
+  padding: 16px 20px 12px;
+}
+
+.flow-dialog-head > svg {
+  color: var(--accent-text);
+}
+
+.flow-dialog-head h2 {
+  flex: 1;
+  font-size: 16px;
+}
+
+.flow-dialog-head .btn,
+.flow-step-actions .btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.flow-step-actions {
+  gap: 2px;
+}
+
+.flow-step-actions .btn-danger {
+  margin-left: 6px;
+}
+
+.flow-step-actions .btn-danger:enabled:hover {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.autopilot-dialog .flow-name {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 14px;
+  padding: 0 22px 18px;
+}
+
+.flow-error {
+  color: var(--red);
+  font-size: 12px;
+}
+
+.flow-name .flow-error {
+  grid-column: 2;
+}
+
+.flow-workspace {
+  display: grid;
+  grid-template-columns: minmax(244px, 32%) minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.flow-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 10px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-input);
+  min-height: 0;
+}
+
+.flow-nav-head,
+.flow-step-head {
+  justify-content: space-between;
+}
+
+.flow-nav-head {
+  padding: 0 6px 4px 10px;
+}
+
+.flow-nav-head span {
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.flow-add {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  position: relative;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+
+.flow-add select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.flow-add:hover {
+  background: var(--bg-card-hover);
+}
+
+.flow-nav-item {
+  width: 100%;
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  cursor: pointer;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  text-align: left;
+  padding: 8px 10px;
+  color: var(--text-primary);
+}
+
+.flow-nav-item:hover {
+  background: var(--bg-card-hover);
+}
+
+.flow-nav-item[aria-current] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.flow-nav-item .autopilot-step-num {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  width: 22px;
+  height: 22px;
+}
+
+.flow-nav-item[aria-current] .autopilot-step-num {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.flow-nav-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.flow-nav-text > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.flow-nav-text strong {
+  font-weight: 550;
+}
+
+.flow-nav-text > span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.flow-nav-text svg {
+  vertical-align: -2px;
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+}
+
+.flow-nav-settings {
+  padding: 10px 4px 0;
+  border-top: 1px solid var(--border);
+}
+
+.flow-nav-settings .flow-nav-item {
+  font-size: 12.5px;
+  gap: 8px;
+  padding-block: 9px;
+}
+
+.flow-nav-settings svg {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.flow-env-count {
+  margin-left: auto;
+  max-width: 42%;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.flow-detail {
+  padding: 16px 24px 14px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.flow-detail > h3,
+.flow-detail > p,
+.flow-step-head {
+  margin-bottom: 14px;
+}
+
+.flow-step-head h3 span {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.flow-detail > p {
+  color: var(--text-secondary);
+}
+
+.flow-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.flow-step-fields {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.flow-full {
+  grid-column: 1 / -1;
+}
+
+.flow-detail .field {
+  gap: 5px;
+}
+
+.flow-detail .autopilot-review-rounds {
+  gap: 8px 12px;
+}
+
+.flow-detail .field label > span {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 11.5px;
+}
+
+.flow-dependency {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  color: var(--text-secondary);
+}
+
+.flow-detail textarea {
+  resize: vertical;
+  font: inherit;
+  min-height: 64px;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-hover);
+  color: var(--text-primary);
+  border-radius: 7px;
+}
+
+.flow-add:focus-within,
+.flow-detail textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.flow-order {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.flow-order li + li {
+  margin-top: 3px;
+}
+
+.flow-add:has(select:disabled) {
+  opacity: 0.5;
+}
+
+.flow-detail .field :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--red);
+}
+
+.flow-agent {
+  margin-top: 18px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+
+.flow-agent h4 {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+
+.flow-agent-fields {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.flow-agent-fields label svg {
+  width: 14px;
+  height: 14px;
+}
+
+.autopilot-dialog .skill-picker-foot {
+  padding: 14px 20px;
+  flex-wrap: wrap;
+}
+
+.autopilot-dialog form > .skill-warn {
+  margin: 8px 20px;
+  max-height: 16vh;
+  overflow: auto;
+}
+
+.autopilot-save-target {
+  display: grid;
+  flex: 1 1 200px;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.autopilot-dialog .autopilot-env-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto auto;
+}
+
+@media (max-height: 740px) {
+  .flow-dialog-head {
+    padding-block: 10px 8px;
+  }
+  .autopilot-dialog .flow-name {
+    padding-bottom: 12px;
+  }
+  .flow-detail {
+    padding-block: 10px;
+  }
+  .flow-step-head {
+    margin-bottom: 8px;
+  }
+  .flow-fields {
+    row-gap: 8px;
+  }
+  .flow-agent {
+    margin-top: 12px;
+    padding-top: 10px;
+  }
+  .flow-agent h4 {
+    margin-bottom: 6px;
+  }
+  .flow-agent-fields {
+    gap: 6px;
+  }
+  .flow-detail textarea {
+    height: 58px;
+    min-height: 58px;
+  }
+  .autopilot-dialog .skill-picker-foot {
+    padding-block: 10px;
+  }
+  .flow-nav-item {
+    padding-block: 5px;
+  }
+}
+
+@media (max-width: 850px) {
+  .flow-detail {
+    padding: 16px;
+  }
+
+  .flow-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .autopilot-dialog .autopilot-env-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (max-width: 660px) {
+  .skill-picker.autopilot-dialog {
+    width: calc(100% - 20px);
+  }
+  .flow-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .flow-nav {
+    padding: 8px;
+    max-height: 28vh;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    overflow: auto;
+  }
+  .flow-order {
+    display: flex;
+    min-height: 72px;
+    gap: 4px;
+  }
+  .flow-order li {
+    flex: 0 0 190px;
+    min-width: 0;
+  }
+  .flow-order li + li {
+    margin-top: 0;
+  }
+  .flow-nav-settings {
+    display: flex;
+    padding: 0;
+    border: 0;
+  }
+  .flow-nav-settings .flow-nav-item {
+    padding: 5px;
+  }
+  .flow-env-count,
+  .flow-nav-settings .flow-nav-text > span {
+    display: none;
+  }
+}

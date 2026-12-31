@@ -258,7 +258,7 @@ pub(crate) fn codex_request(
     }
     let mut child = cmd.spawn().ok()?;
     let input = child.stdin.take()?;
-    let output = BufReader::new(child.stdout.take()?);
+    let output = BufReader::new(child.stdout.take()?.take(4 * 1024 * 1024));
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(read_codex_request(input, output, method, params));

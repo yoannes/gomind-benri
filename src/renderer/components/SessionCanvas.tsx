@@ -8,6 +8,7 @@ import type { SessionRow } from '../workspace-sessions';
 import { type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
 import { SessionChoices, SessionPicker, SessionTabs } from './SessionTabs';
 import { SharedActivityButton } from './SharedActivity';
+import { resolveAgentAutoRecheck } from './step-followup';
 import { TerminalSession } from './TerminalSession';
 import { WorkspaceFilePreview } from './WorkspaceFilePreview';
 import { WorkspaceFiles } from './WorkspaceFiles';
@@ -386,6 +387,7 @@ function SessionPageContent({
     );
   }
   if (row.kind === 'agent') {
+    const autoRecheck = resolveAgentAutoRecheck(row.agent, dashboard.snapshot?.autopilotRuns);
     return (
       <AgentSession
         row={row}
@@ -395,6 +397,8 @@ function SessionPageContent({
           row.agent.accountId ||
           undefined
         }
+        canAutoRecheck={autoRecheck.canAutoRecheck}
+        autopilotRechecking={autoRecheck.rechecking}
         active={active}
         offline={!dashboard.snapshot?.connected}
         actionsHost={active ? actionsHost : null}

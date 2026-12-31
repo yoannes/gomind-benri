@@ -3,20 +3,22 @@ import type {
   AutopilotCodeReviewStep,
   AutopilotDependencyTarget,
 } from '../../src/shared/autopilot';
+import type { AutopilotModelSettings } from '../../src/shared/autopilot-model';
 import { parseRule, ruleDirectory } from '../../src/shared/code-rules';
 import type { ProjectConfig, ProviderKind, WorkspaceInfo } from '../../src/shared/types';
 import { readRuleFiles } from './code-rule-files';
 
 export type PlanStep =
   | { stepType: 'depend_on'; skill: string; dependsOn: AutopilotDependencyTarget[] }
-  | {
+  | (AutopilotModelSettings & {
       stepType: 'skill';
       harness: ProviderKind;
       skill: string;
       arguments: string;
       expectedOutput?: string;
       evaluatorHarness: ProviderKind;
-    }
+      evaluatorSettings?: AutopilotModelSettings;
+    })
   | ({ stepType: 'code_review' } & Omit<AutopilotCodeReviewStep, 'type'>);
 
 export interface ReviewScope {
@@ -24,6 +26,12 @@ export interface ReviewScope {
   taskId?: string;
   directory: string;
   rules: Array<{ path: string; digest: string; patterns: string[] | null }>;
+}
+
+export interface RecoveryPlan {
+  harness: ProviderKind;
+  settings?: AutopilotModelSettings;
+  maxAttempts: number;
 }
 
 // Parse frontmatter with the same parser as Settings. The detached worker

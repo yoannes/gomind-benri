@@ -508,6 +508,14 @@ function registerAutopilotIpcHandlers(): void {
     return autopilot.listCatalog(projectId);
   });
 
+  ipcMain.handle('autopilot:codex-models', async (event, projectId: string) => {
+    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') return null;
+    const project = store.get(projectId);
+    if (!project) return null;
+    const models = await relayManager.listAutopilotCodexModels(project);
+    return store.get(projectId) === project && isAuthorizedFrame(event) ? models : null;
+  });
+
   ipcMain.handle('autopilot:list-runs', (event, projectId: string) => {
     if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
       return { ok: false, runs: [], error: 'Unauthorized request.' };
@@ -1395,7 +1403,11 @@ function registerIpcHandlers(history: TaskChatStore): void {
   });
 
   ipcMain.handle('benri:agent-send', async (event, request: AgentMessageRequest) => {
-    if (!isAuthorizedFrame(event) || !isBenriAgentId(request?.sessionId))
+    if (
+      !isAuthorizedFrame(event) ||
+      !isBenriAgentId(request?.sessionId) ||
+      (request.autoRecheck !== undefined && typeof request.autoRecheck !== 'boolean')
+    )
       return { ok: false, error: 'Invalid agent session.' };
     const project = store.get(request.projectId);
     if (!project) {
@@ -1407,7 +1419,9 @@ function registerIpcHandlers(history: TaskChatStore): void {
       request.sessionId,
       request.text,
       gomindMcp,
-      selectedProjectAccounts(project)
+      selectedProjectAccounts(project),
+      undefined,
+      request.autoRecheck === true
     );
     if (result.ok) void monitor.pollProject(project, true).catch(() => {});
     return result;
@@ -2104,6 +2118,8 @@ function startApplication(): void {
       resolveOwnerUserId: async (projectId) =>
         (await gomindAuth.ensureUserInfo(projectId))?.id ?? null,
       getOwnerUserIdSync: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
+      resolveOwnerUserName: async (projectId) =>
+        (await gomindAuth.ensureUserInfo(projectId))?.name?.trim() || null,
     });
     gomindAuth.setRelayAuthPuller((projectId, mcpUrl, clientId) =>
       relayManager.getRelayGomindAuth(projectId, mcpUrl, clientId)

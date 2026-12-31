@@ -11,6 +11,8 @@ pub(super) struct Scope {
     pub project: String,
     pub workspace: String,
     pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub session: Option<String>,
     pub tag: Option<AgentAutopilotTag>,
     pub parent_job: Option<String>,
@@ -41,6 +43,7 @@ impl Scope {
             project,
             workspace: meta.worktree_path.clone(),
             owner: meta.owner_user_id.clone().unwrap_or_default(),
+            user: meta.owner_user_name.clone(),
             session: Some(meta.id.clone()),
             tag: meta.autopilot.clone(),
             provider: meta.provider.clone(),
@@ -62,6 +65,7 @@ impl Scope {
             project,
             workspace: workspace.to_owned(),
             owner: owner.to_owned(),
+            user: None,
             session: None,
             tag: None,
             turn: None,
@@ -80,6 +84,7 @@ impl Scope {
             project: project.into(),
             workspace: workspace.into(),
             owner,
+            user: None,
             session: None,
             tag: None,
             turn: None,
@@ -298,9 +303,15 @@ impl Scope {
             autopilot["flowName"] = json!(meta.flow_name);
             autopilot["skill"] = json!(meta.steps[tag.step_index].skill);
         }
+        let user = self
+            .user
+            .clone()
+            .or_else(|| sessions::git_user_name(&self.workspace));
+        let author = sessions::format_agent_author(user.as_deref(), self.provider.as_deref());
         Ok(json!({"project":self.project,"worktreePath":self.workspace,
             "branch":(code==0).then(||branch.trim()),"sessionId":self.session,
-            "member":crate::shared::owner(),"provider":self.provider,"jobId":self.parent_job,
+            "member":crate::shared::owner(),"user":user,"author":author,
+            "provider":self.provider,"jobId":self.parent_job,
             "autopilot":autopilot,"features":super::FEATURES}))
     }
 }
@@ -314,6 +325,7 @@ mod tests {
         let mut scope = Scope::shell("/repo", "/worktree", "ssh-test".into());
         scope.session = Some("benri-agent-one".into());
         let tag = AgentAutopilotTag {
+            settings: Default::default(),
             run_id: "benri-auto-first".into(),
             flow_id: "review".into(),
             role: "step".into(),
@@ -360,6 +372,7 @@ mod tests {
         let mut scope = Scope::shell("/repo", "/worktree", "ssh-test".into());
         scope.session = Some("benri-agent-one".into());
         let tag = AgentAutopilotTag {
+            settings: Default::default(),
             run_id: "benri-auto-paused".into(),
             flow_id: "review".into(),
             role: "step".into(),
@@ -377,5 +390,40 @@ mod tests {
         assert!(scope.matches_run_scope(&tag, &meta));
         meta.owner_user_id = Some("ssh-other".into());
         assert!(!scope.matches_run_scope(&tag, &meta));
+    }
+
+    #[test]
+    fn context_exposes_user_and_formatted_author_with_git_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "benri-context-author-{}",
+            crate::protocol::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        let (init_code, _, _) = run_cmd_limited("git", &["-C", &path, "init", "-q"], 5, None, 1024);
+        assert_eq!(init_code, 0);
+        let (cfg_code, _, _) = run_cmd_limited(
+            "git",
+            &["-C", &path, "config", "user.name", "Git Fallback"],
+            5,
+            None,
+            1024,
+        );
+        assert_eq!(cfg_code, 0);
+
+        let mut scope = Scope::shell(&path, &path, "ssh-test".into());
+        scope.provider = Some("codex".into());
+        scope.user = Some("Alice".into());
+        let with_user = scope.context().unwrap();
+        assert_eq!(with_user["user"], json!("Alice"));
+        assert_eq!(with_user["author"], json!("Alice (Codex)"));
+
+        scope.user = None;
+        scope.provider = Some("claude".into());
+        let with_git = scope.context().unwrap();
+        assert_eq!(with_git["user"], json!("Git Fallback"));
+        assert_eq!(with_git["author"], json!("Git Fallback (Claude)"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

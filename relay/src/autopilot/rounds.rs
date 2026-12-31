@@ -207,6 +207,87 @@ pub(super) fn decide(
     Ok(Some(start))
 }
 
+/// Loops back to a previously passed `code_review` step when recovery
+/// committed in-scope code changes on a post-review step (such as
+/// verification), ensuring unreviewed commits never ship.
+pub(super) fn loop_back_to_review(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    review_idx: usize,
+    head_before: &str,
+    reason: &str,
+    max_recovery_loops: u8,
+) -> Result<usize, String> {
+    let _lock = DirLock::lock(ctx.dir)?;
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) || crate::shared::revoked() {
+        return Err(STALE.into());
+    }
+    let mut latest = read_run_meta(ctx.dir).ok_or(STALE)?;
+    apply_review_loop_back(
+        &mut latest,
+        step_idx,
+        review_idx,
+        head_before,
+        reason,
+        max_recovery_loops,
+    )?;
+    write_json_atomic(&run_meta_path(ctx.dir), &latest)?;
+    Ok(review_idx)
+}
+
+fn apply_review_loop_back(
+    meta: &mut AutopilotRunMeta,
+    step_idx: usize,
+    review_idx: usize,
+    head_before: &str,
+    reason: &str,
+    max_recovery_loops: u8,
+) -> Result<(), String> {
+    if meta.status != "running" || review_idx >= step_idx || step_idx >= meta.steps.len() {
+        return Err(STALE.into());
+    }
+    let review_step = &meta.steps[review_idx];
+    if review_step.step_type != "code_review" || review_step.state != "passed" {
+        return Err(STALE.into());
+    }
+    let next_round = if let Some(current) = &review_step.review_round {
+        if current.number >= current.limit {
+            return Err(format!(
+                "Review stopped after {} rounds. {reason}",
+                current.limit
+            ));
+        }
+        Some(Round {
+            number: current.number + 1,
+            limit: current.limit,
+            since: Some(head_before.to_owned()),
+            reviewed_head: None,
+        })
+    } else {
+        let cap = usize::from(max_recovery_loops.max(1));
+        if review_step.attempts.len() >= cap {
+            return Err(format!(
+                "Recovery committed new changes after Code review and reached the re-review limit. {reason}"
+            ));
+        }
+        None
+    };
+    let now = unix_ts_secs();
+    let window = &mut meta.steps[review_idx..=step_idx];
+    let last = window.len() - 1;
+    for step in &mut window[..last] {
+        archive_current_attempt(step, "passed");
+    }
+    window[last].verdict_reason = Some(reason[..reason.floor_char_boundary(4096)].to_owned());
+    window[last].finished_at = Some(now);
+    archive_current_attempt(&mut window[last], "failed");
+    reset_steps(window);
+    window[0].review_round = next_round;
+    meta.current_step_index = Some(review_idx);
+    meta.updated_at = now;
+    Ok(())
+}
+
 fn restart(
     meta: &mut AutopilotRunMeta,
     index: usize,
@@ -359,5 +440,42 @@ mod tests {
             json!({"number":2,"limit":3})
         );
         assert!(restart(&mut meta, 3, "reviewed", "fail", 3).is_err());
+    }
+
+    #[test]
+    fn recovery_loop_back_reenters_code_review_with_bounds() {
+        let mut meta: AutopilotRunMeta = serde_json::from_value(json!({
+            "runId":"test", "flowId":"review", "flowName":"Review", "worktreePath":"/test",
+            "status":"running", "currentStepIndex":3, "createdAt":1, "updatedAt":1,
+            "steps":initial_steps(&plan())
+        }))
+        .unwrap();
+        for step in &mut meta.steps[..3] {
+            step.state = "passed".into();
+        }
+        meta.steps[2].review_round.as_mut().unwrap().reviewed_head = Some("aaa".into());
+        meta.steps[3].state = "recovering".into();
+        meta.steps[3].recovery_session_id = Some("benri-agent-rec1".into());
+
+        apply_review_loop_back(&mut meta, 3, 2, "aaa", "Fixed branch bug", 1).unwrap();
+        assert_eq!(meta.current_step_index, Some(2));
+        assert_eq!(meta.steps[2].state, "pending");
+        assert_eq!(meta.steps[3].state, "pending");
+        assert_eq!(meta.steps[2].attempts.len(), 1);
+        assert_eq!(meta.steps[3].attempts.len(), 1);
+        assert_eq!(
+            meta.steps[3].attempts[0].recovery_session_id.as_deref(),
+            Some("benri-agent-rec1")
+        );
+        let next = round(&meta, 2).unwrap();
+        assert_eq!(next.number, 2);
+        assert_eq!(next.since.as_deref(), Some("aaa"));
+        assert!(next.reviewed_head.is_none());
+
+        // Single-round code review also caps loop-backs.
+        meta.steps[2].review_round = None;
+        meta.steps[2].state = "passed".into();
+        meta.steps[3].state = "recovering".into();
+        assert!(apply_review_loop_back(&mut meta, 3, 2, "bbb", "Another fix", 1).is_err());
     }
 }

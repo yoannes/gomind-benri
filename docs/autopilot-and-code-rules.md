@@ -7,14 +7,39 @@ built-in Code Reviews in an existing workspace on the server—even after you
 close the desktop app.
 
 1. Open the **Autopilot** tab on your project dashboard and click **New flow**.
-2. Add steps:
-   - **Skill step:** Pick a repository skill (`.agents/skills/<name>/SKILL.md`),
-     agent harness (`claude`, `codex`, or `agy`), and concrete expected output.
-   - **Code review step:** Runs Benri's built-in rule-based branch review
-     (optionally with automatic fix-and-commit passes).
-3. Choose an **evaluator agent** for skill steps and save the flow.
+2. Use **Add step** to add a skill, a code review, or a dependency. Select a
+   step in the list to edit it. The arrows move the selected step and its
+   settings together.
+3. Select **Output evaluator** to configure the agent that checks each skill's
+   output, then save the flow. **Environment** holds project variables shared
+   by all flows on the relay.
 4. On any workspace card, click **Autopilot**, pick the flow, verify the provider
    accounts for the run, add context/prompt, and click **Start Autopilot**.
+
+### Choosing a model and reasoning effort
+
+Each skill and each **Fix and commit** step has its own **Provider**, **Model**
+and **Reasoning effort**. For a code review these settings apply to the agent
+that makes fixes. TypeSafe Jev still scores the files. **Review only** and
+**Depend on** steps have no agent settings.
+
+**Provider default** leaves that choice to the CLI on the project server,
+using the account selected at launch. Model and effort are independent.
+For example, choose **High** effort and leave the model at its default.
+Switching providers resets both choices. You can also set a separate model
+and effort for the flow's output evaluator.
+
+Codex lists models for the project's selected account. When Codex reports a
+default, the editor shows it as a hint. Account or project settings can
+override it. Selecting a listed model shows its supported effort levels.
+Claude offers model aliases.
+Use **Custom ID** for Antigravity or any model missing from the menu. Check
+that the CLI and account you launch with support the chosen settings.
+
+In `benri.yaml`, explicit choices use the optional `model` and
+`reasoningEffort` fields on a step or evaluator. Omit either field to use its
+provider default. Existing flows keep their defaults. Updating the relay is
+required before launching a flow with explicit choices.
 
 ### Handling blockers & rechecks
 

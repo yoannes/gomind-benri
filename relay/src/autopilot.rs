@@ -1,7 +1,9 @@
 mod depend;
 pub(crate) mod env;
+pub(crate) mod model;
 pub(crate) mod preflight;
 mod recheck;
+mod recovery;
 mod review;
 mod rounds;
 pub(crate) use review::{capture_key, pass_key};
@@ -105,6 +107,8 @@ pub struct AutopilotDependencyTarget {
 #[serde(rename_all = "camelCase")]
 pub struct AutopilotPlanStep {
     #[serde(flatten)]
+    models: model::StepModels,
+    #[serde(flatten)]
     review_options: review::Options,
     #[serde(default = "default_step_type")]
     pub step_type: String,
@@ -122,6 +126,16 @@ pub struct AutopilotPlanStep {
     pub depends_on: Vec<AutopilotDependencyTarget>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopilotRecoveryPlan {
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "model::ModelSettings::is_empty")]
+    pub settings: model::ModelSettings,
+    #[serde(default)]
+    pub max_attempts: u8,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutopilotPlan {
@@ -131,6 +145,8 @@ pub struct AutopilotPlan {
     pub repo_root: String,
     pub worktree_path: String,
     pub owner_user_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_name: Option<String>,
     #[serde(default)]
     pub accounts: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +154,10 @@ pub struct AutopilotPlan {
     pub steps: Vec<AutopilotPlanStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review: Option<review::Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<AutopilotRecoveryPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gomind_mcp_url: Option<String>,
 }
@@ -154,12 +174,18 @@ pub struct AutopilotControl {
     recheck: Option<Recheck>,
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutopilotStepAttempt {
     pub attempt: u32,
     pub step_session_id: Option<String>,
     pub evaluator_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_session_id: Option<String>,
     pub outcome: String, // "passed" | "failed" | "cancelled"
     pub reason: Option<String>,
     pub exit_code: Option<i32>,
@@ -170,6 +196,8 @@ pub struct AutopilotStepAttempt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutopilotStepMeta {
+    #[serde(flatten)]
+    models: model::StepModels,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) review_round: Option<rounds::Round>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,9 +218,15 @@ pub struct AutopilotStepMeta {
     pub depends_on: Vec<AutopilotDependencyTarget>,
     #[serde(default)]
     pub wait_summary: Option<String>,
-    pub state: String, // "pending"|"waiting"|"running"|"evaluating"|"passed"|"failed"|"bypassed"|"cancelled"|"skipped"
+    pub state: String, // "pending"|"waiting"|"running"|"evaluating"|"recovering"|"passed"|"failed"|"bypassed"|"cancelled"|"skipped"
     pub step_session_id: Option<String>,
     pub evaluator_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub recovery_attempts: u8,
     pub exit_code: Option<i32>,
     pub verdict_reason: Option<String>,
     #[serde(default)]
@@ -260,7 +294,10 @@ pub(super) fn read_reconciled_run_meta(dir: &Path) -> Option<AutopilotRunMeta> {
             meta.error = Some("Autopilot worker exited unexpectedly.".to_string());
             if let Some(idx) = meta.current_step_index {
                 if let Some(step) = meta.steps.get_mut(idx) {
-                    if matches!(step.state.as_str(), "waiting" | "running" | "evaluating") {
+                    if matches!(
+                        step.state.as_str(),
+                        "waiting" | "running" | "evaluating" | "recovering"
+                    ) {
                         for session in step.review_active.drain(..) {
                             let _ = force_stop_agent_session(
                                 &session,
@@ -381,6 +418,9 @@ fn collect_run_agent_ids(meta: &AutopilotRunMeta) -> Vec<String> {
         if let Some(ref sid) = step.evaluator_session_id {
             ids.push(sid.clone());
         }
+        if let Some(ref sid) = step.recovery_session_id {
+            ids.push(sid.clone());
+        }
     }
     ids
 }
@@ -436,6 +476,7 @@ fn validate_start_plan(
     let plan_snapshot = plan.clone();
     let mut validated = HashSet::new();
     for step in &mut plan.steps {
+        model::validate(step)?;
         match step.step_type.as_str() {
             "depend_on" => {
                 step.depends_on =
@@ -468,6 +509,20 @@ fn validate_start_plan(
             other => return Err(format!("Unsupported Autopilot step type: {other}")),
         }
     }
+    if let Some(recovery) = &plan.recovery {
+        if recovery.max_attempts > 2 {
+            return Err("Recovery attempts must be 0, 1 or 2.".to_string());
+        }
+        if recovery.max_attempts > 0 {
+            recovery.settings.validate(&recovery.harness)?;
+            uses_private |= validate_harnesses(
+                accounts,
+                &plan_snapshot,
+                &[&recovery.harness],
+                &mut validated,
+            )?;
+        }
+    }
     rounds::validate(&plan.steps)?;
     Ok(uses_private)
 }
@@ -477,6 +532,7 @@ fn initial_steps(steps: &[AutopilotPlanStep]) -> Vec<AutopilotStepMeta> {
         .iter()
         .enumerate()
         .map(|(index, step)| AutopilotStepMeta {
+            models: step.models.clone(),
             review_round: rounds::Round::first(step),
             review_active: Vec::new(),
             index,
@@ -491,6 +547,9 @@ fn initial_steps(steps: &[AutopilotPlanStep]) -> Vec<AutopilotStepMeta> {
             state: "pending".to_string(),
             step_session_id: None,
             evaluator_session_id: None,
+            recovery_session_id: None,
+            recovery_summary: None,
+            recovery_attempts: 0,
             exit_code: None,
             verdict_reason: None,
             needs_input: false,
@@ -516,9 +575,14 @@ pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg
                 "repoRoot": msg.get("repoRoot").and_then(Value::as_str).unwrap_or(""),
                 "worktreePath": msg.get("worktreePath").and_then(Value::as_str).unwrap_or(""),
                 "ownerUserId": msg.get("ownerUserId").and_then(Value::as_str).unwrap_or(""),
+                "ownerUserName": crate::sessions::sanitize_user_name(
+                    msg.get("ownerUserName").and_then(Value::as_str),
+                ),
                 "accounts": msg.get("accounts").cloned().unwrap_or_else(|| json!({})),
                 "context": msg.get("context").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "review": msg.get("review"),
+                "recovery": msg.get("recovery"),
+                "taskId": msg.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "gomindMcpUrl": msg.get("gomindMcpUrl").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "steps": msg.get("steps").cloned().unwrap_or_else(|| json!([])),
             }))
@@ -639,7 +703,10 @@ pub fn handle_autopilot_stop(req_id: String, owner_user_id: String, run_id: Stri
             }
             let now = unix_ts_secs();
             for step in &mut meta.steps {
-                if matches!(step.state.as_str(), "waiting" | "running" | "evaluating") {
+                if matches!(
+                    step.state.as_str(),
+                    "waiting" | "running" | "evaluating" | "recovering"
+                ) {
                     step.review_active.clear();
                     step.state = "cancelled".to_string();
                     step.wait_summary = None;
@@ -665,6 +732,7 @@ fn archive_current_attempt(step: &mut AutopilotStepMeta, outcome: &str) {
     if step.step_type != "code_review"
         && step.step_session_id.is_none()
         && step.evaluator_session_id.is_none()
+        && step.recovery_session_id.is_none()
     {
         return;
     }
@@ -673,12 +741,15 @@ fn archive_current_attempt(step: &mut AutopilotStepMeta, outcome: &str) {
         attempt: attempt_num,
         step_session_id: step.step_session_id.take(),
         evaluator_session_id: step.evaluator_session_id.take(),
+        recovery_session_id: step.recovery_session_id.take(),
         outcome: outcome.to_string(),
         reason: step.verdict_reason.take().or_else(|| step.error.take()),
         exit_code: step.exit_code.take(),
         started_at: step.started_at.take(),
         finished_at: step.finished_at.take(),
     });
+    step.recovery_summary = None;
+    step.recovery_attempts = 0;
     step.needs_input = false;
     step.error = None;
 }
@@ -752,6 +823,9 @@ fn reset_steps(steps: &mut [AutopilotStepMeta]) {
         step.review_active.clear();
         step.step_session_id = None;
         step.evaluator_session_id = None;
+        step.recovery_session_id = None;
+        step.recovery_summary = None;
+        step.recovery_attempts = 0;
         step.exit_code = None;
         step.started_at = None;
         step.finished_at = None;
@@ -813,11 +887,82 @@ fn apply_resume_gomind(
 pub struct AutopilotResumeRequest {
     pub req_id: String,
     pub owner_user_id: String,
+    pub owner_user_name: Option<String>,
     pub run_id: String,
     pub mode: String,
     pub step_index: usize,
     pub expected_attempt: usize,
     pub gomind_mcp_url: Option<String>,
+    /// `Some(Some(plan))` enables/updates recovery, `Some(None)` disables it, `None` keeps existing.
+    pub recovery_update: Option<Option<AutopilotRecoveryPlan>>,
+    pub recovery_account_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+fn apply_resume_recovery(
+    meta: &mut AutopilotRunMeta,
+    plan: &mut AutopilotPlan,
+    req: &AutopilotResumeRequest,
+) -> Result<bool, String> {
+    let mut changed = false;
+    if let Some(next_recovery) = &req.recovery_update {
+        let normalized = next_recovery
+            .as_ref()
+            .filter(|r| r.max_attempts > 0)
+            .cloned();
+        if plan.recovery != normalized {
+            plan.recovery = normalized.clone();
+            changed = true;
+        }
+        if let Some(rec) = normalized {
+            if let Some(acct) = req
+                .recovery_account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let missing = plan
+                    .accounts
+                    .get(&rec.harness)
+                    .is_none_or(|v| v.trim().is_empty());
+                if missing {
+                    let safe_owner = crate::accounts::sanitize_owner_id(&req.owner_user_id)?;
+                    let existing_owner = plan.owner_user_id.trim();
+                    if existing_owner.is_empty() || existing_owner == safe_owner {
+                        if existing_owner.is_empty() {
+                            plan.owner_user_id = safe_owner.clone();
+                            meta.owner_user_id = Some(safe_owner);
+                        }
+                        meta.uses_private_account = true;
+                        plan.accounts.insert(rec.harness, acct.to_owned());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if plan.task_id.is_none() {
+        if let Some(tid) = req
+            .task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            plan.task_id = Some(tid.to_owned());
+            changed = true;
+        }
+    }
+    if let Some(name) = crate::sessions::sanitize_user_name(req.owner_user_name.as_deref()) {
+        let existing_owner = plan.owner_user_id.trim();
+        let same_owner = existing_owner.is_empty()
+            || crate::accounts::sanitize_owner_id(&req.owner_user_id)
+                .is_ok_and(|safe| existing_owner == safe);
+        if same_owner && plan.owner_user_name.as_deref() != Some(name.as_str()) {
+            plan.owner_user_name = Some(name);
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 fn resume_stopped_run(
@@ -833,12 +978,14 @@ fn resume_stopped_run(
     if has_active_run_on_worktree(&meta.worktree_path, Some(&meta.run_id)) {
         return Err("Another Autopilot run is already active in this workspace.".to_string());
     }
-    let plan_changed = apply_resume_gomind(
+    let gomind_changed = apply_resume_gomind(
         meta,
         plan,
         &req.owner_user_id,
         req.gomind_mcp_url.as_deref(),
     )?;
+    let recovery_changed = apply_resume_recovery(meta, plan, req)?;
+    let plan_changed = gomind_changed || recovery_changed;
     validate_start_plan(accounts, plan)?;
     depend::check_dependency_cycles(&plan.worktree_path, &plan.steps, Some(&meta.run_id))?;
     let recheck = (req.mode == "recheck")
@@ -870,6 +1017,89 @@ fn resume_stopped_run(
     meta.error = None;
     meta.updated_at = unix_ts_secs();
     write_json_atomic(&run_meta_path(dir), meta)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AutoRecheckTarget {
+    pub run_id: String,
+    pub step_index: usize,
+    pub expected_attempt: usize,
+}
+
+/// Validates that `session` can arm an automatic Autopilot recheck once its
+/// follow-up turn finishes. Uses a lock-free atomic read so callers holding
+/// `Queue::lock` on the agent session cannot invert lock order with Autopilot.
+pub(crate) fn resolve_auto_recheck_target(
+    session: &crate::sessions::SessionMeta,
+    owner_user_id: &str,
+) -> Result<AutoRecheckTarget, String> {
+    let Some(tag) = session.autopilot.as_ref() else {
+        return Err("Auto-recheck is only available on a failed Autopilot skill step.".to_string());
+    };
+    let dir = run_dir_for(&tag.run_id)?;
+    let Some(run) = read_run_meta(&dir) else {
+        return Err("Autopilot run not found.".to_string());
+    };
+    if is_run_read_only_for(&run, owner_user_id) {
+        return Err(
+            "This Autopilot run uses another user's private account and is read-only for you."
+                .to_string(),
+        );
+    }
+    let Some((step_index, expected_attempt)) = recheck::schedulable_step(&run, session) else {
+        return Err(
+            "Auto-recheck is only available for the failed skill step of a stopped Autopilot run."
+                .to_string(),
+        );
+    };
+    Ok(AutoRecheckTarget {
+        run_id: run.run_id,
+        step_index,
+        expected_attempt,
+    })
+}
+
+/// Starts a detached Autopilot `recheck` after an armed follow-up agent turn
+/// finishes cleanly. Callers must not hold the session's `Queue` lock.
+pub(crate) fn trigger_auto_recheck(
+    target: &AutoRecheckTarget,
+    owner_user_id: &str,
+    gomind_mcp_url: Option<String>,
+) -> Result<(), String> {
+    let root = autopilot_root();
+    ensure_dir_0700(&root)?;
+    let _root_lock = DirLock::lock(&root)?;
+    let dir = run_dir_for(&target.run_id)?;
+    let _run_lock = DirLock::lock(&dir)?;
+    let Some(mut meta) = read_reconciled_run_meta(&dir) else {
+        return Err("Autopilot run not found.".to_string());
+    };
+    let Some(mut plan) = read_plan(&dir) else {
+        return Err("Autopilot plan is missing.".to_string());
+    };
+    if is_run_read_only_for(&meta, owner_user_id) {
+        return Err(
+            "This Autopilot run uses another user's private account and is read-only for you."
+                .to_string(),
+        );
+    }
+    crate::sandbox::check()?;
+    let accounts = AccountManager::new();
+    let req = AutopilotResumeRequest {
+        req_id: String::new(),
+        owner_user_id: owner_user_id.to_owned(),
+        owner_user_name: None,
+        run_id: target.run_id.clone(),
+        mode: "recheck".to_string(),
+        step_index: target.step_index,
+        expected_attempt: target.expected_attempt,
+        gomind_mcp_url,
+        recovery_update: None,
+        recovery_account_id: None,
+        task_id: None,
+    };
+    resume_stopped_run(&accounts, &dir, &mut meta, &mut plan, &req)
 }
 
 pub fn handle_autopilot_resume(accounts: Arc<AccountManager>, req: AutopilotResumeRequest) {
@@ -1014,6 +1244,7 @@ mod tests {
             error: Some("Step failed".to_string()),
             steps: vec![
                 AutopilotStepMeta {
+                    models: Default::default(),
                     review_round: None,
                     review_active: Vec::new(),
                     index: 0,
@@ -1028,6 +1259,9 @@ mod tests {
                     state: "failed".to_string(),
                     step_session_id: Some("benri-agent-11111111".to_string()),
                     evaluator_session_id: Some("benri-agent-22222222".to_string()),
+                    recovery_session_id: None,
+                    recovery_summary: None,
+                    recovery_attempts: 0,
                     exit_code: Some(0),
                     verdict_reason: Some("Tests failed".to_string()),
                     needs_input: false,
@@ -1037,6 +1271,7 @@ mod tests {
                     attempts: Vec::new(),
                 },
                 AutopilotStepMeta {
+                    models: Default::default(),
                     review_round: None,
                     review_active: Vec::new(),
                     index: 1,
@@ -1051,6 +1286,9 @@ mod tests {
                     state: "skipped".to_string(),
                     step_session_id: None,
                     evaluator_session_id: None,
+                    recovery_session_id: None,
+                    recovery_summary: None,
+                    recovery_attempts: 0,
                     exit_code: None,
                     verdict_reason: None,
                     needs_input: false,
@@ -1141,5 +1379,120 @@ mod tests {
             plan.gomind_mcp_url.as_deref(),
             Some("https://dev.mcp.gominddb.com")
         );
+    }
+
+    #[test]
+    fn updates_recovery_plan_and_task_id_on_resume() {
+        let mut meta = sample_meta();
+        let mut plan: AutopilotPlan = serde_json::from_value(json!({
+            "runId": meta.run_id,
+            "flowId": meta.flow_id,
+            "flowName": meta.flow_name,
+            "repoRoot": "/tmp/repo",
+            "worktreePath": meta.worktree_path,
+            "ownerUserId": "alice",
+            "steps": [],
+        }))
+        .unwrap();
+        let enable = AutopilotResumeRequest {
+            req_id: String::new(),
+            owner_user_id: "alice".into(),
+            owner_user_name: Some("Alice".into()),
+            run_id: meta.run_id.clone(),
+            mode: "retry".into(),
+            step_index: 0,
+            expected_attempt: 0,
+            gomind_mcp_url: None,
+            recovery_update: Some(Some(AutopilotRecoveryPlan {
+                harness: "codex".into(),
+                settings: Default::default(),
+                max_attempts: 2,
+            })),
+            recovery_account_id: Some("acct-codex".into()),
+            task_id: Some("GO-148".into()),
+        };
+        assert!(apply_resume_recovery(&mut meta, &mut plan, &enable).unwrap());
+        assert_eq!(plan.recovery.as_ref().map(|r| r.max_attempts), Some(2));
+        assert_eq!(
+            plan.accounts.get("codex").map(String::as_str),
+            Some("acct-codex")
+        );
+        assert_eq!(plan.task_id.as_deref(), Some("GO-148"));
+        assert_eq!(plan.owner_user_name.as_deref(), Some("Alice"));
+
+        // Explicit None disables recovery while keeping task_id.
+        let disable = AutopilotResumeRequest {
+            recovery_update: Some(None),
+            recovery_account_id: None,
+            task_id: None,
+            ..enable
+        };
+        assert!(apply_resume_recovery(&mut meta, &mut plan, &disable).unwrap());
+        assert!(plan.recovery.is_none());
+        assert_eq!(plan.task_id.as_deref(), Some("GO-148"));
+        assert_eq!(plan.owner_user_name.as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn schedulable_step_checks_failed_skill_step_identity() {
+        let mut run = sample_meta();
+        let mut session = crate::sessions::SessionMeta {
+            id: "benri-agent-11111111".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("claude".to_string()),
+            owner_user_id: Some("alice".to_string()),
+            owner_user_name: Some("Alice".to_string()),
+            account_id: None,
+            title: "Step".to_string(),
+            worktree_path: run.worktree_path.clone(),
+            command: None,
+            provider_session_id: None,
+            turn_id: None,
+            state: "done".to_string(),
+            pid: None,
+            exit_code: Some(0),
+            last_prompt: None,
+            last_reply: None,
+            rate_limit: None,
+            autopilot: Some(crate::sessions::AgentAutopilotTag {
+                settings: Default::default(),
+                run_id: run.run_id.clone(),
+                flow_id: run.flow_id.clone(),
+                step_index: 0,
+                attempt: 1,
+                role: "step".to_string(),
+            }),
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
+            archived: false,
+            created_at: 1.0,
+            updated_at: 2.0,
+        };
+        // Eligible when idle/done, working, or exited.
+        assert_eq!(recheck::schedulable_step(&run, &session), Some((0, 1)));
+        session.state = "working".to_string();
+        assert_eq!(recheck::schedulable_step(&run, &session), Some((0, 1)));
+        session.state = "exited".to_string();
+        session.exit_code = Some(1);
+        assert_eq!(recheck::schedulable_step(&run, &session), Some((0, 1)));
+
+        // Rejects evaluator role, archived session, wrong owner, or code_review step.
+        session.autopilot.as_mut().unwrap().role = "evaluator".to_string();
+        assert_eq!(recheck::schedulable_step(&run, &session), None);
+        session.autopilot.as_mut().unwrap().role = "step".to_string();
+        session.archived = true;
+        assert_eq!(recheck::schedulable_step(&run, &session), None);
+        session.archived = false;
+        session.owner_user_id = Some("bob".to_string());
+        assert_eq!(recheck::schedulable_step(&run, &session), None);
+        session.owner_user_id = Some("alice".to_string());
+
+        run.steps[0].step_type = "code_review".to_string();
+        assert_eq!(recheck::schedulable_step(&run, &session), None);
+        run.steps[0].step_type = "skill".to_string();
+        run.status = "running".to_string();
+        assert_eq!(recheck::schedulable_step(&run, &session), None);
     }
 }

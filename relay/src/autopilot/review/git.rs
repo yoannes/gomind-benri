@@ -321,12 +321,41 @@ impl Git<'_> {
         Ok(paths)
     }
 
-    pub fn restore_tracked(&self, snap: &Snapshot, path: &str) -> Result<(), String> {
+    pub fn restore_edit(&self, snap: &Snapshot, path: &str) -> Result<(), String> {
         self.verify(snap)?;
         paths::regular(self.root, path, true)?;
-        self.run(&["--literal-pathspecs", "checkout", "HEAD", "--", path])
-            .map_err(|_| format!("Could not restore partial edits in {path}."))?;
-        paths::regular(self.root, path, false)?;
+        let tracked = !self
+            .run(&[
+                "--literal-pathspecs",
+                "ls-tree",
+                "--name-only",
+                "-z",
+                "HEAD",
+                "--",
+                path,
+            ])
+            .map_err(|_| format!("Could not restore partial edits in {path}."))?
+            .is_empty();
+        if tracked {
+            self.run(&["--literal-pathspecs", "checkout", "HEAD", "--", path])
+                .map_err(|_| format!("Could not restore partial edits in {path}."))?;
+            paths::regular(self.root, path, false)?;
+        } else {
+            let root = std::path::Path::new(self.root);
+            let target = root.join(path);
+            match std::fs::remove_file(&target) {
+                Ok(()) => (),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err(format!("Could not remove partial new file {path}.")),
+            }
+            let mut dir = target.parent();
+            while let Some(parent) = dir.filter(|p| *p != root) {
+                if std::fs::remove_dir(parent).is_err() {
+                    break;
+                }
+                dir = parent.parent();
+            }
+        }
         self.verify(snap)
     }
 
@@ -443,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_tracked_discards_only_target_file_edits() {
+    fn restore_edit_discards_tracked_edits_and_removes_untracked_files() {
         use std::fs;
 
         let dir = std::env::temp_dir().join(format!(
@@ -471,20 +500,36 @@ mod tests {
             files: BTreeMap::new(),
         };
 
+        // Modifies tracked a.txt & b.txt and creates a new nested untracked file.
         fs::write(root.join("a.txt"), "edited-a\n").unwrap();
         fs::write(root.join("b.txt"), "edited-b\n").unwrap();
-        git.restore_tracked(&snap, "a.txt").unwrap();
+        fs::create_dir_all(root.join("nested/new")).unwrap();
+        fs::write(root.join("nested/new/helper.ts"), "export const x = 1;\n").unwrap();
+
+        git.restore_edit(&snap, "a.txt").unwrap();
+        git.restore_edit(&snap, "nested/new/helper.ts").unwrap();
 
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "orig-a\n");
+        assert!(!root.join("nested/new/helper.ts").exists());
+        assert!(!root.join("nested").exists());
         assert_eq!(
             fs::read_to_string(root.join("b.txt")).unwrap(),
             "edited-b\n"
         );
-        let allowed = BTreeSet::from(["a.txt".to_owned(), "b.txt".to_owned()]);
+        let allowed = BTreeSet::from([
+            "a.txt".to_owned(),
+            "b.txt".to_owned(),
+            "nested/new/helper.ts".to_owned(),
+        ]);
         assert_eq!(
             git.edits(&allowed).unwrap(),
             BTreeSet::from(["b.txt".into()])
         );
+
+        // Also restores a deleted tracked file.
+        fs::remove_file(root.join("a.txt")).unwrap();
+        git.restore_edit(&snap, "a.txt").unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "orig-a\n");
 
         let _ = fs::remove_dir_all(&dir);
     }

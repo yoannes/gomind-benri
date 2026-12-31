@@ -30,7 +30,7 @@ export function ReviewRoundField({
         : `On a branch failure, repeat ${before.skill || 'repair'} → Code review → ${after.skill || 'verification'}. Stop on success.`;
   }
   return (
-    <div className="autopilot-review-rounds">
+    <div className="field autopilot-review-rounds">
       <label htmlFor={control}>Maximum review rounds</label>
       <select
         id={control}

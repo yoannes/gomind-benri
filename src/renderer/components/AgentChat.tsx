@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   Pause,
   Play,
+  ShieldCheck,
   Square,
 } from 'lucide-react';
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -41,6 +42,9 @@ interface Props {
   projectId: string;
   agent: AgentInfo;
   accountId?: string;
+  canAutoRecheck?: boolean;
+  autoRecheck?: boolean;
+  autopilotRechecking?: boolean;
   active: boolean;
   actionsHost: HTMLElement | null;
   state: AgentState;
@@ -109,6 +113,44 @@ function providerName(provider: string | undefined) {
   return provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent';
 }
 
+function sendActionLabel(queue: boolean, autoRecheck: boolean): string {
+  if (autoRecheck) return queue ? 'Queue & auto-recheck' : 'Send & auto-recheck';
+  return queue ? 'Queue message' : 'Send message';
+}
+
+function workingSuffix(working: boolean, autoRecheckArmed: boolean): string {
+  if (autoRecheckArmed) return ' · Auto-recheck armed';
+  return working ? ' · Messages queue after turn' : '';
+}
+
+function AutoRecheckToggle({
+  enabled,
+  disabled,
+  onToggle,
+}: {
+  enabled: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  const title = enabled
+    ? 'Auto-recheck on: Autopilot will re-evaluate and continue when this reply finishes. Click to send without rechecking.'
+    : 'Auto-recheck off: Send a follow-up without triggering Autopilot. Click to enable.';
+  return (
+    <button
+      type="button"
+      className="chat-auto-recheck"
+      data-active={enabled}
+      aria-pressed={enabled}
+      disabled={disabled}
+      title={title}
+      onClick={onToggle}
+    >
+      <ShieldCheck size={13} />
+      Auto-recheck
+    </button>
+  );
+}
+
 function useComposerFocus(
   input: RefObject<ChatComposerHandle | null>,
   active: boolean,
@@ -134,6 +176,9 @@ export function AgentChat({
   projectId,
   agent,
   accountId,
+  canAutoRecheck,
+  autoRecheck,
+  autopilotRechecking,
   actionsHost,
   state,
   turnId,
@@ -168,13 +213,27 @@ export function AgentChat({
   } | null>(null);
   const [loadingSignIn, setLoadingSignIn] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [autoRecheckEnabled, setAutoRecheckEnabled] = useState(true);
+  const [recheckNotice, setRecheckNotice] = useState<string | null>(null);
+  const prevAutoRecheck = useRef({ sessionId, canAutoRecheck: Boolean(canAutoRecheck) });
+  useEffect(() => {
+    const prev = prevAutoRecheck.current;
+    const eligible = Boolean(canAutoRecheck);
+    if (prev.sessionId !== sessionId || (!prev.canAutoRecheck && eligible)) {
+      setAutoRecheckEnabled(true);
+      setRecheckNotice(null);
+    }
+    prevAutoRecheck.current = { sessionId, canAutoRecheck: eligible };
+  }, [sessionId, canAutoRecheck]);
   const name = providerName(provider);
   const pending = entries.filter((entry) => entry.pending);
   const waiting = pending.length > 0;
   const working = !waiting && state === 'working';
   const waitingForRetry = usageLimit?.retryAtMs != null;
   const queue = waiting || working;
-  const sendLabel = queue ? 'Queue message' : 'Send message';
+  const willAutoRecheck = Boolean(canAutoRecheck && autoRecheckEnabled);
+  const autoRecheckArmed = Boolean(working && (autoRecheck ?? agent.autoRecheck));
+  const sendLabel = sendActionLabel(queue, willAutoRecheck);
   const writable =
     !isPrivateReadOnly &&
     agent.kind === 'chat' &&
@@ -196,12 +255,14 @@ export function AgentChat({
   const submit = async () => {
     if (!ready || !sessionId) return;
     setVoiceError(null);
+    setRecheckNotice(null);
     if (opensMcp) {
       onDraft({ type: 'edit', text: '' });
       mcpPanel.current?.open();
       return;
     }
     const text = draft.text;
+    const requestAutoRecheck = willAutoRecheck;
     const id = crypto.randomUUID();
     onDraft({ type: 'send', id, text, entries });
     jumpToLatest();
@@ -211,7 +272,13 @@ export function AgentChat({
         projectId,
         sessionId,
         text,
+        ...(requestAutoRecheck ? { autoRecheck: true } : {}),
       });
+      if (requestAutoRecheck && result.ok && result.autoRecheck === false) {
+        setRecheckNotice(
+          'Message sent, but update the server relay before auto-recheck can run automatically.'
+        );
+      }
       onDraft({ type: 'receipt', id, result });
     } catch {
       onDraft({
@@ -278,10 +345,17 @@ export function AgentChat({
           readOnly={!!draft.sending}
           onChange={(text, doc) => {
             if (voiceError) setVoiceError(null);
+            if (recheckNotice) setRecheckNotice(null);
             onDraft({ type: 'edit', text, doc });
           }}
           onSubmit={() => void submit()}
         />
+        {recheckNotice && !composerError && (
+          <div className="chat-notice chat-warn" role="status">
+            <CircleAlert size={14} />
+            <span>{recheckNotice}</span>
+          </div>
+        )}
         {composerError && (
           <div className="chat-notice chat-failed" role="alert">
             <CircleAlert size={14} />
@@ -309,7 +383,7 @@ export function AgentChat({
       <span className="chat-state">
         {name}
         {waitingForRetry ? ' · Waiting to retry' : stateLabels[state] && ` · ${stateLabels[state]}`}
-        {working ? ' · Messages queue after turn' : ''}
+        {workingSuffix(working, autoRecheckArmed)}
       </span>
     );
   }
@@ -322,6 +396,16 @@ export function AgentChat({
         <span className="chat-hint" role="status">
           {draft.sending ? 'Sending…' : 'Shift + Enter for a new line'}
         </span>
+        {canAutoRecheck && (
+          <AutoRecheckToggle
+            enabled={autoRecheckEnabled}
+            disabled={Boolean(draft.sending)}
+            onToggle={() => {
+              setAutoRecheckEnabled((prev) => !prev);
+              input.current?.focus();
+            }}
+          />
+        )}
         {renderMcpPanel()}
         <DictationButton
           active={active}
@@ -476,7 +560,17 @@ export function AgentChat({
           {working && !waitingForRetry && live && !loading && !error && !mcp?.mcpTurn && (
             <div className="chat-progress" role="status">
               <LoaderCircle size={14} className="spin" />
-              <span>{name} is working</span>
+              <span>
+                {autoRecheckArmed
+                  ? `${name} is working · Will auto-recheck when done`
+                  : `${name} is working`}
+              </span>
+            </div>
+          )}
+          {!working && autopilotRechecking && live && !loading && !error && (
+            <div className="chat-progress" role="status">
+              <LoaderCircle size={14} className="spin" />
+              <span>Autopilot is rechecking this step</span>
             </div>
           )}
         </section>

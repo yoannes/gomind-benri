@@ -2,29 +2,30 @@ import { Link2, Loader2, Play, RefreshCw, ShieldCheck, Workflow, X } from 'lucid
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   type ActiveAutopilotStep,
+  type AutopilotAgentConfig,
   type AutopilotConfigSnapshot,
   type AutopilotDependencyLookupResult,
   type AutopilotFlow,
   type AutopilotRunInfo,
   type AutopilotStep,
   autopilotProviders,
-  effectiveEvaluatorHarness,
+  effectiveEvaluator,
   expandAutopilotArguments,
   hasTaskPlaceholders,
   isReviewLoopBrokenBySkip,
   selectActiveAutopilotSteps,
 } from '../../shared/autopilot';
 import { unresolvedDependencyNote } from '../../shared/task-status';
-import {
-  type GomindTaskInfo,
-  type ProjectConfig,
-  type ProjectTasksSnapshot,
-  type ProviderKind,
-  providerLabel,
-  type WorkspaceInfo,
+import type {
+  GomindTaskInfo,
+  ProjectConfig,
+  ProjectTasksSnapshot,
+  ProviderKind,
+  WorkspaceInfo,
 } from '../../shared/types';
 import { matchTaskToWorkspace } from '../../shared/workflow';
 import { AutopilotAccountPicker } from './AutopilotAccountPicker';
+import { agentLabel } from './autopilot-agent-label';
 import { ProviderIcon } from './ProviderIcon';
 import './autopilot.css';
 
@@ -368,7 +369,7 @@ function CodeReviewLaunchItem({
         {step.autoFix !== false && (
           <>
             <ProviderIcon provider={step.harness} />
-            <span>{providerLabel(step.harness)}</span>
+            <span>{agentLabel(step)}</span>
             <span className="autopilot-account-pill">{accountLabel(step.harness)}</span>
           </>
         )}
@@ -472,7 +473,7 @@ function LaunchStepItem({
           onToggle={onToggleSkip}
         />
         <ProviderIcon provider={step.harness} />
-        <strong>{providerLabel(step.harness)}</strong>
+        <strong>{agentLabel(step)}</strong>
         <span className="mono autopilot-step-title">{step.skill}</span>
         {!needsOverride && expanded.trim() && (
           <span className="badge badge-gray mono">{expanded}</span>
@@ -725,7 +726,7 @@ function LaunchSequenceList({
   autoNotes,
   submitting,
   hasWorkSteps,
-  evaluatorHarness,
+  evaluator,
   onToggleSkip,
   onRefreshDeps,
   onPreWaitChange,
@@ -750,7 +751,7 @@ function LaunchSequenceList({
   autoNotes: string[];
   submitting: boolean;
   hasWorkSteps: boolean;
-  evaluatorHarness: ProviderKind;
+  evaluator: AutopilotAgentConfig;
   onToggleSkip: (stepIdx: number) => void;
   onRefreshDeps: () => void;
   onPreWaitChange: (ids: string[]) => void;
@@ -821,9 +822,9 @@ function LaunchSequenceList({
           <div className="autopilot-invoke-step-top">
             <ShieldCheck size={14} style={{ color: 'var(--accent-hover)' }} />
             <strong>Judge after each skill step:</strong>
-            <ProviderIcon provider={evaluatorHarness} />
-            <span>{providerLabel(evaluatorHarness)}</span>
-            <span className="autopilot-account-pill">{accountLabel(evaluatorHarness)}</span>
+            <ProviderIcon provider={evaluator.harness} />
+            <span>{agentLabel(evaluator)}</span>
+            <span className="autopilot-account-pill">{accountLabel(evaluator.harness)}</span>
           </div>
         </div>
       )}
@@ -1094,13 +1095,14 @@ export function AutopilotLaunchForm({
     );
   }
 
-  const evaluatorHarness = effectiveEvaluatorHarness(config, selectedFlow);
+  const evaluator = effectiveEvaluator(config, selectedFlow);
   const skippedSet = new Set(skippedSteps);
   const activeSteps = selectActiveAutopilotSteps(selectedFlow.steps, skippedSet);
   const activeFlowSteps = activeSteps.map((entry) => entry.step);
   const accountChoices = autopilotProviders(
     { ...selectedFlow, steps: activeFlowSteps },
-    evaluatorHarness
+    evaluator.harness,
+    evaluator.recoveryAttempts
   )
     .filter((provider) => !project.sharedRelay && project[`${provider}AccountId`])
     .map((provider) => ({ provider, label: accountDisplay(project, provider) }));
@@ -1226,7 +1228,7 @@ export function AutopilotLaunchForm({
           autoNotes={liveDeps.notes}
           submitting={submitting}
           hasWorkSteps={hasWorkSteps}
-          evaluatorHarness={evaluatorHarness}
+          evaluator={evaluator}
           onToggleSkip={handleToggleSkip}
           onRefreshDeps={() => {
             userEditedDeps.current = false;

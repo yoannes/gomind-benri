@@ -9,6 +9,7 @@ import type {
   AutopilotResumeRequest,
   AutopilotRunInfo,
 } from '../../src/shared/autopilot';
+import { type CodexModelChoice, hasModelSettings } from '../../src/shared/autopilot-model';
 import type { StopJobResult } from '../../src/shared/jobs';
 import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
@@ -39,7 +40,7 @@ import type {
 } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC, PROVIDER_KINDS } from '../../src/shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../src/shared/usage';
-import type { PlanStep, ReviewScope } from './autopilot-review';
+import type { PlanStep, RecoveryPlan, ReviewScope } from './autopilot-review';
 import { resolveProjectDiskPath } from './docker';
 import type { RelayGomindCredentials, RelaySyncedAuth } from './gomind-auth';
 import { McpLogin, type McpLoginTarget } from './mcp-login';
@@ -48,6 +49,7 @@ import {
   isRelayMessageId,
   relayAgent,
   relayAutopilotRun,
+  relayCodexModels,
   relayLoginEvent,
   relayStreamEvent,
   relayTerminal,
@@ -63,6 +65,18 @@ import {
 } from './ssh';
 
 export const RELAY_VERSION = '2.9.0';
+
+function requiresModelSupport(step: PlanStep): boolean {
+  if (step.stepType === 'depend_on') return false;
+  return hasModelSettings(step) || (step.stepType === 'skill' && !!step.evaluatorSettings);
+}
+
+function needsAutopilotModelSupport(steps: PlanStep[], recovery?: RecoveryPlan): boolean {
+  return (
+    steps.some(requiresModelSupport) ||
+    Boolean(recovery?.settings && hasModelSettings(recovery.settings))
+  );
+}
 
 export function selectedProjectAccounts(
   project: Pick<ProjectConfig, 'claudeAccountId' | 'codexAccountId' | 'antigravityAccountId'>
@@ -208,6 +222,7 @@ export interface ProjectRelayCallbacks {
   onHostToolCall?: (projectId: string, call: HostToolCall) => Promise<HostToolResult>;
   resolveOwnerUserId?: (projectId: string) => Promise<string | null>;
   getOwnerUserIdSync?: (projectId: string) => string | null;
+  resolveOwnerUserName?: (projectId: string) => Promise<string | null>;
 }
 
 interface PendingRpc {
@@ -243,6 +258,7 @@ class ProjectRelayConnection {
   private supportsMcpLogin = false;
   private supportsMcpTerminal = false;
   private detachedPrompts = false;
+  private autopilotModels = false;
   private agentRuntime: 'bubblewrap' | 'darwin' | null = null;
   private binary: RelayBinaryInfo | null = null;
   private sharedArtifact: string | null = null;
@@ -290,6 +306,10 @@ class ProjectRelayConnection {
     return this.status.state === 'connected' && this.detachedPrompts;
   }
 
+  hasAutopilotModels(): boolean {
+    return this.status.state === 'connected' && this.autopilotModels;
+  }
+
   getProject(): ProjectConfig {
     return this.project;
   }
@@ -323,19 +343,24 @@ class ProjectRelayConnection {
     });
   }
 
+  private notifyDisconnectedStreams(): void {
+    const notices = new Map<string, { kind: InspectorStreamEvent['kind']; error: string }>([
+      ['subscribe_terminal', { kind: 'terminal', error: 'Terminal disconnected. Reconnecting…' }],
+      ['subscribe_agent', { kind: 'agent', error: 'Relay disconnected. Reconnecting…' }],
+      ['subscribe_autopilot', { kind: 'autopilot', error: 'Relay disconnected. Reconnecting…' }],
+      ['subscribe_logs', { kind: 'container', error: 'Relay disconnected. Reconnecting…' }],
+    ]);
+    for (const [subId, sub] of this.activeRemoteSubs) {
+      const notice = typeof sub.type === 'string' ? notices.get(sub.type) : undefined;
+      if (notice) this.callbacks.onStreamEvent({ subId, ...notice });
+    }
+  }
+
   private setStatus(partial: Partial<RelayStatus>): void {
     const connected = this.status.state === 'connected';
     this.status = { ...this.status, ...partial };
     if (connected && this.status.state !== 'connected') {
-      for (const [subId, sub] of this.activeRemoteSubs) {
-        if (sub.type === 'subscribe_terminal') {
-          this.callbacks.onStreamEvent({
-            subId,
-            kind: 'terminal',
-            error: 'Terminal disconnected. Reconnecting…',
-          });
-        }
-      }
+      this.notifyDisconnectedStreams();
     }
     this.callbacks.onStatus(this.project.id, this.getStatus());
   }
@@ -647,6 +672,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
 
   private async openConnection(generation: number) {
     this.detachedPrompts = false;
+    this.autopilotModels = false;
     const retrying = this.reconnectAttempt > 0 && !!this.project.sharedRelay;
     this.setStatus({
       sharedOwner: undefined,
@@ -859,6 +885,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.supportsMcpLogin = msg.mcpLogin === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     this.detachedPrompts = msg.detachedPrompts === true;
+    this.autopilotModels = msg.autopilotModels === true;
     const sharedOwner =
       this.project.sharedRelay &&
       typeof msg.sharedOwner === 'string' &&
@@ -1165,6 +1192,16 @@ export class RelayManager {
           ? this.callbacks.onHostToolCall(projectId, call)
           : Promise.resolve({ ok: false, error: 'Workspace tools are not enabled.' }),
     };
+  }
+
+  private async resolveOwnerUserName(projectId: string): Promise<string | undefined> {
+    const raw = await this.callbacks.resolveOwnerUserName?.(projectId).catch(() => null);
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed || /[\p{Cc}]/u.test(trimmed)) return undefined;
+    const collapsed = trimmed.replace(/\s+/g, ' ');
+    if (!collapsed || collapsed.length > 120) return undefined;
+    return collapsed;
   }
 
   sharedOwner(projectId: string) {
@@ -1910,11 +1947,13 @@ export class RelayManager {
         error: 'Sign in with Gomind on this project to use a private relay account.',
       };
     }
+    const ownerUserName = await this.resolveOwnerUserName(params.projectId);
     try {
       const res = await relay.callRpc<{ sessionId: string }>(
         {
           type: 'benri_agent_start',
           ownerUserId,
+          ownerUserName,
           accountId: params.accountId ?? '',
           provider: params.provider,
           worktreePath: params.worktreePath,
@@ -2003,7 +2042,8 @@ export class RelayManager {
     text: string,
     gomindMcp?: { url: string; token: string } | null,
     selectedAccounts?: Partial<Record<ProviderKind, string>>,
-    gomindMcpUrl?: string
+    gomindMcpUrl?: string,
+    autoRecheck?: boolean
   ): Promise<AgentMessageResult> {
     const relay = this.relays.get(projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -2013,7 +2053,12 @@ export class RelayManager {
     const hasSelectedAccounts =
       selectedAccounts && Object.values(selectedAccounts).some((id) => Boolean(id?.trim()));
     try {
-      const res = await relay.callRpc<{ ok?: boolean; queued?: boolean; queueId?: unknown }>(
+      const res = await relay.callRpc<{
+        ok?: boolean;
+        queued?: boolean;
+        queueId?: unknown;
+        autoRecheck?: unknown;
+      }>(
         {
           type: 'benri_agent_send',
           ownerUserId,
@@ -2022,13 +2067,15 @@ export class RelayManager {
           gomindMcp: gomindMcp ?? undefined,
           gomindMcpUrl: gomindMcpUrl ?? gomindMcp?.url ?? undefined,
           selectedAccounts: hasSelectedAccounts ? selectedAccounts : undefined,
+          autoRecheck: autoRecheck ? true : undefined,
         },
         20000
       );
+      const armed = autoRecheck ? { autoRecheck: res?.autoRecheck === true } : {};
       if (res?.queued === true && isRelayMessageId(res.queueId)) {
-        return { ok: true, queued: true, queueId: res.queueId };
+        return { ok: true, queued: true, queueId: res.queueId, ...armed };
       }
-      return { ok: true, queued: Boolean(res?.queued) };
+      return { ok: true, queued: Boolean(res?.queued), ...armed };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -2297,6 +2344,35 @@ export class RelayManager {
     }
   }
 
+  async listAutopilotCodexModels(project: ProjectConfig): Promise<CodexModelChoice[] | null> {
+    const relay = this.relays.get(project.id);
+    if (!relay?.hasAutopilotModels()) return null;
+    const accountId = project.codexAccountId?.trim() ?? '';
+    if (project.sharedRelay && !accountId) return null;
+    try {
+      const ownerUserId = accountId ? await this.callbacks.resolveOwnerUserId?.(project.id) : '';
+      if (accountId && !ownerUserId) return null;
+      const current = () =>
+        this.relays.get(project.id) === relay &&
+        relay.hasAutopilotModels() &&
+        relay.getProject().updatedAt === project.updatedAt &&
+        (!accountId || this.callbacks.getOwnerUserIdSync?.(project.id) === ownerUserId);
+      if (!current()) return null;
+      const result = await relay.callRpc<unknown>(
+        {
+          type: 'autopilot_codex_models',
+          ownerUserId,
+          accountId,
+        },
+        12000
+      );
+      return current() ? relayCodexModels(result) : null;
+    } catch {
+      // The editor can still use provider defaults or an explicit model ID.
+      return null;
+    }
+  }
+
   async startAutopilot(params: {
     projectId: string;
     flowId: string;
@@ -2307,6 +2383,8 @@ export class RelayManager {
     context?: string;
     steps: PlanStep[];
     review?: ReviewScope;
+    recovery?: RecoveryPlan;
+    taskId?: string;
     gomindMcpUrl?: string;
   }): Promise<{ ok: true; run: AutopilotRunInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
@@ -2325,11 +2403,19 @@ export class RelayManager {
         error: 'Sign in with Gomind on this project to use a private relay account.',
       };
     }
+    if (needsAutopilotModelSupport(params.steps, params.recovery) && !relay.hasAutopilotModels()) {
+      return {
+        ok: false,
+        error: 'Update the project relay to use Autopilot model and reasoning settings.',
+      };
+    }
+    const ownerUserName = await this.resolveOwnerUserName(params.projectId);
     try {
       const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
         {
           type: 'autopilot_start',
           ownerUserId,
+          ownerUserName,
           flowId: params.flowId,
           flowName: params.flowName,
           repoRoot: params.repoRoot,
@@ -2338,6 +2424,8 @@ export class RelayManager {
           context: params.context ?? '',
           steps: params.steps,
           review: params.review,
+          recovery: params.recovery,
+          taskId: params.taskId,
           gomindMcpUrl: ownerUserId ? params.gomindMcpUrl : undefined,
         },
         20000
@@ -2418,7 +2506,12 @@ export class RelayManager {
 
   async resumeAutopilot(
     params: AutopilotResumeRequest,
-    gomindMcpUrl?: string
+    gomindMcpUrl?: string,
+    resumePlan?: {
+      recovery?: RecoveryPlan | null;
+      recoveryAccountId?: string;
+      taskId?: string;
+    }
   ): Promise<{ ok: true; run?: AutopilotRunInfo } | { ok: false; error: string }> {
     const relay = this.relays.get(params.projectId);
     if (relay?.getStatus().state !== 'connected') {
@@ -2432,16 +2525,29 @@ export class RelayManager {
     if (this.relays.get(params.projectId) !== relay || relay.getProject() !== project) {
       return { ok: false, error: 'The project connection changed. Refresh the run and try again.' };
     }
+    const recovery = resumePlan?.recovery;
+    if (recovery?.settings && hasModelSettings(recovery.settings) && !relay.hasAutopilotModels()) {
+      return {
+        ok: false,
+        error: 'Update the project relay to use Autopilot model and reasoning settings.',
+      };
+    }
+    const ownerUserName = await this.resolveOwnerUserName(params.projectId);
     try {
       const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
         {
           type: 'autopilot_resume',
           ownerUserId,
+          ownerUserName,
           runId: params.runId,
           mode: params.mode,
           stepIndex: params.stepIndex,
           expectedAttempt: params.mode === 'recheck' ? params.expectedAttempt : undefined,
           gomindMcpUrl: ownerUserId ? gomindMcpUrl : undefined,
+          hasRecoveryUpdate: recovery !== undefined ? true : undefined,
+          recovery,
+          recoveryAccountId: resumePlan?.recoveryAccountId,
+          taskId: resumePlan?.taskId,
         },
         20000
       );

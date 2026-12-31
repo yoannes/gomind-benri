@@ -16,6 +16,7 @@ import {
   SkipForward,
   Square,
   Workflow,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -32,6 +33,7 @@ import {
 } from '../../shared/types';
 import { formatTime } from '../format-time';
 import type { AutopilotRow } from '../workspace-sessions';
+import { agentLabel, modelSummary } from './autopilot-agent-label';
 import { JobList } from './JobList';
 import { ProviderIcon } from './ProviderIcon';
 import { ReviewDetails } from './ReviewDetails';
@@ -73,6 +75,7 @@ function stepStateIcon(state: AutopilotStepRun['state'], needsInput: boolean) {
       );
     case 'running':
     case 'evaluating':
+    case 'recovering':
       return <Loader2 size={15} className="spin" style={{ color: 'var(--accent-hover)' }} />;
     case 'passed':
     case 'bypassed':
@@ -96,6 +99,8 @@ function stepStateLabel(step: AutopilotStepRun): string {
       return step.stepType === 'code_review' ? 'Reviewing…' : 'Running skill…';
     case 'evaluating':
       return 'Evaluating output…';
+    case 'recovering':
+      return 'Recovering…';
     case 'passed':
       return 'Passed';
     case 'bypassed':
@@ -169,20 +174,24 @@ interface StepCardProps {
   onCommitAndPush?: (step: AutopilotStepRun) => void;
 }
 
+function evaluatorLabel(step: AutopilotStepRun) {
+  return agentLabel({ harness: step.evaluatorHarness, ...step.evaluatorSettings });
+}
+
 function passVerdictHeading(step: AutopilotStepRun): string {
   if (step.stepType === 'code_review')
     return step.state === 'bypassed' ? 'Review bypassed' : 'Review complete';
   if (step.stepType === 'depend_on') {
     return step.state === 'bypassed' ? 'Wait skipped' : 'Dependency satisfied';
   }
-  return `Judge (${providerLabel(step.evaluatorHarness)}): PASS`;
+  return `Judge (${evaluatorLabel(step)}): PASS`;
 }
 
 function failVerdictHeading(step: AutopilotStepRun): string {
   if (step.stepType === 'code_review') return 'Code review stopped';
   if (step.stepType === 'depend_on') return 'Dependency failed';
   if (step.evaluatorSessionId && step.verdictReason) {
-    return `Judge (${providerLabel(step.evaluatorHarness)}): ${step.needsInput ? 'NEEDS INPUT' : 'FAIL'}`;
+    return `Judge (${evaluatorLabel(step)}): ${step.needsInput ? 'NEEDS INPUT' : 'FAIL'}`;
   }
   const exitNote = step.exitCode !== null && step.exitCode !== 0 ? ` (exit ${step.exitCode})` : '';
   return `Step failed${exitNote}`;
@@ -228,6 +237,18 @@ function FailingReviewActions({
   );
 }
 
+function RecoverySummaryNote({ step }: { step: AutopilotStepRun }) {
+  if (!step.recoverySummary) return null;
+  const shown = step.verdictReason || step.error || '';
+  if (shown === step.recoverySummary) return null;
+  const prefix = step.state === 'passed' ? 'Recovered' : 'Recovery';
+  return (
+    <span className="autopilot-chain-sub">
+      {prefix}: {step.recoverySummary}
+    </span>
+  );
+}
+
 function StepVerdictBox({
   step,
   workingSessions,
@@ -237,6 +258,16 @@ function StepVerdictBox({
   workingSessions?: ReadonlySet<string>;
   onOpenReviewEditor?: (sessionId: string, path: string) => void;
 }) {
+  if (step.state === 'recovering') {
+    return (
+      <div role="status" className="autopilot-verdict-box info">
+        <strong>Error recovery</strong>
+        <span>
+          {step.waitSummary || 'Analyzing failure and checking linked ticket before escalating…'}
+        </span>
+      </div>
+    );
+  }
   if (step.stepType === 'code_review' && step.state === 'running' && step.waitSummary) {
     return (
       <div role="status" className="autopilot-verdict-box info">
@@ -255,7 +286,7 @@ function StepVerdictBox({
   if (step.state === 'evaluating') {
     return (
       <div className="autopilot-verdict-box info">
-        <span>Judge ({providerLabel(step.evaluatorHarness)}) is analyzing the step output…</span>
+        <span>Judge ({evaluatorLabel(step)}) is analyzing the step output…</span>
       </div>
     );
   }
@@ -264,6 +295,7 @@ function StepVerdictBox({
       <div className="autopilot-verdict-box pass">
         <strong>{passVerdictHeading(step)}</strong>
         <span>{step.verdictReason}</span>
+        <RecoverySummaryNote step={step} />
       </div>
     );
   }
@@ -272,6 +304,7 @@ function StepVerdictBox({
       <div className="autopilot-verdict-box fail" role="alert">
         <strong>{failVerdictHeading(step)}</strong>
         <span>{step.verdictReason || step.error || 'Step failed without details.'}</span>
+        <RecoverySummaryNote step={step} />
         <FailingReviewActions
           step={step}
           workingSessions={workingSessions}
@@ -379,6 +412,21 @@ function StepAttemptsDetails({
                 }
               >
                 Judge
+              </button>
+            )}
+            {att.recoverySessionId && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  onOpenChat(
+                    att.recoverySessionId ?? '',
+                    `[Autopilot Recovery #${att.attempt}] ${step.skill}`,
+                    step.evaluatorHarness || step.harness
+                  )
+                }
+              >
+                Recovery
               </button>
             )}
           </div>
@@ -502,6 +550,16 @@ function followupTargetLabel(step: AutopilotStepRun, filePath?: string): string 
   return name ? `the editor chat (${name})` : 'the editor chat';
 }
 
+function workingFollowupHint(step: AutopilotStepRun, hasNextStep: boolean, armed: boolean): string {
+  if (step.stepType === 'code_review') {
+    return `Retry Step ${step.index + 1} will be available once it finishes.`;
+  }
+  if (!armed) return 'Recheck will be available once it finishes.';
+  return hasNextStep
+    ? 'Autopilot will automatically re-evaluate and continue once it finishes.'
+    : 'Autopilot will automatically re-evaluate this step once it finishes.';
+}
+
 function StepFollowupNotice({
   step,
   hasNextStep,
@@ -516,12 +574,13 @@ function StepFollowupNotice({
   const target = followupTargetLabel(step, followup.filePath);
   if (followup.kind === 'working') {
     const preview = followupReplyPreview(followup.agent);
-    const nextHint = isReview
-      ? `Retry Step ${step.index + 1} will be available once it finishes.`
-      : 'Recheck will be available once it finishes.';
+    const armed = !isReview && followup.agent.autoRecheck === true;
+    const nextHint = workingFollowupHint(step, hasNextStep, armed);
     return (
       <div role="status" className="autopilot-verdict-box info">
-        <strong>Follow-up in progress</strong>
+        <strong>
+          {armed ? 'Follow-up in progress · Auto-recheck armed' : 'Follow-up in progress'}
+        </strong>
         <span>
           {providerLabel(step.harness)} is working on your follow-up in {target}. {nextHint}
         </span>
@@ -715,13 +774,13 @@ function StepTitle({ step }: { step: AutopilotStepRun }) {
             Round {step.reviewRound.number} of {step.reviewRound.limit}
           </span>
         )}
-        <span>{step.arguments}</span>
+        <span>{[step.arguments, modelSummary(step)].filter(Boolean).join(' · ')}</span>
       </>
     );
   return (
     <>
       <ProviderIcon provider={step.harness} />
-      <span>{providerLabel(step.harness)}</span>
+      <span>{agentLabel(step)}</span>
       <span className="mono">{step.skill}</span>
       {step.arguments && <span className="badge badge-gray mono">{step.arguments}</span>}
     </>
@@ -828,6 +887,21 @@ function StepHeaderActions({
           }
         >
           <ShieldCheck size={12} /> Inspect Judge
+        </button>
+      )}
+      {step.recoverySessionId && (
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() =>
+            openChat(
+              step.recoverySessionId ?? '',
+              `[Autopilot Recovery] ${run.flowName} · ${step.skill}`,
+              step.evaluatorHarness || step.harness
+            )
+          }
+        >
+          <Wrench size={12} /> Inspect Recovery
         </button>
       )}
     </div>

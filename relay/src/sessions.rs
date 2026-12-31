@@ -3,6 +3,7 @@ mod queue;
 pub(crate) mod rate_limit;
 mod transcript;
 use crate::accounts::{AccountManager, GomindMcpConfig, GOMIND_MCP_TOKEN_ENV};
+use crate::autopilot::model::ModelSettings;
 use crate::protocol::{
     augmented_path, random_hex, send, sha256_hex, strip_ansi, unix_ts_secs, which, SHUTDOWN,
 };
@@ -87,6 +88,8 @@ pub(crate) fn validate_worktree_path(raw: &str) -> Result<PathBuf, String> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAutopilotTag {
+    #[serde(default, skip_serializing_if = "ModelSettings::is_empty")]
+    pub(crate) settings: ModelSettings,
     pub run_id: String,
     pub flow_id: String,
     pub step_index: usize,
@@ -101,6 +104,8 @@ pub struct SessionMeta {
     pub kind: String, // "agent" | "terminal"
     pub provider: Option<String>,
     pub owner_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_name: Option<String>,
     pub account_id: Option<String>,
     pub title: String,
     pub worktree_path: String,
@@ -228,6 +233,105 @@ fn term_spec_path(dir: &Path) -> PathBuf {
     dir.join("term.json")
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoRecheckSpec {
+    owner_user_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gomind_mcp_url: Option<String>,
+    target: crate::autopilot::AutoRecheckTarget,
+}
+
+fn auto_recheck_path(dir: &Path) -> PathBuf {
+    dir.join("auto_recheck.json")
+}
+
+fn read_auto_recheck(dir: &Path) -> Option<AutoRecheckSpec> {
+    let raw = fs::read_to_string(auto_recheck_path(dir)).ok()?;
+    serde_json::from_str::<AutoRecheckSpec>(&raw).ok()
+}
+
+fn clear_auto_recheck(dir: &Path) {
+    let _ = fs::remove_file(auto_recheck_path(dir));
+}
+
+fn is_auto_recheck_armed(dir: &Path, meta: &SessionMeta) -> bool {
+    meta.kind == "agent"
+        && !meta.archived
+        && meta.state == "working"
+        && auto_recheck_path(dir).is_file()
+}
+
+fn prepare_auto_recheck(
+    meta: &SessionMeta,
+    owner_user_id: &str,
+    resolved_gomind_url: Option<&str>,
+    auto_recheck: bool,
+) -> Result<Option<AutoRecheckSpec>, String> {
+    if !auto_recheck {
+        return Ok(None);
+    }
+    let target = crate::autopilot::resolve_auto_recheck_target(meta, owner_user_id)?;
+    Ok(Some(AutoRecheckSpec {
+        owner_user_id: owner_user_id.to_owned(),
+        gomind_mcp_url: resolved_gomind_url
+            .map(str::to_owned)
+            .or_else(|| meta.gomind_mcp_url.clone()),
+        target,
+    }))
+}
+
+fn persist_auto_recheck(dir: &Path, spec: Option<&AutoRecheckSpec>) -> Result<(), String> {
+    if let Some(spec) = spec {
+        write_json_atomic(&auto_recheck_path(dir), spec)
+    } else {
+        clear_auto_recheck(dir);
+        Ok(())
+    }
+}
+
+fn take_pending_auto_recheck(dir: &Path) -> Option<AutoRecheckSpec> {
+    let _queue = Queue::lock(dir).ok()?;
+    let spec = read_auto_recheck(dir)?;
+    clear_auto_recheck(dir);
+    let meta = read_meta(dir)?;
+    (meta.completed_agent() && !crate::shared::revoked()).then_some(spec)
+}
+
+fn record_auto_recheck_error(dir: &Path, error: &str) {
+    let Ok(_queue) = Queue::lock(dir) else {
+        return;
+    };
+    let Some(mut meta) = read_meta(dir) else {
+        return;
+    };
+    if meta.archived {
+        return;
+    }
+    record_system_message(
+        dir,
+        &mut meta,
+        format!("Auto-recheck did not start: {error}"),
+    );
+    if meta.state != "working" {
+        meta.updated_at = unix_ts_secs();
+        let _ = write_json_atomic(&meta_path(dir), &meta);
+    }
+}
+
+fn maybe_trigger_auto_recheck(dir: &Path) {
+    let Some(spec) = take_pending_auto_recheck(dir) else {
+        return;
+    };
+    if let Err(error) = crate::autopilot::trigger_auto_recheck(
+        &spec.target,
+        &spec.owner_user_id,
+        spec.gomind_mcp_url,
+    ) {
+        record_auto_recheck_error(dir, &error);
+    }
+}
+
 fn term_output_path(dir: &Path) -> PathBuf {
     dir.join("output.log")
 }
@@ -352,6 +456,7 @@ pub(crate) fn read_reconciled_meta(dir: &Path) -> Option<SessionMeta> {
                 meta.state = "exited".to_string();
                 meta.pid = None;
                 meta.updated_at = unix_ts_secs();
+                clear_auto_recheck(dir);
                 let _ = write_json_atomic(&meta_path(dir), &meta);
                 if meta.kind == "terminal" {
                     let _ = fs::remove_file(term_socket_path(dir));
@@ -445,12 +550,57 @@ pub(crate) fn provider_cli_name(provider: &str) -> Result<&'static str, String> 
     }
 }
 
-fn provider_display_name(provider: &str) -> &str {
+pub(crate) fn provider_display_name(provider: &str) -> &str {
     match provider {
         "claude" => "Claude",
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         other => other,
+    }
+}
+
+pub(crate) fn sanitize_user_name(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.chars().count() > 120 {
+        return None;
+    }
+    Some(collapsed)
+}
+
+pub(crate) fn git_user_name(worktree: &str) -> Option<String> {
+    let trimmed = worktree.trim();
+    if trimmed.is_empty() || !Path::new(trimmed).is_dir() {
+        return None;
+    }
+    let env = HashMap::from([("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))]);
+    let (code, stdout, _) = crate::protocol::run_cmd_limited(
+        "git",
+        &["-C", trimmed, "config", "--get", "user.name"],
+        3,
+        Some(&env),
+        512,
+    );
+    if code != 0 {
+        return None;
+    }
+    sanitize_user_name(Some(&stdout))
+}
+
+pub(crate) fn format_agent_author(user: Option<&str>, provider: Option<&str>) -> Option<String> {
+    let clean_user = sanitize_user_name(user);
+    let harness = provider
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.chars().any(char::is_control))
+        .map(provider_display_name);
+    match (clean_user, harness) {
+        (Some(user), Some(harness)) => Some(format!("{user} ({harness})")),
+        (Some(user), None) => Some(user),
+        (None, Some(harness)) => Some(harness.to_string()),
+        (None, None) => None,
     }
 }
 
@@ -660,7 +810,11 @@ fn apply_antigravity_app_data_arg(
     Ok(())
 }
 
-fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<bool, String> {
+fn configure_eval_command(
+    cmd: &mut Command,
+    spec: &AgentTurnSpec,
+    settings: &ModelSettings,
+) -> Result<bool, String> {
     match spec.provider.as_str() {
         "claude" => {
             cmd.args([
@@ -680,8 +834,9 @@ fn configure_eval_command(cmd: &mut Command, spec: &AgentTurnSpec) -> Result<boo
                 "--sandbox",
                 "read-only",
                 "--skip-git-repo-check",
-                "-",
             ]);
+            settings.apply("codex", cmd)?;
+            cmd.arg("-");
             Ok(true)
         }
         "antigravity" => {
@@ -895,6 +1050,7 @@ fn effective_prompt(spec: &AgentTurnSpec) -> String {
 fn configure_work_command(
     cmd: &mut Command,
     spec: &AgentTurnSpec,
+    settings: &ModelSettings,
     cli_path: Option<&str>,
     gomind: Option<&GomindAgentMcp<'_>>,
 ) -> Result<bool, String> {
@@ -941,25 +1097,17 @@ fn configure_work_command(
                 codex_home.as_deref(),
                 spec.project_chat,
             );
-            if let Some(ref sid) = spec.resume_session_id {
-                cmd.args([
-                    "exec",
-                    "resume",
-                    "--json",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    "--skip-git-repo-check",
-                    sid,
-                    "-",
-                ]);
-            } else {
-                cmd.args([
-                    "exec",
-                    "--json",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    "--skip-git-repo-check",
-                    "-",
-                ]);
+            cmd.arg("exec");
+            if spec.resume_session_id.is_some() {
+                cmd.arg("resume");
             }
+            cmd.args([
+                "--json",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--skip-git-repo-check",
+            ]);
+            settings.apply("codex", cmd)?;
+            cmd.args(&spec.resume_session_id).arg("-");
             Ok(true)
         }
         "antigravity" => {
@@ -983,6 +1131,7 @@ fn configure_work_command(
 fn agent_command(
     bin_path: &str,
     spec: &AgentTurnSpec,
+    autopilot: Option<&AgentAutopilotTag>,
     cli_path: Option<&str>,
     gomind: Option<&GomindAgentMcp<'_>>,
 ) -> Result<(Command, bool), String> {
@@ -990,11 +1139,17 @@ fn agent_command(
     let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
     cmd.current_dir(cwd).env("PATH", augmented_path());
 
+    let defaults = ModelSettings::default();
+    let settings = autopilot.map_or(&defaults, |tag| &tag.settings);
+    // Codex accepts these options on the exec or exec resume subcommand.
+    if spec.provider != "codex" {
+        settings.apply(&spec.provider, &mut cmd)?;
+    }
     let send_prompt_stdin = if spec.eval_only {
         cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
-        configure_eval_command(&mut cmd, spec)?
+        configure_eval_command(&mut cmd, spec, settings)?
     } else {
-        configure_work_command(&mut cmd, spec, cli_path, gomind)?
+        configure_work_command(&mut cmd, spec, settings, cli_path, gomind)?
     };
     let autopilot_env = if spec.eval_only {
         Vec::new()
@@ -1358,14 +1513,19 @@ fn run_agent_worker(dir: &Path) {
             proxy: proxy_binding,
             http_fallback: http_fallback.as_ref(),
         });
-        let (mut cmd, send_prompt_stdin) =
-            match agent_command(&bin_path, &spec, cli_path.as_deref(), gomind_mcp.as_ref()) {
-                Ok(command) => command,
-                Err(message) => {
-                    record_worker_failure(dir, &mut meta, &message, 1);
-                    return;
-                }
-            };
+        let (mut cmd, send_prompt_stdin) = match agent_command(
+            &bin_path,
+            &spec,
+            meta.autopilot.as_ref(),
+            cli_path.as_deref(),
+            gomind_mcp.as_ref(),
+        ) {
+            Ok(command) => command,
+            Err(message) => {
+                record_worker_failure(dir, &mut meta, &message, 1);
+                return;
+            }
+        };
 
         crate::cli::apply_agent_endpoint(&mut cmd, endpoint_env.as_ref());
         let mcp_overlay =
@@ -1487,9 +1647,11 @@ fn run_agent_worker(dir: &Path) {
             }
         }
     }
+    maybe_trigger_auto_recheck(dir);
 }
 
 fn record_worker_failure(dir: &Path, meta: &mut SessionMeta, message: &str, code: i32) {
+    clear_auto_recheck(dir);
     record_system_message(dir, meta, message.to_string());
     meta.state = "exited".to_string();
     meta.exit_code = Some(code);
@@ -2056,6 +2218,7 @@ fn list_sessions_in(root: &Path, caller_owner_user_id: &str, active_only: bool) 
                     "lastPrompt": meta.last_prompt,
                     "lastReply": meta.last_reply,
                     "autopilot": meta.autopilot,
+                    "autoRecheck": !read_only && is_auto_recheck_armed(&path, &meta),
                     "projectChat": meta.project_chat,
                     "createdAt": meta.created_at,
                     "updatedAt": meta.updated_at,
@@ -2125,6 +2288,7 @@ pub(crate) fn list_agent_metas_for_worktree(worktree_path: &str) -> Vec<SessionM
 
 pub struct AgentStart {
     pub owner_user_id: String,
+    pub owner_user_name: Option<String>,
     pub account_id: String,
     pub provider: String,
     pub worktree_path: String,
@@ -2138,6 +2302,7 @@ pub struct AgentStart {
 
 pub(crate) struct InternalAgentStart {
     pub owner_user_id: String,
+    pub owner_user_name: Option<String>,
     pub account_id: String,
     pub provider: String,
     pub worktree_path: String,
@@ -2159,6 +2324,7 @@ pub(crate) fn spawn_agent_session(
 ) -> Result<(String, SessionMeta), String> {
     let InternalAgentStart {
         owner_user_id,
+        owner_user_name,
         account_id,
         provider,
         worktree_path,
@@ -2215,6 +2381,7 @@ pub(crate) fn spawn_agent_session(
         kind: "agent".to_string(),
         provider: Some(provider.clone()),
         owner_user_id: (!owner_user_id.trim().is_empty()).then(|| owner_user_id.trim().to_string()),
+        owner_user_name: sanitize_user_name(owner_user_name.as_deref()),
         account_id: (!account_id.trim().is_empty()).then(|| account_id.trim().to_string()),
         title: clean_title,
         worktree_path: wt.to_string_lossy().into_owned(),
@@ -2289,6 +2456,7 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                 &accounts,
                 InternalAgentStart {
                     owner_user_id: request.owner_user_id,
+                    owner_user_name: request.owner_user_name,
                     account_id: request.account_id,
                     provider: request.provider,
                     worktree_path: request.worktree_path,
@@ -2527,6 +2695,7 @@ pub struct AgentSend {
     pub gomind_mcp: Option<GomindMcpConfig>,
     pub gomind_mcp_url: Option<String>,
     pub selected_accounts: HashMap<String, String>,
+    pub auto_recheck: bool,
 }
 
 fn launch_agent_turn(
@@ -2617,6 +2786,7 @@ pub(crate) fn continue_agent_session(
         gomind_mcp_url: meta.gomind_mcp_url.clone(),
         autopilot_env_repo: meta.autopilot_env_repo.clone(),
     };
+    clear_auto_recheck(&dir);
     launch_agent_turn(&dir, &mut meta, &spec, text, None)
 }
 
@@ -2628,6 +2798,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
         gomind_mcp,
         gomind_mcp_url,
         selected_accounts,
+        auto_recheck,
     } = request;
     thread::spawn(move || {
         // Account overrides capture PATH, so read it before taking the queue lock.
@@ -2656,13 +2827,32 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
 
             crate::shared::check_workspace(Path::new(&meta.worktree_path))?;
             crate::sandbox::check()?;
+            let resolved_gomind_url = gomind_mcp_url
+                .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()))
+                .and_then(|u| crate::gomind::normalize_mcp_url(&u));
+            let recheck_spec = prepare_auto_recheck(
+                &meta,
+                &owner_user_id,
+                resolved_gomind_url.as_deref(),
+                auto_recheck,
+            )?;
             if meta.state == "working" {
                 let id = queue.push(text)?;
+                persist_auto_recheck(&dir, recheck_spec.as_ref())?;
                 // A detached worker from before the update cannot echo IDs.
                 if meta.turn_id.is_none() {
-                    return Ok(json!({ "ok": true, "queued": true }));
+                    return Ok(json!({
+                        "ok": true,
+                        "queued": true,
+                        "autoRecheck": recheck_spec.is_some(),
+                    }));
                 }
-                return Ok(json!({ "ok": true, "queued": true, "queueId": id }));
+                return Ok(json!({
+                    "ok": true,
+                    "queued": true,
+                    "queueId": id,
+                    "autoRecheck": recheck_spec.is_some(),
+                }));
             }
 
             let provider = meta
@@ -2683,9 +2873,6 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                     (text.clone(), meta.provider_session_id.clone())
                 };
 
-            let resolved_gomind_url = gomind_mcp_url
-                .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()))
-                .and_then(|u| crate::gomind::normalize_mcp_url(&u));
             let spec = AgentTurnSpec {
                 prompt: worker_prompt,
                 provider,
@@ -2720,7 +2907,12 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                 text,
                 gomind_mcp.as_ref().map(|m| m.token.as_str()),
             )?;
-            Ok(json!({ "ok": true, "queued": false }))
+            persist_auto_recheck(&dir, recheck_spec.as_ref())?;
+            Ok(json!({
+                "ok": true,
+                "queued": false,
+                "autoRecheck": recheck_spec.is_some(),
+            }))
         };
 
         match run() {
@@ -2799,6 +2991,7 @@ pub(crate) fn force_stop_agent_session(
     meta.pid = None;
     meta.turn_id = None;
     rate_limit::clear_schedule(&mut meta);
+    clear_auto_recheck(&dir);
     meta.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(&dir), &meta)?;
     Ok(())
@@ -2823,6 +3016,7 @@ pub fn handle_agent_stop(req_id: String, owner_user_id: String, session_id: Stri
             meta.pid = None;
             meta.turn_id = None;
             rate_limit::clear_schedule(&mut meta);
+            clear_auto_recheck(&dir);
             meta.updated_at = unix_ts_secs();
             write_json_atomic(&meta_path(&dir), &meta)?;
             Ok(json!({ "ok": true }))
@@ -2875,6 +3069,7 @@ pub fn handle_terminal_create(
                 kind: "terminal".to_string(),
                 provider: None,
                 owner_user_id: crate::shared::owner(),
+                owner_user_name: None,
                 account_id: None,
                 title: clean_title,
                 worktree_path: wt.to_string_lossy().into_owned(),
@@ -3024,6 +3219,7 @@ fn archive_session_dir(
     updated.pid = None;
     updated.turn_id = None;
     rate_limit::clear_schedule(&mut updated);
+    clear_auto_recheck(dir);
     updated.updated_at = unix_ts_secs();
     write_json_atomic(&meta_path(dir), &updated)?;
     Ok(Some(updated))
@@ -3164,11 +3360,13 @@ pub fn start_benri_agent_sub(
             } else {
                 queue::steerable_turn(&meta)
             };
+            let auto_recheck = !read_only && is_auto_recheck_armed(&dir, &meta);
             let payload = json!({
                 "turnId": turn,
                 "rateLimit": rate_limit::snapshot(&meta, read_only),
                 "state": meta.state,
                 "providerSessionId": meta.provider_session_id,
+                "autoRecheck": auto_recheck,
                 "readOnly": read_only,
                 "entries": entries,
             });
@@ -3182,6 +3380,7 @@ pub fn start_benri_agent_sub(
                     "subId": sub_id,
                     "sessionId": session_id,
                     "providerSessionId": meta.provider_session_id,
+                    "autoRecheck": auto_recheck,
                     "readOnly": read_only,
                     "state": meta.state,
                     "entries": payload["entries"],
@@ -3537,6 +3736,7 @@ mod tests {
             kind: "agent".to_string(),
             provider: Some("claude".to_string()),
             owner_user_id: None,
+            owner_user_name: None,
             account_id: None,
             title: "Test agent".to_string(),
             worktree_path: dir.to_string_lossy().into_owned(),
@@ -3651,6 +3851,7 @@ mod tests {
                 kind: kind.to_string(),
                 provider: Some("claude".to_string()),
                 owner_user_id: None,
+                owner_user_name: None,
                 account_id: None,
                 title: id.to_string(),
                 worktree_path: "/demo/feature".to_string(),
@@ -3725,6 +3926,7 @@ mod tests {
             kind: "agent".to_string(),
             provider: Some("claude".to_string()),
             owner_user_id: Some("user-a".to_string()),
+            owner_user_name: None,
             account_id: None,
             title: "demo".to_string(),
             worktree_path: "/demo/feature".to_string(),
@@ -3882,6 +4084,7 @@ mod tests {
             kind: "agent".to_string(),
             provider: Some("claude".to_string()),
             owner_user_id: Some("user-alice".to_string()),
+            owner_user_name: None,
             account_id: Some("acc-1".to_string()),
             title: "Task".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4132,6 +4335,7 @@ mod tests {
             kind: "terminal".to_string(),
             provider: None,
             owner_user_id: None,
+            owner_user_name: None,
             account_id: None,
             title: "Test shell".to_string(),
             worktree_path: wt.to_string_lossy().into_owned(),
@@ -4218,6 +4422,7 @@ mod tests {
             kind: "terminal".to_string(),
             provider: None,
             owner_user_id: None,
+            owner_user_name: None,
             account_id: None,
             title: "Startup shell".to_string(),
             worktree_path: wt.to_string_lossy().into_owned(),
@@ -4314,6 +4519,7 @@ mod tests {
             kind: "terminal".to_string(),
             provider: None,
             owner_user_id: None,
+            owner_user_name: None,
             account_id: None,
             title: "Disposable".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4436,6 +4642,7 @@ mod tests {
             kind: "agent".to_string(),
             provider: Some("antigravity".to_string()),
             owner_user_id: Some("user-alice".to_string()),
+            owner_user_name: None,
             account_id: Some("acc-old".to_string()),
             title: "Switch test".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4657,6 +4864,7 @@ mod tests {
             kind: "agent".to_string(),
             provider: Some("antigravity".to_string()),
             owner_user_id: Some("user-alice".to_string()),
+            owner_user_name: None,
             account_id: Some("acc-1".to_string()),
             title: "Missing sid".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4849,6 +5057,7 @@ mod tests {
             kind: "agent".to_string(),
             provider: Some("antigravity".to_string()),
             owner_user_id: None,
+            owner_user_name: None,
             account_id: None,
             title: "Antigravity".to_string(),
             worktree_path: "/tmp".to_string(),
@@ -4883,5 +5092,142 @@ mod tests {
         meta.last_prompt = Some("Earlier".to_string());
         maybe_promote_default_title(&mut meta, "Later");
         assert_eq!(meta.title, "Antigravity");
+    }
+
+    #[test]
+    fn auto_recheck_file_tracks_working_state_and_consumes_only_on_clean_completion() {
+        let dir = std::env::temp_dir().join(format!("benri-auto-recheck-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let mut meta = SessionMeta {
+            id: "benri-agent-0123456789abcdef".to_string(),
+            kind: "agent".to_string(),
+            provider: Some("claude".to_string()),
+            owner_user_id: Some("alice".to_string()),
+            owner_user_name: None,
+            account_id: None,
+            title: "Step".to_string(),
+            worktree_path: "/tmp".to_string(),
+            command: None,
+            provider_session_id: None,
+            turn_id: None,
+            state: "working".to_string(),
+            pid: None,
+            exit_code: None,
+            last_prompt: None,
+            last_reply: None,
+            rate_limit: None,
+            autopilot: None,
+            project_chat: false,
+            system_prompt: None,
+            gomind_mcp_url: None,
+            autopilot_env_repo: None,
+            archived: false,
+            created_at: 10.0,
+            updated_at: 42.25,
+        };
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        let spec = AutoRecheckSpec {
+            owner_user_id: "alice".to_string(),
+            gomind_mcp_url: None,
+            target: crate::autopilot::AutoRecheckTarget {
+                run_id: "benri-auto-12345678".to_string(),
+                step_index: 3,
+                expected_attempt: 1,
+            },
+        };
+        persist_auto_recheck(&dir, Some(&spec)).unwrap();
+        assert!(is_auto_recheck_armed(&dir, &meta));
+
+        // Clean completion consumes the pending spec without altering meta.updated_at.
+        meta.state = "done".to_string();
+        meta.exit_code = Some(0);
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        assert!(!is_auto_recheck_armed(&dir, &meta));
+        let taken = take_pending_auto_recheck(&dir).unwrap();
+        assert_eq!(taken.target, spec.target);
+        assert!(read_auto_recheck(&dir).is_none());
+        assert_eq!(
+            read_meta(&dir).unwrap().updated_at.to_bits(),
+            42.25_f64.to_bits()
+        );
+
+        // Non-zero exit consumes and clears the file without firing.
+        persist_auto_recheck(&dir, Some(&spec)).unwrap();
+        meta.state = "exited".to_string();
+        meta.exit_code = Some(1);
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        assert!(take_pending_auto_recheck(&dir).is_none());
+        assert!(read_auto_recheck(&dir).is_none());
+
+        // Archiving clears any armed auto-recheck file.
+        meta.state = "working".to_string();
+        meta.exit_code = None;
+        write_json_atomic(&meta_path(&dir), &meta).unwrap();
+        persist_auto_recheck(&dir, Some(&spec)).unwrap();
+        assert!(archive_session_dir(&dir, "alice", false).unwrap().is_some());
+        assert!(read_auto_recheck(&dir).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formats_and_sanitizes_agent_author_attribution() {
+        assert_eq!(
+            sanitize_user_name(Some("  Alice   Smith \n")),
+            Some("Alice Smith".into())
+        );
+        assert_eq!(sanitize_user_name(Some("   ")), None);
+        assert_eq!(sanitize_user_name(Some("Alice\nInjected")), None);
+        assert_eq!(sanitize_user_name(Some(&"a".repeat(121))), None);
+        assert_eq!(
+            format_agent_author(Some("Alice"), Some("claude")),
+            Some("Alice (Claude)".into())
+        );
+        assert_eq!(
+            format_agent_author(Some("Alice"), Some("codex")),
+            Some("Alice (Codex)".into())
+        );
+        assert_eq!(
+            format_agent_author(Some("Alice"), Some("antigravity")),
+            Some("Alice (Antigravity)".into())
+        );
+        assert_eq!(
+            format_agent_author(Some("Alice"), None),
+            Some("Alice".into())
+        );
+        assert_eq!(
+            format_agent_author(None, Some("claude")),
+            Some("Claude".into())
+        );
+        assert_eq!(format_agent_author(None, None), None);
+
+        let repo = temp_session_dir("git-user-name");
+        let (init_code, _, _) = crate::protocol::run_cmd_limited(
+            "git",
+            &["-C", repo.to_str().unwrap(), "init", "-q"],
+            5,
+            None,
+            1024,
+        );
+        assert_eq!(init_code, 0);
+        let (cfg_code, _, _) = crate::protocol::run_cmd_limited(
+            "git",
+            &[
+                "-C",
+                repo.to_str().unwrap(),
+                "config",
+                "user.name",
+                "Demo Engineer",
+            ],
+            5,
+            None,
+            1024,
+        );
+        assert_eq!(cfg_code, 0);
+        assert_eq!(
+            git_user_name(repo.to_str().unwrap()),
+            Some("Demo Engineer".into())
+        );
+        let _ = fs::remove_dir_all(&repo);
     }
 }

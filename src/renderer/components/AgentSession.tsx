@@ -1,16 +1,46 @@
 import { useMemo, useState } from 'react';
 import type { BenriJob } from '../../shared/jobs';
-import type { AgentState, AgentTranscriptEntry, ClaudeUsageLimit } from '../../shared/types';
+import type {
+  AgentState,
+  AgentTranscriptEntry,
+  ClaudeUsageLimit,
+  InspectorStreamEvent,
+} from '../../shared/types';
 import type { AgentRow } from '../workspace-sessions';
 import { AgentChat } from './AgentChat';
 import type { ChatAction, ChatDraft } from './chat-draft';
 import { JobList } from './JobList';
 import { useInspectorStream } from './use-inspector-stream';
 
+interface LiveAgentMeta {
+  state?: AgentState;
+  turnId?: string;
+  usageLimit?: ClaudeUsageLimit | null;
+  providerSessionId?: string | null;
+  autoRecheck?: boolean;
+  readOnly?: boolean;
+  limited?: boolean;
+}
+
+function mergeLiveMeta(prev: LiveAgentMeta, ev: InspectorStreamEvent): LiveAgentMeta {
+  return {
+    state: ev.agentState ?? prev.state,
+    turnId: ev.turnId,
+    usageLimit: ev.claudeUsageLimit !== undefined ? ev.claudeUsageLimit : prev.usageLimit,
+    providerSessionId:
+      ev.providerSessionId !== undefined ? ev.providerSessionId : prev.providerSessionId,
+    autoRecheck: typeof ev.autoRecheck === 'boolean' ? ev.autoRecheck : prev.autoRecheck,
+    readOnly: typeof ev.readOnly === 'boolean' ? ev.readOnly : prev.readOnly,
+    limited: typeof ev.limited === 'boolean' ? ev.limited : prev.limited,
+  };
+}
+
 export function AgentSession({
   row,
   projectId,
   accountId,
+  canAutoRecheck,
+  autopilotRechecking,
   active,
   offline = false,
   actionsHost,
@@ -20,6 +50,8 @@ export function AgentSession({
   row: AgentRow;
   projectId: string;
   accountId?: string;
+  canAutoRecheck?: boolean;
+  autopilotRechecking?: boolean;
   active: boolean;
   offline?: boolean;
   actionsHost: HTMLElement | null;
@@ -29,12 +61,7 @@ export function AgentSession({
   const [jobs, setJobs] = useState<BenriJob[] | null>();
   const [live, setLive] = useState(true);
   const [entries, setEntries] = useState<AgentTranscriptEntry[]>([]);
-  const [agentLiveState, setAgentLiveState] = useState<AgentState | null>(null);
-  const [turnId, setTurnId] = useState<string>();
-  const [usageLimit, setUsageLimit] = useState<ClaudeUsageLimit | null>(null);
-  const [providerSessionId, setProviderSessionId] = useState<string | null>(null);
-  const [agentReadOnly, setAgentReadOnly] = useState<boolean | undefined>(undefined);
-  const [limited, setLimited] = useState(false);
+  const [meta, setMeta] = useState<LiveAgentMeta>({});
   const { agent } = row;
   const request = useMemo(
     () =>
@@ -53,12 +80,7 @@ export function AgentSession({
         setEntries(ev.entries);
         onDraft({ type: 'transcript', entries: ev.entries });
       }
-      if (ev.agentState) setAgentLiveState(ev.agentState);
-      if (ev.claudeUsageLimit !== undefined) setUsageLimit(ev.claudeUsageLimit);
-      setTurnId(ev.turnId);
-      if (ev.providerSessionId !== undefined) setProviderSessionId(ev.providerSessionId);
-      if (typeof ev.readOnly === 'boolean') setAgentReadOnly(ev.readOnly);
-      if (typeof ev.limited === 'boolean') setLimited(ev.limited);
+      setMeta((prev) => mergeLiveMeta(prev, ev));
     }
   );
 
@@ -68,22 +90,25 @@ export function AgentSession({
         compact
         jobs={jobs?.filter((job) => job.sessionId === agent.sessionId) ?? jobs}
         projectId={projectId}
-        readOnly={agent.readOnly || agentReadOnly || !live || !!error}
+        readOnly={agent.readOnly || meta.readOnly || !live || !!error}
       />
       <AgentChat
         projectId={projectId}
         agent={agent}
         accountId={accountId}
+        canAutoRecheck={canAutoRecheck}
+        autoRecheck={meta.autoRecheck ?? agent.autoRecheck}
+        autopilotRechecking={autopilotRechecking}
         active={active}
         actionsHost={actionsHost}
-        state={agentLiveState ?? agent.state}
-        turnId={turnId}
-        usageLimit={usageLimit}
-        providerSessionId={providerSessionId ?? agent.providerSessionId}
-        readOnly={agent.readOnly || agentReadOnly}
+        state={meta.state ?? agent.state}
+        turnId={meta.turnId}
+        usageLimit={meta.usageLimit ?? null}
+        providerSessionId={meta.providerSessionId ?? agent.providerSessionId}
+        readOnly={agent.readOnly || meta.readOnly}
         entries={entries}
         loading={loading || (live && !subId && !error)}
-        limited={limited}
+        limited={Boolean(meta.limited)}
         live={live}
         onToggleLive={() => setLive((prev) => !prev)}
         error={error ?? (offline ? 'Waiting for the connection to resume…' : null)}

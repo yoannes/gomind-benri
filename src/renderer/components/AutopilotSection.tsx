@@ -17,14 +17,14 @@ import {
   type AutopilotConfigSnapshot,
   type AutopilotFlow,
   type AutopilotRunInfo,
-  effectiveEvaluatorHarness,
+  effectiveEvaluator,
   slugifyFlowId,
 } from '../../shared/autopilot';
-import { providerLabel } from '../../shared/types';
 import { formatTime } from '../format-time';
 import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import { autopilotChoiceKey } from '../workspace-preferences';
 import { AutopilotFlowDialog } from './AutopilotFlowDialog';
+import { agentLabel } from './autopilot-agent-label';
 import { ProviderIcon } from './ProviderIcon';
 import './autopilot.css';
 
@@ -88,7 +88,7 @@ function FlowStep({ step }: { step: AutopilotFlow['steps'][number] }) {
         <div className="autopilot-chain-sub">
           {step.autoFix === false
             ? 'Review only'
-            : `Fix and commit locally with ${providerLabel(step.harness)}`}
+            : `Fix and commit locally with ${agentLabel(step)}`}
           {step.baseBranch && ` · Base ${step.baseBranch}`}
           {step.maxRounds && step.maxRounds > 1 ? ` · Up to ${step.maxRounds} rounds` : null}
         </div>
@@ -98,7 +98,7 @@ function FlowStep({ step }: { step: AutopilotFlow['steps'][number] }) {
     <>
       <div className="autopilot-chain-main">
         <ProviderIcon provider={step.harness} />
-        <strong>{providerLabel(step.harness)}</strong>
+        <strong>{agentLabel(step)}</strong>
         <span className="mono">{step.skill}</span>
         {step.arguments && <span className="badge badge-gray mono">{step.arguments}</span>}
       </div>
@@ -124,7 +124,7 @@ function FlowCard({
   onDuplicate: () => void;
   onDelete: () => void;
 }) {
-  const judge = effectiveEvaluatorHarness(config, flow);
+  const judge = effectiveEvaluator(config, flow);
   return (
     <article className="autopilot-flow-card">
       <div className="autopilot-flow-head">
@@ -136,11 +136,15 @@ function FlowCard({
             <span>
               {flow.steps.length} step{flow.steps.length === 1 ? '' : 's'}
             </span>
-            {flow.steps.some((step) => step.type === 'skill') && (
+            {(flow.steps.some((step) => step.type === 'skill') ||
+              (judge.recoveryAttempts ?? 0) > 0) && (
               <>
                 <span>·</span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  Judge: <ProviderIcon provider={judge} /> {providerLabel(judge)}
+                  Judge: <ProviderIcon provider={judge.harness} /> {agentLabel(judge)}
+                  {(judge.recoveryAttempts ?? 0) > 0
+                    ? ` · Recovery ${judge.recoveryAttempts}×`
+                    : ''}
                 </span>
               </>
             )}
@@ -490,6 +494,7 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
         <AutopilotFlowDialog
           key={JSON.stringify([
             choiceKey,
+            selectedProject.codexAccountId,
             dialogState.flow?.id,
             configSnap?.benriHash,
             configSnap?.repoHash,

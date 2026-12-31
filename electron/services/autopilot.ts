@@ -1,6 +1,7 @@
 import {
   type ActiveAutopilotStep,
   type AutopilotActionResult,
+  type AutopilotAgentConfig,
   type AutopilotCatalogResult,
   type AutopilotConfig,
   AutopilotConfigError,
@@ -10,6 +11,7 @@ import {
   type AutopilotDependencyTarget,
   type AutopilotEnvSaveRequest,
   type AutopilotEnvSnapshot,
+  type AutopilotEvaluatorConfig,
   type AutopilotResumeRequest,
   type AutopilotRunInfo,
   type AutopilotSaveRequest,
@@ -18,7 +20,7 @@ import {
   type AutopilotStartResult,
   type AutopilotStep,
   autopilotProviders,
-  effectiveEvaluatorHarness,
+  effectiveEvaluator,
   expandAutopilotArguments,
   hasTaskPlaceholders,
   parseAutopilotYaml,
@@ -27,6 +29,7 @@ import {
   validateAutopilotConfig,
   validateAutopilotEnvEntries,
 } from '../../src/shared/autopilot';
+import { hasModelSettings, modelSettings } from '../../src/shared/autopilot-model';
 import { validSkillArguments } from '../../src/shared/skills';
 import { unresolvedDependencyNote } from '../../src/shared/task-status';
 import type {
@@ -39,7 +42,12 @@ import type {
 } from '../../src/shared/types';
 import { chooseWorkflowYaml, matchTaskToWorkspace } from '../../src/shared/workflow';
 import { resolveAutopilotAccounts } from './autopilot-accounts';
-import { type PlanStep, type ReviewScope, reviewScope } from './autopilot-review';
+import {
+  type PlanStep,
+  type RecoveryPlan,
+  type ReviewScope,
+  reviewScope,
+} from './autopilot-review';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import type { RelayManager } from './relay-manager';
@@ -72,6 +80,16 @@ function selectStepsForStart(
     activeSteps,
     activeFlowSteps,
     hasWorkSteps: flowSteps.some((step) => step.type !== 'depend_on'),
+  };
+}
+
+function buildRecoveryPlan(evaluator: AutopilotEvaluatorConfig): RecoveryPlan | undefined {
+  const maxAttempts = evaluator.recoveryAttempts ?? 0;
+  if (maxAttempts <= 0) return undefined;
+  return {
+    harness: evaluator.harness,
+    ...(hasModelSettings(evaluator) ? { settings: modelSettings(evaluator) } : {}),
+    maxAttempts,
   };
 }
 
@@ -582,21 +600,14 @@ export class AutopilotService {
   private resolveSkillPlanStep(
     step: Extract<AutopilotStep, { type: 'skill' }>,
     stepIndex: number,
-    evaluatorHarness: ProviderKind,
+    evaluator: AutopilotAgentConfig,
     taskId: string | null,
     depBranch: string | null,
     override: string | undefined
   ):
     | {
         ok: true;
-        step: {
-          stepType: 'skill';
-          harness: ProviderKind;
-          skill: string;
-          arguments: string;
-          expectedOutput?: string;
-          evaluatorHarness: ProviderKind;
-        };
+        step: Extract<PlanStep, { stepType: 'skill' }>;
       }
     | { ok: false; error: string } {
     const rawArgs = override !== undefined ? override : (step.arguments ?? '');
@@ -615,10 +626,12 @@ export class AutopilotService {
       step: {
         stepType: 'skill',
         harness: step.harness,
+        ...modelSettings(step),
         skill: step.skill,
         arguments: expanded,
         expectedOutput: step.expectedOutput,
-        evaluatorHarness,
+        evaluatorHarness: evaluator.harness,
+        ...(hasModelSettings(evaluator) && { evaluatorSettings: modelSettings(evaluator) }),
       },
     };
   }
@@ -692,7 +705,7 @@ export class AutopilotService {
     workspaces: ProjectSnapshot['workspaces'];
     step: AutopilotStep;
     stepIndex: number;
-    evaluatorHarness: ProviderKind;
+    evaluator: AutopilotAgentConfig;
     taskId: string | null;
     latestDepBranch: string | null;
     hasWorkSteps: boolean;
@@ -731,7 +744,7 @@ export class AutopilotService {
     const builtSkill = this.resolveSkillPlanStep(
       params.step,
       params.stepIndex,
-      params.evaluatorHarness,
+      params.evaluator,
       params.taskId,
       params.latestDepBranch,
       params.request.argumentOverrides?.[params.stepIndex]
@@ -746,7 +759,7 @@ export class AutopilotService {
     workspaces: ProjectSnapshot['workspaces'],
     activeSteps: ActiveAutopilotStep[],
     hasWorkSteps: boolean,
-    evaluatorHarness: ProviderKind,
+    evaluator: AutopilotAgentConfig,
     taskId: string | null,
     request: AutopilotStartRequest
   ):
@@ -773,7 +786,7 @@ export class AutopilotService {
         workspaces,
         step: entry.step,
         stepIndex: entry.stepIndex,
-        evaluatorHarness,
+        evaluator,
         taskId,
         latestDepBranch,
         hasWorkSteps,
@@ -836,6 +849,7 @@ export class AutopilotService {
     flow: AutopilotConfig['flows'][number];
     activeFlowSteps: AutopilotStep[];
     evaluatorHarness: ProviderKind;
+    recoveryAttempts: number;
     serverDefaultProviders: ProviderKind[] | undefined;
   }): Promise<
     | { ok: true; accounts: Partial<Record<ProviderKind, string>>; review?: ReviewScope }
@@ -849,7 +863,8 @@ export class AutopilotService {
         params.project,
         autopilotProviders(
           { ...params.flow, steps: params.activeFlowSteps },
-          params.evaluatorHarness
+          params.evaluatorHarness,
+          params.recoveryAttempts
         ),
         this.relay,
         params.serverDefaultProviders
@@ -860,14 +875,21 @@ export class AutopilotService {
     }
   }
 
-  async startRun(request: AutopilotStartRequest): Promise<AutopilotStartResult> {
-    const target = this.validateStartTarget(request);
-    if (!target.ok) return target;
-    const { project, workspace, workspaces, context } = target;
-
+  private async loadStartFlow(
+    project: ProjectConfig,
+    flowId: string
+  ): Promise<
+    | {
+        ok: true;
+        config: AutopilotConfig;
+        flow: AutopilotConfig['flows'][number];
+        workflowYaml: string | null;
+      }
+    | { ok: false; error: string }
+  > {
     const { snapshot: configSnap, benriYaml, repoYaml } = await this.inspectBothSources(project);
     const flow = configSnap.ok
-      ? configSnap.config?.flows.find((item) => item.id === request.flowId)
+      ? configSnap.config?.flows.find((item) => item.id === flowId)
       : undefined;
     if (!configSnap.ok || !configSnap.config || !flow) {
       return {
@@ -875,6 +897,22 @@ export class AutopilotService {
         error: configSnap.error ?? 'Selected Autopilot flow was not found in benri.yaml.',
       };
     }
+    return {
+      ok: true,
+      config: configSnap.config,
+      flow,
+      workflowYaml: chooseWorkflowYaml(benriYaml, repoYaml)?.yaml ?? null,
+    };
+  }
+
+  async startRun(request: AutopilotStartRequest): Promise<AutopilotStartResult> {
+    const target = this.validateStartTarget(request);
+    if (!target.ok) return target;
+    const { project, workspace, workspaces, context } = target;
+
+    const loaded = await this.loadStartFlow(project, request.flowId);
+    if (!loaded.ok) return loaded;
+    const { config, flow, workflowYaml } = loaded;
 
     const repoRoot = project.repositoryPath?.trim();
     if (!repoRoot) {
@@ -885,15 +923,17 @@ export class AutopilotService {
     if (!selected.ok) return selected;
     const { activeSteps, activeFlowSteps, hasWorkSteps } = selected;
 
-    const evaluatorHarness = effectiveEvaluatorHarness(configSnap.config, flow);
+    const evaluator = effectiveEvaluator(config, flow);
+    const recovery = buildRecoveryPlan(evaluator);
     const resources = await this.prepareStartResources({
       project,
       repoRoot,
       workspace,
-      workflowYaml: chooseWorkflowYaml(benriYaml, repoYaml)?.yaml ?? null,
+      workflowYaml,
       flow,
       activeFlowSteps,
-      evaluatorHarness,
+      evaluatorHarness: evaluator.harness,
+      recoveryAttempts: recovery?.maxAttempts ?? 0,
       serverDefaultProviders: request.serverDefaultProviders,
     });
     if (!resources.ok) return resources;
@@ -906,7 +946,7 @@ export class AutopilotService {
       workspaces,
       activeSteps,
       hasWorkSteps,
-      evaluatorHarness,
+      evaluator,
       taskId,
       request
     );
@@ -928,6 +968,8 @@ export class AutopilotService {
       context: context || undefined,
       steps: built.steps,
       ...(review && { review: { ...review, taskId: taskId ?? undefined } }),
+      ...(recovery && { recovery }),
+      ...(taskId && { taskId }),
       gomindMcpUrl,
     });
     if (!started.ok) return started;
@@ -949,6 +991,57 @@ export class AutopilotService {
     return result;
   }
 
+  private findCachedRun(
+    projectId: string,
+    runId: string
+  ): { run: AutopilotRunInfo; workspace?: ProjectSnapshot['workspaces'][number] } | null {
+    const snapshot = this.monitor.getAllSnapshots()[projectId];
+    if (!snapshot) return null;
+    const run =
+      snapshot.autopilotRuns?.find((item) => item.runId === runId) ??
+      snapshot.workspaces.map((ws) => ws.autopilot).find((item) => item?.runId === runId);
+    if (!run) return null;
+    const workspace = snapshot.workspaces.find(
+      (ws) => ws.autopilot?.runId === runId || ws.path === run.worktreePath
+    );
+    return { run, workspace };
+  }
+
+  private async resolveResumePlanUpdate(
+    project: ProjectConfig,
+    runId: string
+  ): Promise<
+    { recovery?: RecoveryPlan | null; recoveryAccountId?: string; taskId?: string } | undefined
+  > {
+    const cached = this.findCachedRun(project.id, runId);
+    if (!cached) return undefined;
+    const taskId = cached.workspace
+      ? (this.linkedTaskId(project, cached.workspace) ?? undefined)
+      : undefined;
+    try {
+      const { snapshot: configSnap } = await this.inspectBothSources(project);
+      if (!configSnap.ok || !configSnap.config) {
+        return taskId ? { taskId } : undefined;
+      }
+      const flow = configSnap.config.flows.find((item) => item.id === cached.run.flowId);
+      if (!flow) return taskId ? { taskId } : undefined;
+      const evaluator = effectiveEvaluator(configSnap.config, flow);
+      const recovery = buildRecoveryPlan(evaluator) ?? null;
+      let recoveryAccountId: string | undefined;
+      if (recovery) {
+        const accounts = await resolveAutopilotAccounts(
+          project,
+          [recovery.harness],
+          this.relay
+        ).catch(() => ({}) as Partial<Record<ProviderKind, string>>);
+        recoveryAccountId = accounts[recovery.harness];
+      }
+      return { recovery, recoveryAccountId, taskId };
+    } catch {
+      return taskId ? { taskId } : undefined;
+    }
+  }
+
   async resumeRun(request: AutopilotResumeRequest): Promise<AutopilotActionResult> {
     const project = this.getProject(request.projectId);
     if (!project) return { ok: false, error: 'Project not found.' };
@@ -966,7 +1059,11 @@ export class AutopilotService {
     }
     const gomindMcpUrl =
       request.mode === 'skip_wait' ? undefined : await this.resolveGomindMcpUrl(project);
-    const result = await this.relay.resumeAutopilot(request, gomindMcpUrl);
+    const resumePlan =
+      request.mode === 'skip_wait'
+        ? undefined
+        : await this.resolveResumePlanUpdate(project, request.runId);
+    const result = await this.relay.resumeAutopilot(request, gomindMcpUrl, resumePlan);
     if (result.ok) {
       if (result.run) this.monitor.applyWorkspaceAutopilot(project, result.run);
       void this.monitor.pollProject(project, true).catch(() => {});
