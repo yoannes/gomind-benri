@@ -18,6 +18,7 @@ import {
   parseWorkflowYaml,
 } from '../../src/shared/workflow';
 import { type GomindAuthService, normalizeMcpUrl } from './gomind-auth';
+import type { SnapshotCache } from './snapshot-cache';
 import {
   buildTasksFromFactRows,
   commentSequence,
@@ -102,15 +103,29 @@ export class GomindTasksService {
   private readonly getProjects: () => ProjectConfig[];
   private readonly gomindAuth: GomindAuthService;
   private readonly onUpdate: (snapshot: ProjectTasksSnapshot) => void;
+  private readonly cache?: SnapshotCache;
 
   constructor(
     getProjects: () => ProjectConfig[],
     gomindAuth: GomindAuthService,
-    onUpdate: (snapshot: ProjectTasksSnapshot) => void
+    onUpdate: (snapshot: ProjectTasksSnapshot) => void,
+    cache?: SnapshotCache
   ) {
     this.getProjects = getProjects;
     this.gomindAuth = gomindAuth;
     this.onUpdate = onUpdate;
+    this.cache = cache;
+  }
+
+  hydrateFromCache(): void {
+    if (!this.cache) return;
+    for (const project of this.getProjects()) {
+      const auth = this.gomindAuth.getStatus(project.id, project.gomind?.mcpUrl);
+      if (!auth.connected || this.snapshots.has(project.id)) continue;
+      const scope = this.scopeFor(project);
+      const cached = this.cache.loadTasksSnapshot(project.id, scope.key);
+      if (cached) this.snapshots.set(project.id, cached);
+    }
   }
 
   private clearScope(id: string) {
@@ -120,6 +135,7 @@ export class GomindTasksService {
     this.inflight.delete(id);
     this.repoWorkflow.delete(id);
     this.repoWorkflowLoads.delete(id);
+    this.cache?.deleteTasksSnapshot(id);
   }
 
   // A project ID survives edits, sign-out and sign-in as a different user.
@@ -410,7 +426,8 @@ export class GomindTasksService {
       return;
     }
     const { config } = this.resolveConfig(project);
-    if (config && !this.snapshots.has(project.id) && !this.inflight.has(project.id)) {
+    const existing = this.snapshots.get(project.id);
+    if (config && (!existing || existing.stale) && !this.inflight.has(project.id)) {
       void this.syncProject(project);
     } else if (!this.timers.has(project.id) && !this.inflight.has(project.id)) {
       this.scheduleNext(project.id);
@@ -435,6 +452,7 @@ export class GomindTasksService {
 
   stop(): void {
     this.setAutoRefresh(false);
+    this.cache?.flush();
   }
 
   async listCollections(projectId: string): Promise<{
@@ -644,6 +662,12 @@ export class GomindTasksService {
 
   private publishSnapshot(snap: ProjectTasksSnapshot) {
     this.snapshots.set(snap.projectId, snap);
+    if (this.cache && snap.configured && snap.fetchedAt && !snap.error && !snap.syncing) {
+      if (!snap.stale) {
+        const scope = this.scopes.get(snap.projectId);
+        if (scope) this.cache.saveTasksSnapshot(snap.projectId, scope.key, snap);
+      }
+    }
     this.onUpdate(snap);
     return snap;
   }
@@ -673,15 +697,21 @@ export class GomindTasksService {
         ...snapshot,
         error: 'Gomind MCP is not connected for this project.',
       });
-    this.publishSnapshot({ ...snapshot, syncing: true });
+    this.publishSnapshot({ ...snapshot, syncing: true, stale: prev?.stale });
     try {
       const result = await this.fetchTasks(project, config, scope);
       if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
-      return this.publishSnapshot({ ...snapshot, ...result, fetchedAt: new Date().toISOString() });
+      return this.publishSnapshot({
+        ...snapshot,
+        ...result,
+        fetchedAt: new Date().toISOString(),
+        stale: false,
+      });
     } catch (err) {
       if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       return this.publishSnapshot({
         ...snapshot,
+        stale: Boolean(prev?.fetchedAt),
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -698,6 +728,15 @@ export class GomindTasksService {
       if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
       const { config, error: parseError } = this.resolveConfig(project);
       if (!config) {
+        const saved = this.snapshots.get(project.id);
+        if (parseError && saved?.configured && saved.config && saved.fetchedAt) {
+          return this.publishSnapshot({
+            ...saved,
+            syncing: false,
+            stale: true,
+            error: parseError,
+          });
+        }
         const snap: ProjectTasksSnapshot = {
           projectId: project.id,
           collection: project.gomind?.collection ?? null,

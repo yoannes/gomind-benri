@@ -82,12 +82,12 @@ export function workspaceSessions(workspace: WorkspaceInfo): SessionRow[] {
 }
 
 export function projectSessions(
-  snapshot: Pick<ProjectSnapshot, 'connected' | 'workspaces' | 'orphanTerminals'> | null
+  snapshot: Pick<ProjectSnapshot, 'connected' | 'stale' | 'workspaces' | 'orphanTerminals'> | null
 ) {
   const rows = new Map<string, SessionRow>();
   const workspaceIds = new Set<string>();
   const assigned = new Set<string>();
-  if (!snapshot?.connected) return null;
+  if (!snapshot || (!snapshot.connected && !snapshot.stale)) return null;
   for (const workspace of snapshot.workspaces) {
     workspaceIds.add(workspace.id);
     for (const row of workspaceSessions(workspace)) {

@@ -188,25 +188,38 @@ function CommitList({
   );
 }
 
-function useWorkspaceGit(projectId: string, workspaceId: string, autoRefresh: boolean) {
+function useWorkspaceGit(
+  projectId: string,
+  workspaceId: string,
+  autoRefresh: boolean,
+  connected: boolean
+) {
   const [git, setGit] = useState<WorkspaceGitSummary | null>();
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(connected);
   const request = useRef(0);
   const refresh = useCallback(
     async (page?: WorkspaceCommitPage) => {
+      if (!connected) {
+        setLoading(false);
+        return;
+      }
       const id = ++request.current;
       setLoading(true);
       const summary = await window.benri
         .getWorkspaceGit(projectId, workspaceId, page)
         .catch(() => null);
       if (request.current !== id) return;
-      setGit(summary);
+      setGit((prev) => summary ?? prev ?? null);
       setLoading(false);
     },
-    [projectId, workspaceId]
+    [projectId, workspaceId, connected]
   );
 
   useEffect(() => {
+    if (!connected) {
+      setLoading(false);
+      return;
+    }
     // Skip intermediate selections while moving quickly between workspaces.
     const timer = window.setTimeout(refresh, 100);
     return () => {
@@ -214,14 +227,14 @@ function useWorkspaceGit(projectId: string, workspaceId: string, autoRefresh: bo
       window.clearTimeout(timer);
       void window.benri.cancelWorkspaceGit(projectId, workspaceId).catch(() => {});
     };
-  }, [refresh, projectId, workspaceId]);
+  }, [refresh, projectId, workspaceId, connected]);
 
   const page = git?.commitPage;
   useEffect(() => {
-    if (!autoRefresh || loading) return;
+    if (!autoRefresh || !connected || loading) return;
     const timer = window.setTimeout(() => refresh(page ?? undefined), 60_000);
     return () => window.clearTimeout(timer);
-  }, [autoRefresh, loading, refresh, page]);
+  }, [autoRefresh, connected, loading, refresh, page]);
 
   return { git, loading, refresh };
 }
@@ -299,10 +312,22 @@ interface Props {
   workspace: WorkspaceInfo;
   nowMs: number;
   autoRefresh: boolean;
+  connected?: boolean;
 }
 
-export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Props) {
-  const { git, loading, refresh } = useWorkspaceGit(projectId, workspace.id, autoRefresh);
+export function WorkspaceCode({
+  projectId,
+  workspace,
+  nowMs,
+  autoRefresh,
+  connected = true,
+}: Props) {
+  const { git, loading, refresh } = useWorkspaceGit(
+    projectId,
+    workspace.id,
+    autoRefresh,
+    connected
+  );
   const branchPrs = useBranchPullRequests(git?.githubRepo, git?.branch, autoRefresh);
   const refreshAll = () => {
     void refresh(git?.commitPage ?? undefined);
@@ -321,7 +346,7 @@ export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Prop
             aria-label="Refresh Git status"
             title="Refresh Git status"
             onClick={refreshAll}
-            disabled={loading}
+            disabled={loading || !connected}
           >
             <RefreshCw size={13} className={loading ? 'spin' : ''} />
           </button>
@@ -329,6 +354,8 @@ export function WorkspaceCode({ projectId, workspace, nowMs, autoRefresh }: Prop
         <div className="overview-branch mono">{workspace.branch || 'Detached HEAD'}</div>
         {git ? (
           <WorkingTree git={git} />
+        ) : !connected ? (
+          <p role="status">Git status will load once connected.</p>
         ) : loading ? (
           <p role="status">Reading Git status…</p>
         ) : (

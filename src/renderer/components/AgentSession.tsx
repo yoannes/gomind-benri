@@ -12,6 +12,7 @@ export function AgentSession({
   projectId,
   accountId,
   active,
+  offline = false,
   actionsHost,
   draft,
   onDraft,
@@ -20,6 +21,7 @@ export function AgentSession({
   projectId: string;
   accountId?: string;
   active: boolean;
+  offline?: boolean;
   actionsHost: HTMLElement | null;
   draft: ChatDraft;
   onDraft: (action: ChatAction) => void;
@@ -84,7 +86,7 @@ export function AgentSession({
         limited={limited}
         live={live}
         onToggleLive={() => setLive((prev) => !prev)}
-        error={error}
+        error={error ?? (offline ? 'Waiting for the connection to resume…' : null)}
         updatedAt={updatedAt}
         source={source}
         draft={draft}

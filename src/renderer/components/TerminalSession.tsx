@@ -19,6 +19,7 @@ interface Props {
   row: TerminalRow;
   projectId: string;
   active: boolean;
+  offline?: boolean;
   onWorkspace?: () => void;
   onRemove: (terminal: TerminalInfo) => void;
   onDeleted: () => void;
@@ -26,11 +27,13 @@ interface Props {
 
 function inputUnavailable(
   live: boolean,
+  offline: boolean,
   error: string | null,
   terminalStatus: TerminalStatus,
   terminalSubId: string | null
 ) {
   if (!live) return 'Resume live updates to send input.';
+  if (offline) return 'Waiting for the connection to resume…';
   if (error) return 'Waiting for the terminal to reconnect…';
   if (terminalStatus === 'exited') return 'This terminal has exited.';
   if (!terminalSubId) return 'Connecting to the terminal…';
@@ -46,10 +49,11 @@ function streamLabel(live: boolean, error: string | null, loading: boolean) {
 function TerminalActions({
   projectId,
   terminal,
+  offline,
   onRemove,
   onDeleted,
   onError,
-}: Pick<Props, 'projectId' | 'onRemove' | 'onDeleted'> & {
+}: Pick<Props, 'projectId' | 'offline' | 'onRemove' | 'onDeleted'> & {
   terminal: TerminalInfo;
   onError: (message: string | null) => void;
 }) {
@@ -100,7 +104,7 @@ function TerminalActions({
         <button
           type="button"
           onClick={() => void run('stop')}
-          disabled={busy}
+          disabled={busy || offline}
           title="Stop this process and keep the terminal on the workspace card"
         >
           <Square size={11} />
@@ -110,7 +114,7 @@ function TerminalActions({
       {archived ? (
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || offline}
           title="Permanently delete this session and its log from the server"
           onBlur={() => setConfirmDelete(false)}
           onClick={() => (confirmDelete ? void run('delete') : setConfirmDelete(true))}
@@ -121,7 +125,7 @@ function TerminalActions({
       ) : (
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || offline}
           onClick={() => onRemove(terminal)}
           title="Stop and remove from workspace, keeping the log in History"
         >
@@ -136,6 +140,7 @@ export function TerminalSession({
   row,
   projectId,
   active,
+  offline = false,
   onWorkspace,
   onRemove,
   onDeleted,
@@ -180,7 +185,7 @@ export function TerminalSession({
     }
   );
   const status = terminal.status === 'exited' ? 'exited' : (liveStatus ?? terminal.status);
-  const unavailable = inputUnavailable(live, error, status, subId);
+  const unavailable = inputUnavailable(live, offline, error, status, subId);
   const problem = error || inputError || actionError;
 
   function switchMode(next: Mode) {
@@ -252,6 +257,7 @@ export function TerminalSession({
         <TerminalActions
           projectId={projectId}
           terminal={{ ...terminal, status }}
+          offline={offline}
           onRemove={onRemove}
           onDeleted={onDeleted}
           onError={setActionError}

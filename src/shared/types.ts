@@ -358,6 +358,8 @@ export interface ProjectTasksSnapshot {
   parentReferences?: GomindTaskInfo[];
   fetchedAt: string | null;
   syncing: boolean;
+  /** True when showing cached tasks while waiting for a live sync. */
+  stale?: boolean;
   error: string | null;
 }
 
@@ -767,6 +769,8 @@ export interface ProjectSnapshot {
   fetchedAt: string;
   durationMs: number;
   connected: boolean;
+  /** True when showing preserved previous data while disconnected or reconnecting. */
+  stale?: boolean;
   connectionError: string | null;
   overallHealth: ProjectOverallHealth;
   relay?: RelayStatus | null;

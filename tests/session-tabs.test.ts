@@ -126,6 +126,9 @@ it('scopes tabs to the workspace, keeps exited terminals and avoids duplicating 
   expect(selectWorkspaceTabs(overview, workspace).view?.selected).toBeNull();
   expect(rows.filter((row) => row.workspaceId === null).map(title)).toEqual(['Logs']);
   expect(projectSessions({ ...fixture(), connected: false })).toBeNull();
+  expect(projectSessions({ ...fixture(), connected: false, stale: true })?.rows.size).toBe(
+    rows.length
+  );
 });
 
 it('keeps an empty workspace selected instead of falling back to the dashboard', () => {

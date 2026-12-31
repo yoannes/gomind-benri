@@ -92,6 +92,7 @@ import {
 import { prepareSharedProject } from './services/shared-onboarding';
 import { type ConfirmSetup, cleanupPersonalRelay, sharedSetup } from './services/shared-setup';
 import { accountEnvironment, installedCliAgents, isCliAgent } from './services/skill-agents';
+import { SnapshotCache } from './services/snapshot-cache';
 import { ProjectFileError, ProjectStore } from './services/store';
 import { listTailscalePeers } from './services/tailscale';
 import { TaskChatService } from './services/task-chat';
@@ -112,6 +113,7 @@ let relayManager: RelayManager;
 let github: GitHubService;
 let gomindAuth: GomindAuthService;
 let gomindTasks: GomindTasksService;
+let snapshotCache: SnapshotCache;
 let taskChat: TaskChatService;
 let projectChats: ProjectChatService;
 let codeRules: CodeRulesService;
@@ -265,6 +267,7 @@ function stopServices(): void {
   github?.stop();
   monitor?.stop();
   gomindTasks?.stop();
+  snapshotCache?.flush();
   relayManager?.stopAll();
   gomindAuth?.stopAll();
 }
@@ -2046,6 +2049,7 @@ function startApplication(): void {
         gomindTasks?.syncSchedules();
         broadcastGomindStatus(projectId, status);
         relayManager?.onProjectOwnerChanged(projectId);
+        monitor?.onProjectOwnerChanged(projectId);
       },
       (projectId) => {
         void syncProjectGomindAuth(projectId, true);
@@ -2061,8 +2065,19 @@ function startApplication(): void {
       app.quit();
       return;
     }
-    gomindTasks = new GomindTasksService(() => store.list(), gomindAuth, broadcastTasksSnapshot);
-    monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState);
+    snapshotCache = new SnapshotCache(userDataDir);
+    gomindTasks = new GomindTasksService(
+      () => store.list(),
+      gomindAuth,
+      broadcastTasksSnapshot,
+      snapshotCache
+    );
+    monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState, {
+      cache: snapshotCache,
+      getOwnerUserId: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
+    });
+    monitor.hydrateFromCache();
+    gomindTasks.hydrateFromCache();
     relayManager = new RelayManager({
       onStatus: (projectId, status) => {
         monitor.applyRelayStatus(projectId, status);

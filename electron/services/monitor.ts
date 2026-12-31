@@ -23,6 +23,7 @@ import {
   normPath,
 } from './session-merge';
 import { sharedRelayFailure } from './shared-relay-start';
+import { projectSnapshotScopeKey, type SnapshotCache } from './snapshot-cache';
 import { execRemote } from './ssh';
 import {
   correlateContainersToWorkspaces,
@@ -218,8 +219,21 @@ function sharedConnectionSnapshot(projectId: string, relay: RelayStatus | null):
   };
 }
 
+function hasPreservedSnapshotData(
+  snapshot: ProjectSnapshot | undefined
+): snapshot is ProjectSnapshot {
+  return Boolean(snapshot && (snapshot.connected || snapshot.stale));
+}
+
+export interface FactoryMonitorOptions {
+  cache?: SnapshotCache;
+  getOwnerUserId?: (projectId: string) => string | null;
+}
+
 export class FactoryMonitor {
   private readonly snapshots = new Map<string, ProjectSnapshot>();
+  private readonly snapshotScope = new Map<string, string>();
+  private readonly sharedOwners = new Map<string, string>();
   private readonly skillSessions = new Map<
     string,
     {
@@ -248,15 +262,61 @@ export class FactoryMonitor {
   private readonly getProjects: () => ProjectConfig[];
   private readonly onUpdate: (snapshot: ProjectSnapshot) => void;
   private readonly onPollState?: (projectId: string, polling: boolean) => void;
+  private readonly cache?: SnapshotCache;
+  private readonly getOwnerUserId?: (projectId: string) => string | null;
 
   constructor(
     getProjects: () => ProjectConfig[],
     onUpdate: (snapshot: ProjectSnapshot) => void,
-    onPollState?: (projectId: string, polling: boolean) => void
+    onPollState?: (projectId: string, polling: boolean) => void,
+    options?: FactoryMonitorOptions
   ) {
     this.getProjects = getProjects;
     this.onUpdate = onUpdate;
     this.onPollState = onPollState;
+    this.cache = options?.cache;
+    this.getOwnerUserId = options?.getOwnerUserId;
+  }
+
+  private scopeKeyFor(project: ProjectConfig): string {
+    return projectSnapshotScopeKey(project, this.getOwnerUserId?.(project.id) ?? null);
+  }
+
+  private persistSnapshot(project: ProjectConfig, snapshot: ProjectSnapshot): void {
+    if (!this.cache || project.sharedRelay || !snapshot.connected || snapshot.stale) return;
+    const scope = this.scopeKeyFor(project);
+    this.snapshotScope.set(project.id, scope);
+    this.cache.saveProjectSnapshot(project.id, scope, snapshot);
+  }
+
+  hydrateFromCache(): void {
+    if (!this.cache) return;
+    const projects = this.getProjects();
+    this.cache.prune(projects.map((p) => p.id));
+    for (const project of projects) {
+      if (project.sharedRelay || this.snapshots.has(project.id)) continue;
+      const scope = this.scopeKeyFor(project);
+      const cached = this.cache.loadProjectSnapshot(project.id, scope);
+      if (!cached) continue;
+      this.snapshotScope.set(project.id, scope);
+      this.snapshots.set(project.id, cached);
+    }
+  }
+
+  onProjectOwnerChanged(projectId: string): void {
+    const project = this.getProjects().find((p) => p.id === projectId);
+    if (!project || project.sharedRelay) return;
+    const nextScope = this.scopeKeyFor(project);
+    const prevScope = this.snapshotScope.get(projectId);
+    if (!prevScope || prevScope === nextScope) return;
+    this.snapshotScope.delete(projectId);
+    this.cache?.deleteProjectSnapshot(projectId);
+    this.snapshotRevision.set(projectId, (this.snapshotRevision.get(projectId) ?? 0) + 1);
+    const current = this.snapshots.get(projectId);
+    if (current && !current.connected) {
+      this.snapshots.delete(projectId);
+    }
+    if (this.autoRefresh) void this.pollProject(project, true).catch(() => {});
   }
 
   setBenriSessionsProvider(provider: (projectId: string) => Promise<BenriSessions>): void {
@@ -279,6 +339,10 @@ export class FactoryMonitor {
   private commitMutation(projectId: string, next: ProjectSnapshot): void {
     this.snapshotRevision.set(projectId, (this.snapshotRevision.get(projectId) ?? 0) + 1);
     this.snapshots.set(projectId, next);
+    if (next.connected && !next.stale) {
+      const project = this.getProjects().find((p) => p.id === projectId);
+      if (project) this.persistSnapshot(project, next);
+    }
     this.onUpdate(next);
   }
 
@@ -488,18 +552,64 @@ export class FactoryMonitor {
     }
   }
 
+  private applySharedRelayStatus(
+    project: ProjectConfig,
+    status: RelayStatus,
+    existing: ProjectSnapshot | undefined
+  ): void {
+    this.relayHostCache.delete(project.id);
+    this.skillSessions.delete(project.id);
+    const sameScope = this.snapshotScope.get(project.id) === this.scopeKeyFor(project);
+    const canPreserve = Boolean(
+      project.sharedRelay && sameScope && hasPreservedSnapshotData(existing)
+    );
+    if (project.sharedRelay && status.state === 'connected' && status.sharedOwner) {
+      const sameOwner = this.sharedOwners.get(project.id) === status.sharedOwner;
+      this.sharedOwners.set(project.id, status.sharedOwner);
+      const next =
+        canPreserve && sameOwner && existing
+          ? {
+              ...existing,
+              connected: false,
+              stale: true,
+              connectionError: null,
+              overallHealth: 'loading' as const,
+              relay: status,
+            }
+          : sharedConnectionSnapshot(project.id, status);
+      this.commitMutation(project.id, next);
+      void this.pollProject(project, true).catch(() => {});
+      return;
+    }
+    if (
+      canPreserve &&
+      existing &&
+      status.state === 'reconnecting' &&
+      status.sharedFailure !== 'access' &&
+      this.sharedOwners.has(project.id)
+    ) {
+      this.commitMutation(project.id, {
+        ...existing,
+        connected: false,
+        stale: true,
+        connectionError: status.error ?? existing.connectionError,
+        overallHealth: 'offline',
+        relay: status,
+      });
+      return;
+    }
+    this.sharedOwners.delete(project.id);
+    this.snapshotScope.delete(project.id);
+    this.commitMutation(project.id, sharedConnectionSnapshot(project.id, status));
+  }
+
   applyRelayStatus(projectId: string, status: RelayStatus): void {
     const project = this.getProjects().find((p) => p.id === projectId);
     if (!project) return;
     this.relayStatuses.set(projectId, status);
     const existing = this.snapshots.get(projectId);
     if (project.sharedRelay || existing?.relay?.sharedOwner) {
-      this.relayHostCache.delete(projectId);
-      this.skillSessions.delete(projectId);
-      this.commitMutation(projectId, sharedConnectionSnapshot(projectId, status));
-      if (project.sharedRelay && status.state === 'connected' && status.sharedOwner) {
-        void this.pollProject(project, true).catch(() => {});
-      }
+      this.applySharedRelayStatus(project, status, existing);
       return;
     }
     if (existing) {
@@ -565,7 +675,9 @@ export class FactoryMonitor {
       warnings: existing?.warnings ?? [],
     };
 
+    this.snapshotScope.set(projectId, this.scopeKeyFor(project));
     this.snapshots.set(projectId, updated);
+    if (existing?.connected) this.persistSnapshot(project, updated);
     this.onUpdate(updated);
   }
 
@@ -587,26 +699,51 @@ export class FactoryMonitor {
     return this.autoRefresh;
   }
 
+  private pruneRemovedProject(id: string): void {
+    const timer = this.timers.get(id);
+    if (timer) clearTimeout(timer);
+    this.timers.delete(id);
+    this.skillSessions.delete(id);
+    this.snapshotRevision.delete(id);
+    this.snapshots.delete(id);
+    this.snapshotScope.delete(id);
+    this.sharedOwners.delete(id);
+    this.relayStatuses.delete(id);
+    this.relayHostCache.delete(id);
+    this.cache?.deleteProject(id);
+    const prefix = `${id}:`;
+    for (const key of this.workspaceActivity.keys()) {
+      if (key.startsWith(prefix)) this.workspaceActivity.delete(key);
+    }
+  }
+
+  private invalidateChangedProjectScope(project: ProjectConfig): void {
+    const prevScope = this.snapshotScope.get(project.id);
+    const nextScope = this.scopeKeyFor(project);
+    if (project.sharedRelay) this.cache?.deleteProjectSnapshot(project.id);
+    if (!prevScope || prevScope === nextScope) return;
+    this.snapshotScope.delete(project.id);
+    this.sharedOwners.delete(project.id);
+    this.relayHostCache.delete(project.id);
+    this.snapshots.delete(project.id);
+    this.cache?.deleteProjectSnapshot(project.id);
+    this.snapshotRevision.set(project.id, (this.snapshotRevision.get(project.id) ?? 0) + 1);
+  }
+
   syncSchedules(): void {
     const projects = this.getProjects();
     const activeIds = new Set(projects.map((p) => p.id));
-    for (const id of this.skillSessions.keys()) {
-      if (!activeIds.has(id)) this.skillSessions.delete(id);
+    const trackedIds = new Set([
+      ...this.skillSessions.keys(),
+      ...this.snapshotRevision.keys(),
+      ...this.timers.keys(),
+      ...this.snapshots.keys(),
+      ...this.snapshotScope.keys(),
+    ]);
+    for (const id of trackedIds) {
+      if (!activeIds.has(id)) this.pruneRemovedProject(id);
     }
-
-    for (const id of this.snapshotRevision.keys()) {
-      if (!activeIds.has(id)) this.snapshotRevision.delete(id);
-    }
-
-    for (const [id, timer] of this.timers.entries()) {
-      if (!activeIds.has(id)) {
-        clearTimeout(timer);
-        this.timers.delete(id);
-        this.snapshots.delete(id);
-        this.relayStatuses.delete(id);
-        this.relayHostCache.delete(id);
-      }
-    }
+    for (const project of projects) this.invalidateChangedProjectScope(project);
 
     if (!this.autoRefresh) return;
 
@@ -656,6 +793,8 @@ export class FactoryMonitor {
       if (!next) return;
       this.stampWorkspaceActivity(projectId, next.workspaces);
       this.snapshots.set(projectId, next);
+      const project = this.getProjects().find((p) => p.id === projectId);
+      if (project) this.persistSnapshot(project, next);
       this.onUpdate(next);
     } finally {
       this.liveInFlight.delete(projectId);
@@ -686,6 +825,7 @@ export class FactoryMonitor {
 
   stop(): void {
     this.setAutoRefresh(false);
+    this.cache?.flush();
   }
 
   private clearAllTimers(): void {
@@ -707,7 +847,10 @@ export class FactoryMonitor {
     // Shared startup already schedules a fresh poll on authenticated hello.
     // Racing it can delay the first usable poll behind two stale SSH reads.
     if (project.sharedRelay && !this.sharedAccessReady(project.id)) {
-      return sharedConnectionSnapshot(project.id, this.relayStatuses.get(project.id) ?? null);
+      return (
+        this.snapshots.get(project.id) ??
+        sharedConnectionSnapshot(project.id, this.relayStatuses.get(project.id) ?? null)
+      );
     }
     const pending = this.inFlight.get(project.id);
     if (pending) {
@@ -741,6 +884,51 @@ export class FactoryMonitor {
           containers: relayCache.payload.containers,
         })
       : fetchContainerAndHostSnapshot(project);
+  }
+
+  private buildPollSnapshot(params: {
+    project: ProjectConfig;
+    connected: boolean;
+    overallHealth: ProjectOverallHealth;
+    durationMs: number;
+    dockerRes: Awaited<ReturnType<FactoryMonitor['hostSnapshot']>>;
+    workspaceRes: WorkspaceSnapshot;
+    projectContainerIds: string[] | null;
+    autopilotRuns: AutopilotRunInfo[];
+  }): ProjectSnapshot {
+    const { project, connected, overallHealth, durationMs, dockerRes, workspaceRes } = params;
+    const relay = this.relayStatuses.get(project.id) ?? null;
+    if (!connected) {
+      const previous = this.snapshots.get(project.id);
+      const sameScope = this.snapshotScope.get(project.id) === this.scopeKeyFor(project);
+      if (sameScope && hasPreservedSnapshotData(previous)) {
+        return {
+          ...previous,
+          projectId: project.id,
+          durationMs,
+          connected: false,
+          stale: true,
+          connectionError: dockerRes.connectionError ?? workspaceRes.gitWorktrees?.error ?? null,
+          overallHealth: 'offline',
+          relay: relay ?? previous.relay ?? null,
+        };
+      }
+    }
+    return {
+      projectId: project.id,
+      fetchedAt: new Date().toISOString(),
+      durationMs,
+      connected,
+      connectionError: dockerRes.connectionError,
+      overallHealth,
+      relay,
+      host: dockerRes.host,
+      containerRuntime: dockerRes.containerRuntime,
+      containers: dockerRes.containers,
+      projectContainerIds: params.projectContainerIds,
+      autopilotRuns: params.autopilotRuns,
+      ...workspaceRes,
+    };
   }
 
   private canPublishPoll(
@@ -813,26 +1001,25 @@ export class FactoryMonitor {
         gitWorktrees: workspaceRes.gitWorktrees,
       });
 
-      const snapshot: ProjectSnapshot = {
-        projectId: project.id,
-        fetchedAt: new Date().toISOString(),
-        durationMs: Date.now() - start,
+      const snapshot = this.buildPollSnapshot({
+        project,
         connected,
-        connectionError: dockerRes.connectionError,
         overallHealth,
-        relay: this.relayStatuses.get(project.id) ?? null,
-        host: dockerRes.host,
-        containerRuntime: dockerRes.containerRuntime,
-        containers: dockerRes.containers,
+        durationMs: Date.now() - start,
+        dockerRes,
+        workspaceRes,
         projectContainerIds,
         autopilotRuns,
-        ...workspaceRes,
-      };
+      });
 
       if (!this.canPublishPoll(project, snapshot, revision)) {
         return this.snapshots.get(project.id) ?? snapshot;
       }
+      if (snapshot.connected) {
+        this.snapshotScope.set(project.id, this.scopeKeyFor(project));
+      }
       this.snapshots.set(project.id, snapshot);
+      this.persistSnapshot(project, snapshot);
       this.onUpdate(snapshot);
       return snapshot;
     } finally {

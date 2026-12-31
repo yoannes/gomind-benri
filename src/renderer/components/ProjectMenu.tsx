@@ -177,6 +177,10 @@ function Services({ snapshot }: { snapshot: ProjectSnapshot }) {
   );
 }
 
+function snapshotUpdatedLabel(snapshot: ProjectSnapshot, updatedAt: string): string {
+  return snapshot.stale && !snapshot.connected ? `Cached ${updatedAt}` : `Updated ${updatedAt}`;
+}
+
 function ProjectStatus({
   project,
   snapshot,
@@ -213,7 +217,7 @@ function ProjectStatus({
               : 'Paused'}
         </span>
         {snapshot ? (
-          <time dateTime={snapshot.fetchedAt}>Updated {updatedAt}</time>
+          <time dateTime={snapshot.fetchedAt}>{snapshotUpdatedLabel(snapshot, updatedAt)}</time>
         ) : (
           'Awaiting data'
         )}

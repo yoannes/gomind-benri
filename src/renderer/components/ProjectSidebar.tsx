@@ -170,7 +170,7 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
   const selected = dashboard.selectedId === project.id;
   const address = `${project.sshUser ? `${project.sshUser}@` : ''}${project.serverAddress}`;
   const workspaces = useMemo<SidebarWorkspaceEntry[]>(() => {
-    if (!snapshot?.connected) return [];
+    if (!snapshot || (!snapshot.connected && !snapshot.stale)) return [];
     const allTasks = tasks?.fetchedAt ? tasks.tasks : [];
     return snapshot.workspaces.map((workspace) => {
       const task = tasks?.fetchedAt ? workspaceTask(workspace, tasks) : null;
@@ -263,7 +263,11 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
         />
       </div>
       {(workspaces.length > 0 || pendingCreations.length > 0) && (
-        <ul className="sidebar-workspaces" aria-label={`Workspaces in ${project.name}`}>
+        <ul
+          className="sidebar-workspaces"
+          data-stale={snapshot?.stale && !snapshot.connected ? 'true' : undefined}
+          aria-label={`Workspaces in ${project.name}`}
+        >
           {leadingWorkspaces.map(renderEntry)}
           {pendingCreations.map((item) => (
             <li key={`creating:${item.taskId}`}>

@@ -338,8 +338,9 @@ export function useDashboard() {
 
   const selectWorkspace = (projectId: string, workspaceId: string) => {
     const project = projects.find((item) => item.id === projectId);
-    const workspace = snapshots[projectId]?.workspaces.find((item) => item.id === workspaceId);
-    if (!project || !workspace || !snapshots[projectId]?.connected) return;
+    const snap = snapshots[projectId];
+    const workspace = snap?.workspaces.find((item) => item.id === workspaceId);
+    if (!project || !workspace || (!snap?.connected && !snap?.stale)) return;
     if (selectedId !== projectId) selectProject(projectId);
     setWorkspaceTarget(null);
     sessionTabs.selectWorkspace(project, workspace);
@@ -515,7 +516,7 @@ function projectView(
 ) {
   const snapshot = selectedProject ? (snapshots[selectedProject.id] ?? null) : null;
   const showContainers = Boolean(
-    snapshot?.connected &&
+    (snapshot?.connected || snapshot?.stale) &&
       (snapshot.containerRuntime.runtime || snapshot.containerRuntime.available)
   );
   const tasksSnap = selectedProject ? (tasksSnapshots[selectedProject.id] ?? null) : null;

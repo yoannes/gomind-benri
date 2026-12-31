@@ -22,6 +22,28 @@
   font-size: 12.5px;
 }
 
+.canvas-stale-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.canvas-stale-bar-error {
+  background: var(--red-soft);
+  border-bottom-color: var(--red-border);
+  color: var(--red);
+}
+
+.canvas-stale-bar svg {
+  flex: none;
+}
+
 .terminal-bar button,
 .terminal-location,
 .terminal-actions button {

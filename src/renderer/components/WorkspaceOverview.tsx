@@ -38,6 +38,7 @@ interface Props {
   prByUrl: Record<string, PullRequestStatus>;
   nowMs: number;
   autoRefresh: boolean;
+  connected?: boolean;
   onLaunch?: (kind: 'agent' | 'terminal' | 'autopilot') => void;
   onRemove?: () => void;
   onSetupStarted?: (terminal: TerminalInfo) => void;
@@ -281,6 +282,7 @@ function OverviewContent(props: Props) {
                 workspace={workspace}
                 nowMs={nowMs}
                 autoRefresh={autoRefresh}
+                connected={props.connected ?? true}
               />
             )}
           </div>

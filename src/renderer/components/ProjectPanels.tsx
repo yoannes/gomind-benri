@@ -1,51 +1,96 @@
-import { AlertCircle, AlertTriangle, Box, Search, Terminal as TerminalIcon, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Box,
+  LoaderCircle,
+  Search,
+  Terminal as TerminalIcon,
+  X,
+} from 'lucide-react';
+import { formatTime } from '../format-time';
 import type { Dashboard, ProjectViewProps } from '../use-dashboard';
 import { ContainerTable } from './ContainerTable';
 import { SharedActivityButton } from './SharedActivity';
 import { AgentStateBadge, TerminalStatusBadge } from './StatusBadge';
 
+function offlineAction(accessIssue: boolean, checkSharedRelay: boolean) {
+  if (accessIssue) return { section: 'project' as const, label: 'Check team access' };
+  if (checkSharedRelay) return { section: 'relay' as const, label: 'Check relay' };
+  return { section: 'server' as const, label: 'Edit connection' };
+}
+
+function ConnectingCachedBanner({
+  serverAddress,
+  cachedAt,
+}: {
+  serverAddress: string;
+  cachedAt: string;
+}) {
+  return (
+    <div className="banner banner-info" role="status">
+      <div className="banner-body">
+        <LoaderCircle size={16} className="spin" style={{ flexShrink: 0, marginTop: 1 }} />
+        <div>
+          <div className="banner-title">Connecting to {serverAddress}…</div>
+          <div className="banner-detail">
+            Showing cached state{cachedAt ? ` from ${cachedAt}` : ''} while reconnecting.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DisconnectedBanner({ dashboard, selectedProject }: ProjectViewProps) {
+  const { snapshot, setSettings } = dashboard;
+  if (!snapshot || snapshot.connected) return null;
+  const cachedAt = snapshot.stale ? formatTime(snapshot.fetchedAt) : '';
+  if (snapshot.overallHealth === 'loading') {
+    return snapshot.stale ? (
+      <ConnectingCachedBanner serverAddress={selectedProject.serverAddress} cachedAt={cachedAt} />
+    ) : null;
+  }
+  const accessIssue = snapshot.relay?.sharedFailure === 'access';
+  const checkSharedRelay = snapshot.relay?.sharedFailure === 'relay';
+  const detail =
+    (selectedProject.sharedRelay && snapshot.relay?.error) ||
+    snapshot.connectionError ||
+    'SSH connection failed';
+  const staleNote = snapshot.stale
+    ? `Showing last synced state${cachedAt ? ` from ${cachedAt}` : ''}. Actions are paused until reconnected.`
+    : null;
+  const action = offlineAction(accessIssue, checkSharedRelay);
+  return (
+    <div className="banner banner-error" role="alert">
+      <div className="banner-body">
+        <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+        <div>
+          <div className="banner-title">
+            {checkSharedRelay || accessIssue
+              ? 'Shared relay unavailable'
+              : 'Cannot connect to remote server'}
+          </div>
+          <div className="banner-detail">{detail}</div>
+          {staleNote && <div className="banner-note">{staleNote}</div>}
+        </div>
+      </div>
+      <button
+        type="button"
+        className="btn btn-sm"
+        onClick={() => setSettings({ project: selectedProject, section: action.section })}
+      >
+        {action.label}
+      </button>
+    </div>
+  );
+}
+
 export function ProjectAlerts({ dashboard, selectedProject }: ProjectViewProps) {
   const { snapshot, setSettings, showContainers } = dashboard;
-  const accessIssue = snapshot?.relay?.sharedFailure === 'access';
-  const checkSharedRelay = snapshot?.relay?.sharedFailure === 'relay';
 
   return (
     <>
-      {snapshot && !snapshot.connected && snapshot.overallHealth !== 'loading' && (
-        <div className="banner banner-error" role="alert">
-          <div className="banner-body">
-            <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
-            <div>
-              <div className="banner-title">
-                {checkSharedRelay || accessIssue
-                  ? 'Shared relay unavailable'
-                  : 'Cannot connect to remote server'}
-              </div>
-              <div className="banner-detail">
-                {(selectedProject.sharedRelay && snapshot.relay?.error) ||
-                  snapshot.connectionError ||
-                  'SSH connection failed'}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() =>
-              setSettings({
-                project: selectedProject,
-                section: accessIssue ? 'project' : checkSharedRelay ? 'relay' : 'server',
-              })
-            }
-          >
-            {accessIssue
-              ? 'Check team access'
-              : checkSharedRelay
-                ? 'Check relay'
-                : 'Edit connection'}
-          </button>
-        </div>
-      )}
+      <DisconnectedBanner dashboard={dashboard} selectedProject={selectedProject} />
 
       {snapshot?.connected && snapshot.relay?.state === 'error' && (
         <div className="banner banner-warn">
@@ -253,21 +298,23 @@ export function ProjectTerminals({ dashboard, selectedProject }: ProjectViewProp
                           >
                             Screen
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-icon btn-sm session-remove"
-                            aria-label={`Remove ${terminal.title}`}
-                            title="Remove from card (keeps log in History)"
-                            onClick={() =>
-                              setPendingCloseTerminal({
-                                projectId: selectedProject.id,
-                                terminal,
-                                workspaceName,
-                              })
-                            }
-                          >
-                            <X size={13} />
-                          </button>
+                          {dashboard.snapshot?.connected && (
+                            <button
+                              type="button"
+                              className="btn btn-icon btn-sm session-remove"
+                              aria-label={`Remove ${terminal.title}`}
+                              title="Remove from card (keeps log in History)"
+                              onClick={() =>
+                                setPendingCloseTerminal({
+                                  projectId: selectedProject.id,
+                                  terminal,
+                                  workspaceName,
+                                })
+                              }
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

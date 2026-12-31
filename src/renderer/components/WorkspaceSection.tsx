@@ -406,6 +406,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
     groupedWorkspaces,
     containersById,
     tasksSnap,
+    snapshot,
     setInspector,
     setPendingCloseTerminal,
     workspaceRemoval,
@@ -447,12 +448,15 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
         attention={attention}
         isMine={isMine}
         onInspectSession={dashboard.sessionTabs.openSession}
-        onCloseTerminal={(terminal) =>
-          setPendingCloseTerminal({
-            projectId: selectedProject.id,
-            terminal,
-            workspaceName: ws.name,
-          })
+        onCloseTerminal={
+          snapshot?.connected
+            ? (terminal) =>
+                setPendingCloseTerminal({
+                  projectId: selectedProject.id,
+                  terminal,
+                  workspaceName: ws.name,
+                })
+            : undefined
         }
         onInspectContainer={(container) =>
           setInspector({
@@ -462,7 +466,10 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
           })
         }
         onRunSkill={
-          !removing && task && tasksSnap?.config?.workspaceCreate.skill.enabled
+          snapshot?.connected &&
+          !removing &&
+          task &&
+          tasksSnap?.config?.workspaceCreate.skill.enabled
             ? () => setSkillRun({ projectId: selectedProject.id, workspace: ws, task })
             : undefined
         }

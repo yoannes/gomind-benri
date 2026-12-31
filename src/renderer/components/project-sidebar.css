@@ -117,6 +117,10 @@
   gap: 3px;
 }
 
+.sidebar-workspaces[data-stale="true"] {
+  opacity: 0.76;
+}
+
 .sidebar-workspace {
   display: flex;
   flex-direction: column;

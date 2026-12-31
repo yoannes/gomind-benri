@@ -320,6 +320,18 @@ select {
   color: var(--amber);
 }
 
+.banner-info {
+  background: var(--bg-card);
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.banner-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .banner-body {
   display: flex;
   gap: 10px;

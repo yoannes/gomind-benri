@@ -1,9 +1,11 @@
 import {
+  AlertCircle,
   Bot,
   Check,
   CircleStop,
   Ellipsis,
   LayoutDashboard,
+  LoaderCircle,
   Plus,
   Terminal,
   Workflow,
@@ -19,6 +21,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import type { ProjectSnapshot } from '../../shared/types';
+import { formatTime } from '../format-time';
 import type { Dashboard } from '../use-dashboard';
 import {
   type SessionRow,
@@ -313,6 +317,34 @@ function workspaceCanvasActions(dashboard: Props['dashboard'], projectId: string
   };
 }
 
+function CanvasOfflineBanner({
+  snapshot,
+  serverAddress,
+}: {
+  snapshot: ProjectSnapshot;
+  serverAddress: string;
+}) {
+  const reconnecting =
+    snapshot.overallHealth === 'loading' || snapshot.relay?.state === 'reconnecting';
+  const cachedAt = formatTime(snapshot.fetchedAt);
+  const when = cachedAt ? ` from ${cachedAt}` : '';
+  const detail = snapshot.relay?.error || snapshot.connectionError;
+  return (
+    <div
+      className={`canvas-stale-bar${reconnecting ? '' : ' canvas-stale-bar-error'}`}
+      role={reconnecting ? 'status' : 'alert'}
+      title={detail || undefined}
+    >
+      {reconnecting ? <LoaderCircle size={13} className="spin" /> : <AlertCircle size={13} />}
+      <span>
+        {reconnecting
+          ? `Reconnecting to ${serverAddress} — showing last synced state${when}.`
+          : `Disconnected — showing last synced state${when}. Actions are paused until reconnected.`}
+      </span>
+    </div>
+  );
+}
+
 export function SessionCanvas({ dashboard, projectId, children }: Props) {
   const { sessionTabs: tabs, snapshot } = dashboard;
   const panelId = useId();
@@ -367,6 +399,16 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
           {tabs.available.length > 0 && <SessionPicker tabs={tabs} />}
         </div>
       )}
+      {tabs.view &&
+        snapshot &&
+        !snapshot.connected &&
+        snapshot.stale &&
+        dashboard.selectedProject && (
+          <CanvasOfflineBanner
+            snapshot={snapshot}
+            serverAddress={dashboard.selectedProject.serverAddress}
+          />
+        )}
       <section
         className="terminal-canvas"
         onKeyDownCapture={cycleTab}
@@ -395,7 +437,10 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             tasks={dashboard.tasksSnap}
             gomind={dashboard.gomindStatuses[projectId]}
             prByUrl={dashboard.prByUrl}
-            autoRefresh={dashboard.autoRefresh && !dashboard.settings}
+            autoRefresh={
+              dashboard.autoRefresh && !dashboard.settings && Boolean(snapshot?.connected)
+            }
+            connected={Boolean(snapshot?.connected)}
             nowMs={dashboard.nowMs}
             onLaunch={launch}
             onRemove={remove}
@@ -409,7 +454,7 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             {tabs.available.length > 0 && <SessionChoices tabs={tabs} />}
           </WorkspaceOverview>
         )}
-        {snapshot?.connected && (
+        {(snapshot?.connected || snapshot?.stale) && (
           <SessionPages
             key={JSON.stringify([tabs.scope, dashboard.selectedGomindUser?.id])}
             projectId={projectId}
@@ -481,6 +526,7 @@ function SessionPageContent({
           undefined
         }
         active={active}
+        offline={!dashboard.snapshot?.connected}
         actionsHost={active ? actionsHost : null}
         draft={draft}
         onDraft={onDraft}
@@ -492,6 +538,7 @@ function SessionPageContent({
       row={row}
       projectId={projectId}
       active={active}
+      offline={!dashboard.snapshot?.connected}
       onWorkspace={workspaceId ? () => showWorkspaceCard(workspaceId) : undefined}
       onRemove={(terminal) =>
         setPendingCloseTerminal({

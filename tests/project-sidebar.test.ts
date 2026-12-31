@@ -187,6 +187,15 @@ it('shows a completed chat in the session count and drops stale workspaces on di
   });
   expect(sidebar({ studio })('.sidebar-workspace-terminals')).toEqual(['1']);
   expect(sidebar({ studio: { ...studio, connected: false } })('ul ul button')).toEqual([]);
+  expect(
+    sidebar({ studio: { ...studio, connected: false, stale: true } })(
+      '.sidebar-workspaces',
+      'data-stale'
+    )
+  ).toEqual(['true']);
+  expect(
+    sidebar({ studio: { ...studio, connected: false, stale: true } })('.sidebar-workspace-name')
+  ).toEqual(['main', 'studio-preview']);
 });
 
 it('shows removing feedback scoped to the matching project and workspace', () => {
