@@ -13,6 +13,7 @@ import type {
 import type { InspectorTarget } from './components/InspectorDrawer';
 import type { SettingsTarget } from './components/ProjectSettings';
 import type { SkillTarget } from './components/SkillRun';
+import { useFileTabs } from './components/use-file-tabs';
 import { useWorkspaceCreation } from './components/use-workspace-creation';
 import {
   type PendingRemoveWorkspace,
@@ -163,6 +164,7 @@ export function useDashboard() {
     tasksSnapshots,
     gomindStatuses
   );
+  const fileTabsFor = useFileTabs();
   const workspaceScripts = useWorkspaceScripts(selectedProject, tasksSnap);
   const canLaunchSessions = Boolean(snapshot?.connected && snapshot.relay?.state === 'connected');
   const launchTarget =
@@ -501,6 +503,7 @@ export function useDashboard() {
     ...sessionClose,
     workspaceRemoval,
     workspaceScripts,
+    fileTabsFor,
     launchTarget,
     skillRun,
     autopilot,

@@ -24,6 +24,7 @@ import { formatIdleDuration } from '../../shared/workflow';
 import type { EnrichedWorkspace } from '../use-workspace-list';
 import { TaskChat } from './TaskChat';
 import { TaskPanel } from './TaskPanel';
+import type { WorkspaceFileTabs } from './use-file-tabs';
 import { workspaceRemovalTitle } from './use-workspace-removal';
 import { WorkspaceCode } from './WorkspaceCode';
 import './workspace-overview.css';
@@ -40,6 +41,7 @@ interface Props {
   autoRefresh: boolean;
   connected?: boolean;
   onLaunch?: (kind: 'agent' | 'terminal' | 'autopilot') => void;
+  onOpenFile?: WorkspaceFileTabs['open'];
   onRemove?: () => void;
   onSetupStarted?: (terminal: TerminalInfo) => void;
   hasSetupScript?: boolean;
@@ -280,6 +282,7 @@ function OverviewContent(props: Props) {
               <WorkspaceCode
                 projectId={projectId}
                 workspace={workspace}
+                onOpenFile={props.onOpenFile}
                 nowMs={nowMs}
                 autoRefresh={autoRefresh}
                 connected={props.connected ?? true}

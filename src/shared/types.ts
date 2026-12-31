@@ -55,6 +55,13 @@ import type {
   VoiceStatus,
   VoiceTranscribeResult,
 } from './voice';
+import type {
+  WorkspaceFileEdit,
+  WorkspaceFileIndex,
+  WorkspaceFilePreview,
+  WorkspaceFileSave,
+  WorkspaceFileTarget,
+} from './workspace-files';
 
 export type ConnectionType = 'ssh' | 'tailscale';
 
@@ -1107,6 +1114,16 @@ export interface BenriApi {
     page?: WorkspaceCommitPage
   ) => Promise<WorkspaceGitSummary | null>;
   cancelWorkspaceGit: (projectId: string, workspaceId: string) => Promise<void>;
+  listWorkspaceFiles: (target: WorkspaceFileTarget) => Promise<WorkspaceFileIndex | null>;
+  readWorkspaceFile: (
+    target: WorkspaceFileTarget,
+    path: string
+  ) => Promise<WorkspaceFilePreview | null>;
+  saveWorkspaceFile: (
+    target: WorkspaceFileTarget,
+    edit: WorkspaceFileEdit
+  ) => Promise<WorkspaceFileSave>;
+  cancelWorkspaceFiles: (target: WorkspaceFileTarget, kind: 'tree' | 'preview') => Promise<void>;
   openTaskChat: (view: TaskChatView) => Promise<TaskChatHistoryResult>;
   deleteTaskChat: (view: TaskChatView, conversationId: string) => Promise<TaskChatHistoryResult>;
   sendTaskChat: (request: TaskChatRequest) => Promise<TaskChatResult>;

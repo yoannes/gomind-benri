@@ -12,6 +12,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PullRequestStatus } from '../../shared/pull-request';
 import type { WorkspaceCommitPage, WorkspaceGitSummary, WorkspaceInfo } from '../../shared/types';
 import { formatIdleDuration } from '../../shared/workflow';
+import { isWorkspaceFilePath } from '../../shared/workspace-files';
+import type { WorkspaceFileTabs } from './use-file-tabs';
 import { WorkspacePullRequests } from './WorkspacePullRequests';
 
 type FileChange = WorkspaceGitSummary['files'][number];
@@ -27,18 +29,40 @@ const changeNames: Record<FileChange['status'], string> = {
   '?': 'Untracked',
 };
 
-function Change({ file }: { file: FileChange }) {
+function Change({ file, onOpenFile }: { file: FileChange } & Pick<Props, 'onOpenFile'>) {
   const { path, status: code, stage } = file;
+  const preview = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(preview.current), []);
   const split = path.lastIndexOf('/') + 1;
+  const label = (
+    <>
+      <span>{path.slice(0, split)}</span>
+      {path.slice(split)}
+    </>
+  );
   return (
     <li>
       <span className="overview-change mono" data-code={code} aria-hidden="true">
         {code}
       </span>
-      <span className="overview-filename mono">
-        <span>{path.slice(0, split)}</span>
-        {path.slice(split)}
-      </span>
+      {onOpenFile && code !== 'D' && isWorkspaceFilePath(path) ? (
+        <button
+          type="button"
+          className="overview-filename mono"
+          title={`Open ${path}`}
+          onClick={({ detail }) => {
+            // Opening a file removes Overview, so let the second click land first.
+            window.clearTimeout(preview.current);
+            if (detail === 1) preview.current = window.setTimeout(() => onOpenFile(path), 250);
+            else onOpenFile(path, detail > 1);
+          }}
+          onBlur={() => window.clearTimeout(preview.current)}
+        >
+          {label}
+        </button>
+      ) : (
+        <span className="overview-filename mono">{label}</span>
+      )}
       <span>
         {changeNames[code]}
         {stage === 'partial' && ' · Partially staged'}
@@ -48,7 +72,10 @@ function Change({ file }: { file: FileChange }) {
   );
 }
 
-function WorkingTree({ git }: { git: WorkspaceGitSummary }) {
+function WorkingTree({
+  git,
+  onOpenFile,
+}: { git: WorkspaceGitSummary } & Pick<Props, 'onOpenFile'>) {
   const [expanded, setExpanded] = useState(false);
   const { changedFiles, files, upstream, tracking } = git;
   const visible = expanded ? files : files.slice(0, 6);
@@ -76,7 +103,7 @@ function WorkingTree({ git }: { git: WorkspaceGitSummary }) {
           </div>
           <ul className="overview-files">
             {visible.map((file) => (
-              <Change key={`${file.status}:${file.path}`} file={file} />
+              <Change key={`${file.status}:${file.path}`} file={file} onOpenFile={onOpenFile} />
             ))}
           </ul>
           {files.length > 6 && (
@@ -313,6 +340,7 @@ interface Props {
   nowMs: number;
   autoRefresh: boolean;
   connected?: boolean;
+  onOpenFile?: WorkspaceFileTabs['open'];
 }
 
 export function WorkspaceCode({
@@ -321,6 +349,7 @@ export function WorkspaceCode({
   nowMs,
   autoRefresh,
   connected = true,
+  onOpenFile,
 }: Props) {
   const { git, loading, refresh } = useWorkspaceGit(
     projectId,
@@ -353,7 +382,7 @@ export function WorkspaceCode({
         </div>
         <div className="overview-branch mono">{workspace.branch || 'Detached HEAD'}</div>
         {git ? (
-          <WorkingTree git={git} />
+          <WorkingTree git={git} onOpenFile={onOpenFile} />
         ) : !connected ? (
           <p role="status">Git status will load once connected.</p>
         ) : loading ? (

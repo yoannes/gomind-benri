@@ -16,12 +16,19 @@ import type {
   WorkspaceSkillRequest,
 } from '../../src/shared/types';
 import { canCreateTaskWorkspace, matchTaskToWorkspace } from '../../src/shared/workflow';
+import { isWorkspaceFilePath } from '../../src/shared/workspace-files';
 import { createGitWorktree, inspectGitRepository } from './git-worktrees';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import type { RelayManager } from './relay-manager';
 import { accountEnvironment, installedCliAgents, isCliAgent, launchCliAgent } from './skill-agents';
 import { copySkillIntoWorkspace, listProjectSkills } from './skills';
+import {
+  isWorkspaceFileEdit,
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  writeWorkspaceFile,
+} from './workspace-files';
 import { readWorkspaceGit } from './workspace-git';
 import { loadWorkspaceScripts, runWorkspaceSetupScript } from './workspace-scripts';
 
@@ -73,9 +80,11 @@ export class TaskWorkspaceService {
     'getSnapshot' | 'getWorkspaceTask' | 'updateTaskStatus'
   >;
   private readonly monitor: Pick<FactoryMonitor, 'pollProject' | 'applyCliAgent'> &
-    Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent'>>;
+    Partial<Pick<FactoryMonitor, 'applyWorkspaceAgent' | 'applyWorkspaceTerminal'>>;
   private readonly relay?: Pick<RelayManager, 'listAccounts'> &
-    Partial<Pick<RelayManager, 'isConnected' | 'startBenriAgent' | 'sharedEvent'>>;
+    Partial<
+      Pick<RelayManager, 'isConnected' | 'startBenriAgent' | 'createBenriTerminal' | 'sharedEvent'>
+    >;
   private readonly prepareGomindMcp?: (
     project: ProjectConfig
   ) => Promise<{ url: string; token: string } | null>;
@@ -104,12 +113,11 @@ export class TaskWorkspaceService {
     return { root: git.root, branch: checkout.branch };
   }
 
-  async workspaceGit(
+  private async verifiedCheckout(
     project: ProjectConfig,
     workspace: WorkspaceInfo,
     current: () => boolean,
-    signal?: AbortSignal,
-    page?: WorkspaceCommitPage
+    signal?: AbortSignal
   ) {
     if (!workspace.path) return null;
     const root = project.repositoryPath;
@@ -117,8 +125,60 @@ export class TaskWorkspaceService {
     const git = await inspectGitRepository(project, root, signal);
     const target = git.workspaces.find((ws) => ws.path === workspace.path);
     if (!target || target.branch !== workspace.branch || !current()) return null;
-    const summary = await readWorkspaceGit(project, git.root, target.path, signal, page);
+    return { root: git.root, path: target.path, branch: target.branch };
+  }
+
+  async workspaceGit(
+    project: ProjectConfig,
+    workspace: WorkspaceInfo,
+    current: () => boolean,
+    signal?: AbortSignal,
+    page?: WorkspaceCommitPage
+  ) {
+    const target = await this.verifiedCheckout(project, workspace, current, signal);
+    if (!target) return null;
+    const summary = await readWorkspaceGit(project, target.root, target.path, signal, page);
     return current() && summary?.branch === target.branch ? summary : null;
+  }
+
+  async workspaceFiles(
+    project: ProjectConfig,
+    workspace: WorkspaceInfo,
+    current: () => boolean,
+    signal: AbortSignal
+  ) {
+    const target = await this.verifiedCheckout(project, workspace, current, signal);
+    if (!target) return null;
+    const result = await listWorkspaceFiles(project, target, signal);
+    return current() ? result : null;
+  }
+
+  async workspaceFile(
+    project: ProjectConfig,
+    workspace: WorkspaceInfo,
+    current: () => boolean,
+    signal: AbortSignal,
+    path: unknown
+  ) {
+    if (!isWorkspaceFilePath(path)) return null;
+    const target = await this.verifiedCheckout(project, workspace, current, signal);
+    if (!target) return null;
+    const result = await readWorkspaceFile(project, target, path, signal);
+    return current() ? result : null;
+  }
+
+  async saveWorkspaceFile(
+    project: ProjectConfig,
+    workspace: WorkspaceInfo,
+    current: () => boolean,
+    signal: AbortSignal,
+    edit: unknown
+  ): ReturnType<BenriApi['saveWorkspaceFile']> {
+    if (!isWorkspaceFileEdit(edit)) return { kind: 'invalid' };
+    const target = await this.verifiedCheckout(project, workspace, current, signal);
+    if (!target || !current() || signal.aborted) return { kind: 'unavailable' };
+    const result = await writeWorkspaceFile(project, target, edit, signal);
+    return current() ? result : { kind: 'unconfirmed' };
   }
 
   async chatCheckout(

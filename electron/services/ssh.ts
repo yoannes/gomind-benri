@@ -178,13 +178,16 @@ export async function execRemoteWithStdin(
   project: Connection,
   remoteScript: string,
   stdinContent: Buffer | string,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  signal?: AbortSignal
 ): Promise<ExecResult> {
   const start = Date.now();
   const { bin, args } = await buildPersistentSshInvocation(project, remoteScript);
+  signal?.throwIfAborted();
 
   return new Promise((resolve) => {
     const child = spawn(bin, args, {
+      signal,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: getAugmentedEnv(),
     });
@@ -208,10 +211,10 @@ export async function execRemoteWithStdin(
     }, timeoutMs);
 
     child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
+      if (stdout.length < 8 * 1024 * 1024) stdout += chunk.toString('utf8');
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
+      if (stderr.length < 8 * 1024 * 1024) stderr += chunk.toString('utf8');
     });
 
     child.on('error', (err) => {

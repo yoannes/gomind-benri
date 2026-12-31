@@ -295,6 +295,20 @@
   color: var(--text-secondary);
 }
 
+button.overview-filename {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+button.overview-filename:is(:hover, :focus-visible) {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
 .overview-header h2 > span:first-of-type:not(.badge) {
   color: var(--text-secondary);
   font-weight: 400;

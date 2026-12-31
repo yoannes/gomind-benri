@@ -69,6 +69,11 @@ const api: BenriApi = {
     ipcRenderer.invoke('workspaces:git', projectId, workspaceId, page),
   cancelWorkspaceGit: (projectId, workspaceId) =>
     ipcRenderer.invoke('workspaces:cancel-git', projectId, workspaceId),
+  listWorkspaceFiles: (target) => ipcRenderer.invoke('workspaces:list-files', target),
+  readWorkspaceFile: (target, path) => ipcRenderer.invoke('workspaces:read-file', target, path),
+  saveWorkspaceFile: (target, edit) => ipcRenderer.invoke('workspaces:save-file', target, edit),
+  cancelWorkspaceFiles: (target, kind) =>
+    ipcRenderer.invoke('workspaces:cancel-files', target, kind),
   openTaskChat: (view) => ipcRenderer.invoke('workspaces:open-task-chat', view),
   deleteTaskChat: (view, id) => ipcRenderer.invoke('workspaces:delete-task-chat', view, id),
   sendTaskChat: (request) => ipcRenderer.invoke('workspaces:task-chat', request),

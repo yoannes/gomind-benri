@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +20,7 @@ import { TaskChatStore } from '../electron/services/task-chat-store';
 import { TaskWorkspaceService } from '../electron/services/task-workspace';
 import { readRepoDraftNotes } from '../electron/services/workflow-draft';
 import { isWorkspaceCommitPage, parseWorkspaceGit } from '../electron/services/workspace-git';
+import { WorkspaceOperations } from '../electron/services/workspace-operations';
 import { skillPrompt } from '../src/shared/skills';
 import { taskChatScope } from '../src/shared/task-chat';
 import type {
@@ -32,6 +33,7 @@ import {
   getOpenTasksWithoutWorkspace,
   parseWorkflowYaml,
 } from '../src/shared/workflow';
+import { workspaceFileTarget } from '../src/shared/workspace-files';
 
 const yaml = `version: 1
 gomind:
@@ -875,6 +877,204 @@ describe('task chat boundaries', () => {
     });
     expect(job.acked).toBe(true);
     expect(synced).toBe(1);
+  });
+});
+
+describe('workspace file access', () => {
+  it('only previews regular UTF-8 files in the selected live worktree', async () => {
+    const { root, parent, project, service } = await fixture();
+    const dir = path.join(parent, 'preview');
+    git(root, 'worktree', 'add', '-q', '-b', 'topic', dir, 'main');
+    const ws = (await inspectGitRepository(project, root)).workspaces.find((w) => w.path === dir);
+    assert(ws);
+    const signal = new AbortController().signal;
+    const read = (name: string) => service.workspaceFile(project, ws, () => true, signal, name);
+    const name = "src/—[1]'s $file.ts";
+    await fs.mkdir(path.join(dir, 'src'));
+    await fs.writeFile(path.join(dir, name), '日本語\n');
+    await fs.writeFile(path.join(dir, 'removed'), 'old');
+    git(dir, 'add', '--', name, 'removed');
+    await fs.unlink(path.join(dir, 'removed'));
+    await fs.writeFile(path.join(dir, '.gitignore'), 'ignored\n');
+    await fs.writeFile(path.join(dir, 'ignored'), 'hidden');
+    await fs.writeFile(path.join(dir, 'zero'), '');
+    await fs.writeFile(path.join(dir, 'binary'), Buffer.from([255, 0]));
+    await fs.writeFile(path.join(dir, 'large'), 'a'.repeat(1024 * 1024 + 1));
+    await fs.writeFile(path.join(dir, 'demo.pem'), 'fixture');
+    await fs.symlink(root, path.join(dir, 'link'));
+    await fs.symlink(path.join(root, 'benri.yaml'), path.join(dir, 'file-link'));
+    await fs.link(path.join(root, 'benri.yaml'), path.join(dir, 'hard-link'));
+    const index = await service.workspaceFiles(project, ws, () => true, signal);
+    assert(index);
+    expect(index.files).toContainEqual({ path: name, change: 'A' });
+    expect(index.files).toContainEqual({ path: 'zero', change: '?' });
+    expect(index.files.some((f) => ['demo.pem', 'removed', 'ignored'].includes(f.path))).toBe(
+      false
+    );
+    expect(await read(name)).toMatchObject({ kind: 'text', text: '日本語\n', bytes: 10 });
+    expect(await read('zero')).toMatchObject({ kind: 'text', text: '', bytes: 0 });
+    expect(await read('binary')).toEqual({ kind: 'binary' });
+    expect(await read('large')).toEqual({ kind: 'too-large' });
+    for (const file of [
+      '/outside',
+      '../outside',
+      'src/../zero',
+      './zero',
+      'src//file',
+      'src/\0',
+      '.git/HEAD',
+      '.env.local',
+      'dir/.ssh/id_rsa',
+      'demo.pem',
+      'file-link',
+      'link/benri.yaml',
+      'hard-link',
+      'ignored',
+    ])
+      expect(await read(file)).toBeNull();
+    git(dir, 'switch', '-qc', 'another');
+    expect(await read(name)).toBeNull();
+    expect(await service.workspaceFiles(project, ws, () => true, signal)).toBeNull();
+  });
+
+  it('replaces only the exact verified version and never commits truncated uploads', async () => {
+    const { root, project, service } = await fixture();
+    const ws = (await inspectGitRepository(project, root)).workspaces[0];
+    const signal = new AbortController().signal;
+    const name = "src/—[1]'s $file.ts";
+    const file = path.join(root, name);
+    await fs.mkdir(path.dirname(file));
+    await fs.writeFile(file, '', { mode: 0o755 });
+    git(root, 'add', '--', name);
+    const original = await service.workspaceFile(project, ws, () => true, signal, name);
+    assert(original?.kind === 'text');
+    const text = "日本語 '👋'\r\n";
+    let truncate = false;
+    const upload = spyOn(ssh, 'execRemoteWithStdin').mockImplementation(
+      async (_, script, input) => {
+        expect(script).not.toContain(text);
+        const { status, stdout } = spawnSync('/bin/sh', ['-c', script], {
+          encoding: 'utf8',
+          input: truncate ? '' : input,
+        });
+        return { ...reply(stdout), ok: status === 0, exitCode: status };
+      }
+    );
+    const save = (version: string, value = text) =>
+      service.saveWorkspaceFile(project, ws, () => true, signal, {
+        path: name,
+        version,
+        text: value,
+      });
+    const result = await save(original.version);
+    assert(result.kind === 'saved');
+    expect(await fs.readFile(file, 'utf8')).toBe(text);
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o755);
+    expect(await save(original.version, 'stale')).toEqual({ kind: 'conflict' });
+    expect((await save(result.version, '')).kind).toBe('saved');
+    expect(await fs.readFile(file, 'utf8')).toBe('');
+    const next = await service.workspaceFile(project, ws, () => true, signal, name);
+    assert(next?.kind === 'text');
+    truncate = true;
+    expect((await save(next.version)).kind).toBe('unavailable');
+    expect(await fs.readFile(file, 'utf8')).toBe('');
+    truncate = false;
+    await fs.writeFile(file, 'another editor');
+    expect((await save(next.version)).kind).toBe('conflict');
+    expect(await fs.readFile(file, 'utf8')).toBe('another editor');
+    expect(await fs.readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    upload.mockClear();
+    git(root, 'switch', '-qc', 'another');
+    expect((await save(next.version)).kind).toBe('unavailable');
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsafe edits, replaced paths, ignored files and unauthorized save requests', async () => {
+    const { root, project, service, parent } = await fixture();
+    const ws = (await inspectGitRepository(project, root)).workspaces[0];
+    const signal = new AbortController().signal;
+    const file = path.join(root, 'file');
+    const outside = path.join(parent, 'outside');
+    await fs.writeFile(file, 'same');
+    await fs.writeFile(outside, 'same');
+    const read = await service.workspaceFile(project, ws, () => true, signal, 'file');
+    assert(read?.kind === 'text');
+    const edit = { path: 'file', version: read.version, text: 'changed' };
+    const save = (input: unknown, current = true) =>
+      service.saveWorkspaceFile(project, ws, () => current, signal, input);
+    const upload = spyOn(ssh, 'execRemoteWithStdin').mockImplementation(
+      async (_, script, input) => {
+        const { status, stdout } = spawnSync('/bin/sh', ['-c', script], {
+          input,
+          encoding: 'utf8',
+        });
+        return { ...reply(stdout), ok: status === 0, exitCode: status };
+      }
+    );
+    for (const input of [
+      null,
+      { ...edit, path: '../outside' },
+      { ...edit, path: '.git/config' },
+      { ...edit, path: '.env' },
+      { ...edit, text: 'x\0y' },
+      { ...edit, text: '\ud800' },
+      { ...edit, text: '漢'.repeat(400_000) },
+      { ...edit, version: '' },
+    ])
+      expect((await save(input)).kind).toBe('invalid');
+    expect((await save(edit, false)).kind).toBe('unavailable');
+    expect(upload).not.toHaveBeenCalled();
+    await fs.writeFile(path.join(root, '.gitignore'), 'file\n');
+    expect((await save(edit)).kind).toBe('unavailable');
+    expect(await fs.readFile(file, 'utf8')).toBe('same');
+    await fs.unlink(path.join(root, '.gitignore'));
+    await fs.unlink(file);
+    expect((await save(edit)).kind).toBe('unavailable');
+    await fs.symlink(outside, file);
+    expect((await save(edit)).kind).toBe('unavailable');
+    await fs.unlink(file);
+    await fs.link(outside, file);
+    expect((await save(edit)).kind).toBe('unavailable');
+    expect(await fs.readFile(outside, 'utf8')).toBe('same');
+  });
+
+  it('rejects stale scopes and drops late results on account change or disconnect', async () => {
+    const { root, project } = await fixture();
+    const workspace = (await inspectGitRepository(project, root)).workspaces[0];
+    let owner = 'first';
+    let connected = true;
+    const operations = new WorkspaceOperations(() =>
+      connected ? { project, workspace, owner } : null
+    );
+    const target = workspaceFileTarget(project, workspace, owner);
+    const read = mock(async () => 'fixture');
+    const run = () =>
+      operations.run('preview', project.id, workspace.id, () => true, read, target.scope);
+    const write = mock(async () => 'saved');
+    const save = () =>
+      operations.run('save', project.id, workspace.id, () => true, write, target.scope);
+    const pending = run();
+    owner = 'second';
+    expect(await pending).toBeNull();
+    expect(await run()).toBeNull();
+    expect(await save()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    owner = 'first';
+    const disconnected = run();
+    connected = false;
+    expect(await disconnected).toBeNull();
+    expect(await save()).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    connected = true;
+    const first = save();
+    const duplicate = save();
+    const old = run();
+    const fresh = run();
+    expect(await first).toBe('saved');
+    expect(await duplicate).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(await old).toBeNull();
+    expect(await fresh).toBe('fixture');
   });
 });
 

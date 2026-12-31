@@ -15,6 +15,34 @@ worktrees created outside Benri.
   protects the root worktree and asks before force-removing uncommitted files or
   deleting the local branch.
 
+## Browse and edit workspace files
+
+Open a workspace and click **Show file tree** at the right end of the tab bar.
+Search by file or folder name, or choose **Changes** to see added, modified,
+untracked and conflicted files. Folder counts include files in subfolders.
+Use the arrow keys to move through the tree and Enter to open a file.
+
+Click a file in the tree or under **Overview → Working tree** to preview it
+in Monaco. The filename appears in *italics*. Each workspace has one preview
+tab that the next file can reuse. Double-click the filename or its tab to
+keep it open. You can also focus the preview tab and press **Enter**.
+
+Editing keeps the tab open automatically. The filename returns to regular type
+and a dot marks unsaved changes. Benri keeps each draft in memory while you
+switch tabs or workspaces.
+
+![Two edited files and an italic preview tab beside the workspace file tree](workspace-files.png)
+
+Click **Save** or press **⌘S** on macOS or **Ctrl+S** on Linux to save the
+active file. The tree refreshes and changes stay uncommitted. If the file
+changed on the server, Benri stops the save. Copy your edits, click **Reload
+file**, and apply them to the latest version.
+
+Benri lists up to 20,000 tracked and non-ignored untracked files. It excludes
+Git metadata and common sensitive names such as `.env` and private keys.
+The editor requires Python 3.7 or later on the project server and supports UTF-8
+text up to 1 MiB. Benri skips symbolic links and files with multiple hard links.
+
 ## Worktree setup and archive scripts (`benri.yaml`)
 
 Like `orca.yaml`, `benri.yaml` in the primary checkout can define `setup` and

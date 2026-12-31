@@ -51,7 +51,6 @@ import {
   type TerminalInputRequest,
   type WorkspaceAgentCreateRequest,
   type WorkspaceAgentCreateResult,
-  type WorkspaceCommitPage,
   type WorkspaceRemoveRequest,
   type WorkspaceSkillRequest,
   type WorkspaceTerminalCreateRequest,
@@ -102,6 +101,7 @@ import { VoiceService } from './services/voice';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
 import { readRepoWorkflow } from './services/workflow-file';
 import { isWorkspaceCommitPage } from './services/workspace-git';
+import { isFileTarget, WorkspaceOperations } from './services/workspace-operations';
 import { WorkspaceRemoveService } from './services/workspace-remove';
 import { setupTerminalWindow } from './setup-terminal-window';
 
@@ -119,8 +119,14 @@ let projectChats: ProjectChatService;
 let codeRules: CodeRulesService;
 let voiceService: VoiceService;
 let benriAssistant: BenriAssistantService;
-// The main window has a single foreground workspace overview.
-let gitRead: { id: string; workspaceId: string; controller: AbortController } | null = null;
+const workspaceOperations = new WorkspaceOperations((id, workspaceId) => {
+  const target = resolveWorkspace(id, workspaceId);
+  if (!target || !monitor.getAllSnapshots()[id]?.connected) return null;
+  const owner = target.project.sharedRelay
+    ? relayManager.sharedOwner(id)
+    : gomindAuth.getOwnerUser(id)?.id;
+  return { ...target, owner };
+});
 let teammateRead: { id: string; controller: AbortController } | null = null;
 let discoveryRead: { id: string; controller: AbortController } | null = null;
 const relayUpdates = new Map<string, AbortController>();
@@ -235,10 +241,22 @@ function openMainWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    if (!mainWindow) return;
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      message: 'Discard unsaved file changes?',
+      detail: 'You have edits in Benri that may not be saved on the project server.',
+      buttons: ['Keep editing', 'Discard changes'],
+      cancelId: 0,
+      defaultId: 0,
+    });
+    if (choice === 1) event.preventDefault();
+  });
   void mainWindow.loadURL(rendererUrl());
 
   mainWindow.on('closed', () => {
-    gitRead?.controller.abort();
+    workspaceOperations.clear();
     teammateRead?.controller.abort();
     discoveryRead?.controller.abort();
     for (const controller of relayUpdates.values()) controller.abort();
@@ -261,6 +279,7 @@ function applyAutoRefresh(): void {
 }
 
 function stopServices(): void {
+  workspaceOperations.clear();
   benriAssistant?.clear();
   codeRules?.clear();
   voiceService?.stop();
@@ -1131,57 +1150,58 @@ function registerMcpHandlers() {
   });
 }
 
-async function workspaceGit(
-  service: TaskWorkspaceService,
-  event: Electron.IpcMainInvokeEvent,
-  id: unknown,
-  workspaceId: unknown,
-  page?: WorkspaceCommitPage
-) {
-  if (
-    !isAuthorizedFrame(event) ||
-    typeof id !== 'string' ||
-    !id ||
-    id.length > 256 ||
-    typeof workspaceId !== 'string' ||
-    !workspaceId ||
-    workspaceId.length > 8192
-  )
-    return null;
-  const target = resolveWorkspace(id, workspaceId);
-  if (!target) return null;
-  const { project, workspace } = target;
-  const owner = () =>
-    project.sharedRelay ? relayManager.sharedOwner(id) : gomindAuth.getOwnerUser(id)?.id;
-  const account = owner();
-  if (project.sharedRelay && !account) return null;
-  const controller = new AbortController();
-  const current = () => {
-    const snapshot = monitor.getAllSnapshots()[id];
-    const selected = snapshot?.workspaces.find((ws) => ws.id === workspaceId);
-    return (
-      !controller.signal.aborted &&
-      isAuthorizedFrame(event) &&
-      store.get(id) === project &&
-      owner() === account &&
-      snapshot?.connected &&
-      selected?.path === workspace.path &&
-      selected.repoId === workspace.repoId &&
-      selected.kind === workspace.kind &&
-      selected.branch === workspace.branch
+function registerWorkspaceOperations(service: TaskWorkspaceService) {
+  ipcMain.handle('workspaces:git', (event, id: unknown, workspaceId: unknown, page: unknown) => {
+    if (page !== undefined && !isWorkspaceCommitPage(page)) return null;
+    return workspaceOperations.run(
+      'git',
+      id,
+      workspaceId,
+      () => isAuthorizedFrame(event),
+      (...args) => service.workspaceGit(...args, page)
     );
-  };
-  if (!current()) return null;
-  gitRead?.controller.abort();
-  gitRead = { id, workspaceId, controller };
-  try {
-    return await service.workspaceGit(project, workspace, current, controller.signal, page);
-  } catch {
-    // Keep remote errors and checkout paths out of IPC failures.
-    return null;
-  } finally {
-    if (gitRead?.controller === controller) gitRead = null;
-  }
+  });
+  ipcMain.handle('workspaces:cancel-git', (event, id: unknown, workspaceId: unknown) => {
+    if (isAuthorizedFrame(event)) workspaceOperations.cancel('git', id, workspaceId);
+  });
+  ipcMain.handle('workspaces:list-files', (event, target: unknown) => {
+    if (!isFileTarget(target)) return null;
+    return workspaceOperations.run(
+      'tree',
+      target.projectId,
+      target.workspaceId,
+      () => isAuthorizedFrame(event),
+      (...args) => service.workspaceFiles(...args),
+      target.scope
+    );
+  });
+  ipcMain.handle('workspaces:read-file', (event, target: unknown, path: unknown) => {
+    if (!isFileTarget(target)) return null;
+    return workspaceOperations.run(
+      'preview',
+      target.projectId,
+      target.workspaceId,
+      () => isAuthorizedFrame(event),
+      (...args) => service.workspaceFile(...args, path),
+      target.scope
+    );
+  });
+  ipcMain.handle('workspaces:save-file', async (event, target: unknown, edit: unknown) => {
+    if (!isFileTarget(target)) return { kind: 'invalid' };
+    const result = await workspaceOperations.run(
+      'save',
+      target.projectId,
+      target.workspaceId,
+      () => isAuthorizedFrame(event),
+      (...args) => service.saveWorkspaceFile(...args, edit),
+      target.scope
+    );
+    return result ?? { kind: 'unconfirmed' };
+  });
+  ipcMain.handle('workspaces:cancel-files', (event, target: unknown, kind: unknown) => {
+    if (isAuthorizedFrame(event) && isFileTarget(target) && (kind === 'tree' || kind === 'preview'))
+      workspaceOperations.cancel(kind, target.projectId, target.workspaceId, target.scope);
+  });
 }
 
 function registerCodeRules(history: TaskChatStore, workspaces: TaskWorkspaceService) {
@@ -1262,6 +1282,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
     const ok = store.delete(id);
     void relayManager.clearGomindAuth(id, undefined, previousOwner);
     gomindAuth.deleteProject(id);
+    snapshotCache?.deleteProject(id);
     relayManager.syncProjects(store.list());
     monitor.syncSchedules();
     gomindTasks.syncSchedules();
@@ -1311,20 +1332,7 @@ function registerIpcHandlers(history: TaskChatStore): void {
   ipcMain.handle('workspaces:end-task-chat', (event, id: unknown) => {
     if (isAuthorizedFrame(event)) taskChat.end(id);
   });
-  ipcMain.handle('workspaces:git', (event, id: unknown, workspaceId: unknown, page: unknown) =>
-    page === undefined || isWorkspaceCommitPage(page)
-      ? workspaceGit(taskWorkspaces, event, id, workspaceId, page)
-      : null
-  );
-  ipcMain.handle('workspaces:cancel-git', (event, id: unknown, workspaceId: unknown) => {
-    if (
-      isAuthorizedFrame(event) &&
-      gitRead &&
-      gitRead.id === id &&
-      gitRead.workspaceId === workspaceId
-    )
-      gitRead.controller.abort();
-  });
+  registerWorkspaceOperations(taskWorkspaces);
   ipcMain.handle('workspaces:create-for-task', (_event, request: TaskWorkspaceRequest) =>
     taskWorkspaces.create(request)
   );
@@ -2136,7 +2144,8 @@ function startApplication(): void {
     else app.quit();
   });
 
-  app.on('before-quit', stopServices);
+  // The user can still cancel quitting while a workspace file has edits.
+  app.on('will-quit', stopServices);
 }
 
 const relaunched = relaunchMacDevBundle({
