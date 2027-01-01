@@ -40,7 +40,9 @@ workflow**.
     the task ID in group 1, preserving case).
   - `fields:` Map `title`, `description`, `status`, `assignee`, `priority`,
     `labels`, `parent`, `prUrl`, `updatedAt`, `comments` (set unsupported
-    optional fields to `false`; add optional `label` to customize display names).
+    optional fields to `false`; add optional `label` to customize display names,
+    and optional `jsonPath` / `*JsonPath` when multiple fields live inside one
+    JSON fact predicate).
   - `statuses:` Group your collection's raw status names into `queued`,
     `active`, and `done`.
   - `statusLabels:` Optional display names for raw status values.

@@ -153,7 +153,7 @@ const WORKFLOW_FIELD_GUIDE = `Gomind tasks
 - gomind.entityType is the actual work item entity type used for recall. Determine it from the collection, independent of the collection name.
 - gomind.taskIdPattern is a case-insensitive JavaScript regex for work item subjects. Anchor it, capture the unique ID in group 1 and exclude unrelated entities. Preserve the captured spelling and case. Check it against several subjects when available. Use single quotes in YAML to preserve regex backslashes.
 
-Use the exact predicate names from the collection schema and sample facts. Set the entire field to false for unsupported description, assignee, priority, labels, prUrl, updatedAt, parent or comments mappings.
+Use the exact predicate names from the collection schema and sample facts. When multiple fields live inside one JSON object predicate, point each field to that predicate and add jsonPath (a dot-separated key path such as title, description, assignee, or updated_on, combined with locale when the nested value is a language map). Set the entire field to false for unsupported description, assignee, priority, labels, prUrl, updatedAt, parent or comments mappings.
 - gomind.fields.title.predicate identifies the task title.
 - gomind.fields.title.locale selects a language key in a JSON title. Omit for plain text.
 - gomind.fields.description.predicate identifies the task description shown in the workspace overview.
@@ -168,7 +168,7 @@ Use the exact predicate names from the collection schema and sample facts. Set t
 - gomind.fields.parent.predicate identifies the parent task link on a child or subtask entity.
 - gomind.fields.dependsOn.predicates lists predicates linking a task to prerequisite or blocking tasks. Use [] or false if unsupported.
 
-Comments are optional. Use comments: false unless the collection links to separate comment entities. Within a supported mapping, set missing backlink, author or creation predicates to false.
+Comments are optional. Use comments: false unless the collection links to separate comment entities. Within a supported mapping, set missing backlink, author or creation predicates to false. When comment body, author and created date are packed in one JSON predicate, point bodyPredicate, authorPredicate and createdAtPredicate to that predicate and set bodyJsonPath, authorJsonPath and createdAtJsonPath.
 - gomind.fields.comments.linkPredicate links a task to a comment subject.
 - gomind.fields.comments.backlinkPredicate links the comment back to its task.
 - gomind.fields.comments.subjectPattern builds new comment subjects from an ID placeholder and one {index} counter. Set null for read-only access unless that exact numbering convention is supported.

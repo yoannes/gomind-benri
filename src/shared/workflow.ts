@@ -160,6 +160,121 @@ export function formatLocalizedText(text: string, bilingualLocales?: string[]): 
   return JSON.stringify(obj);
 }
 
+const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function readJsonPath(raw: string, jsonPath: string): unknown {
+  let curr: unknown = parseJsonObject(raw);
+  if (!curr) return undefined;
+  for (const key of jsonPath.split('.')) {
+    if (!key || UNSAFE_JSON_KEYS.has(key)) return undefined;
+    if (!curr || typeof curr !== 'object' || Array.isArray(curr)) return undefined;
+    if (!Object.hasOwn(curr, key)) return undefined;
+    curr = (curr as Record<string, unknown>)[key];
+  }
+  return curr;
+}
+
+export function extractLocalizedFieldText(raw: string, jsonPath?: string, locale?: string): string {
+  if (!jsonPath) return extractLocalizedText(raw, locale);
+  const value = readJsonPath(raw, jsonPath);
+  if (typeof value === 'string') return extractLocalizedText(value, locale);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return extractLocalizedText(JSON.stringify(value), locale);
+  }
+  return '';
+}
+
+export function extractScalarFieldText(raw: string, jsonPath?: string): string | null {
+  if (!jsonPath) return raw.trim() || null;
+  const value = readJsonPath(raw, jsonPath);
+  if (typeof value === 'string') return value.trim() || null;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return null;
+}
+
+function splitLabelString(raw: string): string[] {
+  if (!raw.startsWith('[') || !raw.endsWith(']')) return raw.split(',');
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list)
+      ? list.filter((value): value is string => typeof value === 'string')
+      : [raw];
+  } catch {
+    return [raw];
+  }
+}
+
+export function extractListFieldValues(raw: string, jsonPath?: string): string[] {
+  const source = jsonPath ? readJsonPath(raw, jsonPath) : splitLabelString(raw.trim());
+  const list = Array.isArray(source)
+    ? source.filter((item): item is string => typeof item === 'string')
+    : typeof source === 'string'
+      ? splitLabelString(source.trim())
+      : [];
+  return list.map((item) => item.trim()).filter(Boolean);
+}
+
+export function setJsonPath(
+  target: Record<string, unknown>,
+  jsonPath: string,
+  value: unknown
+): boolean {
+  const parts = jsonPath.split('.');
+  if (parts.some((part) => !part || UNSAFE_JSON_KEYS.has(part))) return false;
+  let curr = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i];
+    const existing = Object.hasOwn(curr, key) ? curr[key] : undefined;
+    if (existing == null) {
+      const next: Record<string, unknown> = {};
+      curr[key] = next;
+      curr = next;
+    } else if (typeof existing === 'object' && !Array.isArray(existing)) {
+      curr = existing as Record<string, unknown>;
+    } else {
+      return false;
+    }
+  }
+  curr[parts[parts.length - 1]] = value;
+  return true;
+}
+
+export function updateJsonObjectField(
+  raw: string,
+  jsonPath: string,
+  value: unknown
+): string | null {
+  const obj = parseJsonObject(raw);
+  if (!obj || !setJsonPath(obj, jsonPath, value)) return null;
+  return JSON.stringify(obj);
+}
+
+export function formatLocalizedJsonValue(
+  text: string,
+  bilingualLocales?: string[]
+): string | Record<string, string> {
+  const cleaned = text.trim();
+  if (!bilingualLocales || bilingualLocales.length === 0) return cleaned;
+  const obj: Record<string, string> = {};
+  for (const loc of bilingualLocales) {
+    obj[loc] = cleaned;
+  }
+  return obj;
+}
+
 export function getTaskLifecycleBucket(
   status: string | null,
   config: WorkflowConfig

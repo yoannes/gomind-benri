@@ -545,4 +545,197 @@ workspaceLink:
     expect(stale.tasks).toEqual([]);
     expect(service.getSnapshot(project).tasks).toEqual([]);
   });
+
+  it('reads and updates multiple task and comment fields packed inside a shared JSON predicate', async () => {
+    const project: ProjectConfig = {
+      id: 'packed',
+      name: 'Packed',
+      connectionType: 'ssh',
+      serverAddress: 'example',
+      pollIntervalSec: 10,
+      createdAt: '',
+      updatedAt: '',
+      workflowYaml: `version: 1
+gomind:
+  collection: packed-tasks
+  entityType: task
+  taskIdPattern: '^task:(PK-\\d+)$'
+  fields:
+    title:
+      predicate: data
+      jsonPath: title
+      locale: en
+    description:
+      predicate: data
+      jsonPath: description
+      locale: en
+    status: status
+    assignee:
+      predicate: data
+      jsonPath: assignee
+    priority:
+      predicate: data
+      jsonPath: priority
+    labels:
+      predicate: data
+      jsonPath: labels
+    updatedAt:
+      predicate: data
+      jsonPath: updated_on
+    dependsOn: false
+    comments:
+      linkPredicate: comment
+      backlinkPredicate: task
+      subjectPattern: "comment:{id}-{index}"
+      bodyPredicate: data
+      bodyJsonPath: body
+      bodyLocale: en
+      bilingualLocales: [en]
+      authorPredicate: data
+      authorJsonPath: author
+      createdAtPredicate: data
+      createdAtJsonPath: created_on
+  statuses:
+    queued: [todo]
+    active: [in_progress]
+    review: [in_review]
+    done: [done]
+  writes:
+    changeStatusPredicate: false`,
+    };
+
+    const taskSubject = 'task:PK-111';
+    const existingComment = 'comment:PK-111-1';
+    const initialData = JSON.stringify({
+      title: { en: 'Countdown deadline', jp: 'カウントダウン' },
+      description: { en: 'Expose approval date.', jp: '承認日を返す' },
+      assignee: 'Sam',
+      priority: 'p2',
+      labels: ['Feature', 'creator'],
+      updated_on: '2026-01-01',
+    });
+    const packedRows = [
+      { subject: taskSubject, predicate: 'data', object: initialData, ref: 'ref-data' },
+      { subject: taskSubject, predicate: 'status', object: 'in_review', ref: 'ref-status' },
+      { subject: taskSubject, predicate: 'comment', object: existingComment, ref: 'ref-link' },
+      {
+        subject: existingComment,
+        predicate: 'data',
+        object: JSON.stringify({
+          author: 'Riley',
+          created_on: '2026-01-02',
+          body: { en: 'Looks good' },
+        }),
+        ref: 'ref-c1',
+      },
+    ];
+
+    const callTool = mock(async (_id: string, tool: string, args: Record<string, unknown>) => {
+      if (tool !== 'recall') return { parsed: { ok: true } };
+      const predList = Array.isArray(args.predicates)
+        ? (args.predicates as string[])
+        : typeof args.predicate === 'string'
+          ? [args.predicate]
+          : null;
+      const rows = packedRows.filter((row) => {
+        if (typeof args.query === 'string' && row.subject !== args.query) return false;
+        if (predList && !predList.includes(row.predicate)) return false;
+        return true;
+      });
+      return { parsed: { facts: rows } };
+    });
+
+    const auth = {
+      getStatus: () => ({ connected: true, user: { id: 'one', name: 'Sam' } }),
+      ensureUserInfo: async () => ({ id: 'one', name: 'Sam' }),
+      callTool,
+    };
+    const service = new GomindTasksService(
+      () => [project],
+      auth as unknown as GomindAuthService,
+      () => {}
+    );
+    service.setAutoRefresh(false);
+
+    const snap = await service.syncProject(project);
+    expect(callTool.mock.calls[0]?.[2]?.predicates).toEqual(['data', 'status']);
+    expect(snap.tasks[0]).toMatchObject({
+      id: 'PK-111',
+      title: 'Countdown deadline',
+      description: 'Expose approval date.',
+      status: 'in_review',
+      assignee: 'Sam',
+      priority: 'p2',
+      labels: ['Feature', 'creator'],
+      updatedAt: '2026-01-01',
+    });
+
+    const comments = await service.getTaskComments(project, 'PK-111');
+    expect(comments.ok).toBe(true);
+    expect(comments.comments[0]).toMatchObject({
+      subject: existingComment,
+      author: 'Riley',
+      createdAt: '2026-01-02',
+      body: 'Looks good',
+    });
+
+    const statusUpdate = await service.updateTaskStatus(project, {
+      projectId: project.id,
+      taskId: 'PK-111',
+      newStatus: 'done',
+    });
+    expect(statusUpdate.ok).toBe(true);
+    const updateCalls = callTool.mock.calls.filter(([, tool]) => tool === 'update');
+    expect(updateCalls).toHaveLength(2);
+    expect(updateCalls[0]?.[2]).toMatchObject({
+      subject: taskSubject,
+      predicate: 'status',
+      ref: 'ref-status',
+      new_object: 'done',
+    });
+    const patchedDataCall = updateCalls[1]?.[2] as Record<string, unknown>;
+    expect(patchedDataCall.predicate).toBe('data');
+    expect(patchedDataCall.if_object).toBe(initialData);
+    const patchedObj = JSON.parse(String(patchedDataCall.new_object)) as Record<string, unknown>;
+    expect(patchedObj.title).toEqual({ en: 'Countdown deadline', jp: 'カウントダウン' });
+    expect(patchedObj.assignee).toBe('Sam');
+    expect(patchedObj.updated_on).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    callTool.mockClear();
+    const added = await service.addTaskComment(project, {
+      projectId: project.id,
+      taskId: 'PK-111',
+      text: 'Verified locally',
+    });
+    expect(added.ok).toBe(true);
+    const rememberCalls = callTool.mock.calls
+      .filter(([, tool]) => tool === 'remember')
+      .map(([, , args]) => args);
+    const dataWrite = rememberCalls.find(
+      (args) => args.subject === 'comment:PK-111-2' && args.predicate === 'data'
+    );
+    expect(dataWrite).toBeDefined();
+    expect(JSON.parse(String(dataWrite?.object))).toMatchObject({
+      body: { en: 'Verified locally' },
+      author: 'Sam',
+    });
+    expect(rememberCalls).toContainEqual({
+      collection: 'packed-tasks',
+      subject: 'comment:PK-111-2',
+      predicate: 'task',
+      object: taskSubject,
+    });
+    expect(rememberCalls).toContainEqual({
+      collection: 'packed-tasks',
+      subject: taskSubject,
+      predicate: 'comment',
+      object: 'comment:PK-111-2',
+    });
+
+    expect(
+      parseWorkflowYaml(
+        'gomind:\n  collection: x\n  fields:\n    title: { predicate: data, jsonPath: "__proto__.polluted" }\n    status: status'
+      ).ok
+    ).toBe(false);
+  });
 });

@@ -39,14 +39,38 @@ function asStringList(val: unknown, fallback: string[]): string[] {
   return val.map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean);
 }
 
-function parseFieldMapping(raw: unknown, defaultPredicate: string): WorkflowFieldMapping {
+const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseJsonPath(raw: unknown, fieldPath: string): string | undefined {
+  if (raw == null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new WorkflowError(`${fieldPath} must be a dot-separated JSON key path.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parts = trimmed.split('.');
+  if (hasControlCharacters(trimmed) || parts.some((part) => !part || UNSAFE_JSON_KEYS.has(part))) {
+    throw new WorkflowError(`${fieldPath} must be a valid dot-separated JSON key path.`);
+  }
+  return trimmed;
+}
+
+function parseFieldMapping(
+  raw: unknown,
+  defaultPredicate: string,
+  fieldPath: string
+): WorkflowFieldMapping {
   if (typeof raw === 'string' && raw.trim()) {
     return { predicate: raw.trim() };
   }
   const obj = asRecord(raw);
   const predicate = asString(obj.predicate, defaultPredicate) || defaultPredicate;
-  const locale = asString(obj.locale) || asString(obj.jsonPath) || undefined;
-  return locale ? { predicate, locale } : { predicate };
+  const jsonPath = parseJsonPath(obj.jsonPath, `${fieldPath}.jsonPath`);
+  const locale = asString(obj.locale) || undefined;
+  const out: WorkflowFieldMapping = { predicate };
+  if (jsonPath) out.jsonPath = jsonPath;
+  if (locale) out.locale = locale;
+  return out;
 }
 
 function optionalPredicate(raw: unknown, fallback: string): string | null {
@@ -68,6 +92,14 @@ function checkFlags(options: Record<string, unknown>, section: string, keys: str
       throw new WorkflowError(`${section}.${key} must be true or false.`);
     }
   }
+}
+
+function optionalJsonPath(
+  predicate: string | null,
+  raw: unknown,
+  fieldPath: string
+): string | undefined {
+  return predicate ? parseJsonPath(raw, fieldPath) : undefined;
 }
 
 function parseCommentFields(
@@ -102,15 +134,28 @@ function parseCommentFields(
   }
   const bilingualLocales = asStringList(comments.bilingualLocales, []);
   if (!hasComments) return null;
+  const authorPredicate = optionalPredicate(comments.authorPredicate, 'author');
+  const createdAtPredicate = optionalPredicate(comments.createdAtPredicate, 'created_on');
   return {
     linkPredicate: asString(comments.linkPredicate, 'comment') || 'comment',
     backlinkPredicate: optionalPredicate(comments.backlinkPredicate, 'task'),
     subjectPattern,
     bodyPredicate: asString(comments.bodyPredicate, 'body') || 'body',
-    bodyLocale: asString(comments.bodyLocale) || asString(comments.bodyJsonPath) || undefined,
+    bodyJsonPath: parseJsonPath(comments.bodyJsonPath, 'gomind.fields.comments.bodyJsonPath'),
+    bodyLocale: asString(comments.bodyLocale) || undefined,
     bilingualLocales: bilingualLocales.length > 0 ? bilingualLocales : undefined,
-    authorPredicate: optionalPredicate(comments.authorPredicate, 'author'),
-    createdAtPredicate: optionalPredicate(comments.createdAtPredicate, 'created_on'),
+    authorPredicate,
+    authorJsonPath: optionalJsonPath(
+      authorPredicate,
+      comments.authorJsonPath,
+      'gomind.fields.comments.authorJsonPath'
+    ),
+    createdAtPredicate,
+    createdAtJsonPath: optionalJsonPath(
+      createdAtPredicate,
+      comments.createdAtJsonPath,
+      'gomind.fields.comments.createdAtJsonPath'
+    ),
   };
 }
 
@@ -181,12 +226,12 @@ function parseFields(gomind: Record<string, unknown>): WorkflowConfig['gomind'][
     const raw = fields[key];
     if (legacyFields) return { predicate: fallback };
     if (!raw || asRecord(raw).predicate === null) return null;
-    return parseFieldMapping(raw, fallback);
+    return parseFieldMapping(raw, fallback, `gomind.fields.${key}`);
   };
   const mappings: WorkflowConfig['gomind']['fields'] = {
-    title: parseFieldMapping(fields.title, 'title'),
+    title: parseFieldMapping(fields.title, 'title', 'gomind.fields.title'),
     description: optionalField('description'),
-    status: parseFieldMapping(fields.status, 'status'),
+    status: parseFieldMapping(fields.status, 'status', 'gomind.fields.status'),
     assignee: optionalField('assignee'),
     priority: optionalField('priority'),
     labels: optionalField('labels'),

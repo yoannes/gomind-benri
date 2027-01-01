@@ -226,6 +226,8 @@ export type WorkspaceGroupBy = 'attention' | 'assignee' | 'status' | 'none';
 
 export interface WorkflowFieldMapping {
   predicate: string;
+  /** Optional dot-separated path inside a JSON object fact (e.g., "title" or "title.en"). */
+  jsonPath?: string;
   locale?: string;
   label?: string;
 }
@@ -235,17 +237,20 @@ export interface WorkflowDependsOnMapping {
   label?: string;
 }
 
-interface WorkflowCommentsConfig {
+export interface WorkflowCommentsConfig {
   label?: string;
   linkPredicate: string;
   backlinkPredicate: string | null;
   /** A null pattern allows reading existing links without inventing new subjects. */
   subjectPattern: string | null;
   bodyPredicate: string;
+  bodyJsonPath?: string;
   bodyLocale?: string;
   bilingualLocales?: string[];
   authorPredicate: string | null;
+  authorJsonPath?: string;
   createdAtPredicate: string | null;
+  createdAtJsonPath?: string;
 }
 
 interface WorkflowWritesConfig {

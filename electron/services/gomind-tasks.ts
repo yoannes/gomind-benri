@@ -7,15 +7,20 @@ import type {
   ProjectTasksSnapshot,
   TaskCommentAddRequest,
   TaskStatusUpdateRequest,
+  WorkflowCommentsConfig,
   WorkflowConfig,
 } from '../../src/shared/types';
 import {
   chooseWorkflowYaml,
-  extractLocalizedText,
+  extractLocalizedFieldText,
+  extractScalarFieldText,
+  formatLocalizedJsonValue,
   formatLocalizedText,
   getTaskLifecycleBucket,
   matchTaskToWorkspace,
   parseWorkflowYaml,
+  setJsonPath,
+  updateJsonObjectField,
 } from '../../src/shared/workflow';
 import { type GomindAuthService, normalizeMcpUrl } from './gomind-auth';
 import type { SnapshotCache } from './snapshot-cache';
@@ -35,6 +40,69 @@ import { recallParentReferences } from './task-parent-references';
 import { readRepoWorkflow } from './workflow-file';
 
 export { buildTasksFromFactRows } from './task-facts';
+
+function parseCommentFacts(
+  facts: RecalledFactRow[],
+  cCfg: WorkflowCommentsConfig
+): { body: string; author: string | null; createdAt: string | null } {
+  let body = '';
+  let author: string | null = null;
+  let createdAt: string | null = null;
+  for (const f of facts) {
+    body =
+      (f.predicate === cCfg.bodyPredicate &&
+        extractLocalizedFieldText(f.object, cCfg.bodyJsonPath, cCfg.bodyLocale)) ||
+      body;
+    author =
+      (cCfg.authorPredicate &&
+        f.predicate === cCfg.authorPredicate &&
+        extractScalarFieldText(f.object, cCfg.authorJsonPath)) ||
+      author;
+    createdAt =
+      (cCfg.createdAtPredicate &&
+        f.predicate === cCfg.createdAtPredicate &&
+        extractScalarFieldText(f.object, cCfg.createdAtJsonPath)) ||
+      createdAt;
+  }
+  return { body, author, createdAt };
+}
+
+function buildCommentFactsToWrite(
+  cCfg: WorkflowCommentsConfig,
+  text: string,
+  author: string,
+  today: string,
+  taskSubject: string
+): Array<{ predicate: string; object: string }> {
+  const jsonPayloads = new Map<string, Record<string, unknown>>();
+  const plainFacts: Array<{ predicate: string; object: string }> = [];
+  const addField = (predicate: string | null, jsonPath: string | undefined, value: unknown) => {
+    if (!predicate) return;
+    if (jsonPath) {
+      const obj = jsonPayloads.get(predicate) ?? {};
+      setJsonPath(obj, jsonPath, value);
+      jsonPayloads.set(predicate, obj);
+    } else {
+      plainFacts.push({ predicate, object: String(value) });
+    }
+  };
+  addField(
+    cCfg.bodyPredicate,
+    cCfg.bodyJsonPath,
+    cCfg.bodyJsonPath
+      ? formatLocalizedJsonValue(text, cCfg.bilingualLocales)
+      : formatLocalizedText(text, cCfg.bilingualLocales)
+  );
+  addField(cCfg.authorPredicate, cCfg.authorJsonPath, author);
+  addField(cCfg.createdAtPredicate, cCfg.createdAtJsonPath, today);
+  if (cCfg.backlinkPredicate) {
+    plainFacts.push({ predicate: cCfg.backlinkPredicate, object: taskSubject });
+  }
+  for (const [predicate, obj] of jsonPayloads) {
+    plainFacts.push({ predicate, object: JSON.stringify(obj) });
+  }
+  return plainFacts;
+}
 
 function todayYyyyMmDd(): string {
   const d = new Date();
@@ -275,9 +343,12 @@ export class GomindTasksService {
       },
       project.gomind?.mcpUrl
     );
-    const status = normalizeRecalledFacts(parsed)
-      .find((fact) => fact.subject === task.subject && fact.predicate === predicate)
-      ?.object.trim();
+    const statusRow = normalizeRecalledFacts(parsed).find(
+      (fact) => fact.subject === task.subject && fact.predicate === predicate
+    );
+    const status = statusRow
+      ? extractScalarFieldText(statusRow.object, config.gomind.fields.status.jsonPath)
+      : null;
     if (!status || status !== task.status) {
       throw new Error(
         'The task status changed or could not be verified. Sync tasks and try again.'
@@ -890,18 +961,7 @@ export class GomindTasksService {
             project.gomind?.mcpUrl
           );
           const facts = normalizeRecalledFacts(res.parsed).filter((f) => f.subject === subj);
-          let body = '';
-          let author: string | null = null;
-          let createdAt: string | null = null;
-          for (const f of facts) {
-            if (f.predicate === cCfg.bodyPredicate) {
-              body = extractLocalizedText(f.object, cCfg.bodyLocale);
-            } else if (f.predicate === cCfg.authorPredicate) {
-              author = f.object.trim() || null;
-            } else if (f.predicate === cCfg.createdAtPredicate) {
-              createdAt = f.object.trim() || null;
-            }
-          }
+          const { body, author, createdAt } = parseCommentFacts(facts, cCfg);
           cache.set(subj, {
             subject: subj,
             index: sequence?.index(subj) ?? 0,
@@ -945,11 +1005,31 @@ export class GomindTasksService {
     subject: string,
     previous?: RecalledFactRow
   ) {
-    const predicate = config.gomind.fields.updatedAt?.predicate;
-    if (!predicate) return;
+    const mapping = config.gomind.fields.updatedAt;
+    if (!mapping) return;
     const today = todayYyyyMmDd();
+    if (mapping.jsonPath) {
+      if (!previous?.ref) return;
+      if (extractScalarFieldText(previous.object, mapping.jsonPath) === today) return;
+      const nextObject = updateJsonObjectField(previous.object, mapping.jsonPath, today);
+      if (!nextObject) return;
+      await this.gomindAuth.callTool(
+        project.id,
+        'update',
+        {
+          collection: config.gomind.collection,
+          subject,
+          predicate: mapping.predicate,
+          ref: previous.ref,
+          if_object: previous.object,
+          new_object: nextObject,
+        },
+        project.gomind?.mcpUrl
+      );
+      return;
+    }
     if (previous?.object.trim() === today) return;
-    const fact = { collection: config.gomind.collection, subject, predicate };
+    const fact = { collection: config.gomind.collection, subject, predicate: mapping.predicate };
     await this.gomindAuth.callTool(
       project.id,
       previous?.ref ? 'update' : 'remember',
@@ -966,6 +1046,58 @@ export class GomindTasksService {
     return author?.trim() || ownerAuthor || config.gomind.writes.defaultAuthor || 'Benri';
   }
 
+  private async writeStatusFact(
+    project: ProjectConfig,
+    config: WorkflowConfig,
+    taskSubject: string,
+    newStatus: string,
+    statusFact: RecalledFactRow | undefined,
+    sameJsonUpdate: boolean
+  ) {
+    const collection = config.gomind.collection;
+    const { predicate: statusPred, jsonPath: statusJsonPath } = config.gomind.fields.status;
+    if (statusJsonPath) {
+      if (!statusFact?.ref) {
+        throw new Error('Could not find the JSON task fact to update status.');
+      }
+      let nextObject = updateJsonObjectField(statusFact.object, statusJsonPath, newStatus);
+      const updatedJsonPath = sameJsonUpdate ? config.gomind.fields.updatedAt?.jsonPath : undefined;
+      if (nextObject && updatedJsonPath) {
+        nextObject =
+          updateJsonObjectField(nextObject, updatedJsonPath, todayYyyyMmDd()) ?? nextObject;
+      }
+      if (!nextObject) {
+        throw new Error('Task status fact is not a valid JSON object.');
+      }
+      await this.gomindAuth.callTool(
+        project.id,
+        'update',
+        {
+          subject: taskSubject,
+          predicate: statusPred,
+          ref: statusFact.ref,
+          if_object: statusFact.object,
+          new_object: nextObject,
+          collection,
+        },
+        project.gomind?.mcpUrl
+      );
+      return;
+    }
+    const tool = statusFact?.ref ? 'update' : 'remember';
+    const args = statusFact?.ref
+      ? {
+          subject: taskSubject,
+          predicate: statusPred,
+          ref: statusFact.ref,
+          if_object: statusFact.object,
+          new_object: newStatus,
+          collection,
+        }
+      : { subject: taskSubject, predicate: statusPred, object: newStatus, collection };
+    await this.gomindAuth.callTool(project.id, tool, args, project.gomind?.mcpUrl);
+  }
+
   private async writeStatus(
     project: ProjectConfig,
     config: WorkflowConfig,
@@ -977,14 +1109,18 @@ export class GomindTasksService {
   ) {
     const collection = config.gomind.collection;
     const statusPred = config.gomind.fields.status.predicate;
+    const statusJsonPath = config.gomind.fields.status.jsonPath;
     const updatedAtPred = config.gomind.fields.updatedAt?.predicate;
+    const recallPredicates = Array.from(
+      new Set(updatedAtPred ? [statusPred, updatedAtPred] : [statusPred])
+    );
     // Read the current facts for fresh refs and optimistic if_object locks.
     const freshRes = await this.gomindAuth.callTool(
       project.id,
       'recall',
       {
         query: taskSubject,
-        predicates: updatedAtPred ? [statusPred, updatedAtPred] : [statusPred],
+        predicates: recallPredicates,
         depth: 0,
         limit: 20,
         collection,
@@ -997,61 +1133,41 @@ export class GomindTasksService {
     );
     const statusFact = freshFacts.find((f) => f.predicate === statusPred);
     const updatedFact = freshFacts.find((f) => f.predicate === updatedAtPred);
-    const oldStatus = statusFact?.object.trim() ?? 'none';
+    const oldStatus =
+      (statusFact ? extractScalarFieldText(statusFact.object, statusJsonPath) : null) ?? 'none';
 
-    if (oldStatus !== newStatus) {
-      if (expected && (!statusFact?.ref || oldStatus !== expected.status)) {
-        throw new Error('The task status changed during workspace creation.');
-      }
-      if (statusFact?.ref) {
-        await this.gomindAuth.callTool(
-          project.id,
-          'update',
-          {
-            subject: taskSubject,
-            predicate: statusPred,
-            ref: statusFact.ref,
-            if_object: statusFact.object,
-            new_object: newStatus,
-            collection,
-          },
-          project.gomind?.mcpUrl
-        );
-      } else {
-        await this.gomindAuth.callTool(
-          project.id,
-          'remember',
-          {
-            subject: taskSubject,
-            predicate: statusPred,
-            object: newStatus,
-            collection,
-          },
-          project.gomind?.mcpUrl
-        );
-      }
+    if (oldStatus === newStatus) return;
+    if (expected && (!statusFact?.ref || oldStatus !== expected.status)) {
+      throw new Error('The task status changed during workspace creation.');
+    }
+    const sameJsonUpdate =
+      Boolean(statusJsonPath) &&
+      statusPred === updatedAtPred &&
+      Boolean(config.gomind.fields.updatedAt?.jsonPath);
+    await this.writeStatusFact(project, config, taskSubject, newStatus, statusFact, sameJsonUpdate);
 
-      const changePred = config.gomind.writes.changeStatusPredicate;
-      if (changePred) {
-        checkCurrent();
-        await this.gomindAuth.callTool(
-          project.id,
-          'remember',
-          {
-            subject: taskSubject,
-            predicate: changePred,
-            object: JSON.stringify({
-              from: oldStatus || 'none',
-              to: newStatus,
-              at: new Date().toISOString(),
-              by: author,
-            }),
-            collection,
-          },
-          project.gomind?.mcpUrl
-        );
-      }
+    const changePred = config.gomind.writes.changeStatusPredicate;
+    if (changePred) {
+      checkCurrent();
+      await this.gomindAuth.callTool(
+        project.id,
+        'remember',
+        {
+          subject: taskSubject,
+          predicate: changePred,
+          object: JSON.stringify({
+            from: oldStatus || 'none',
+            to: newStatus,
+            at: new Date().toISOString(),
+            by: author,
+          }),
+          collection,
+        },
+        project.gomind?.mcpUrl
+      );
+    }
 
+    if (!sameJsonUpdate) {
       checkCurrent();
       await this.writeUpdatedDate(project, config, taskSubject, updatedFact);
     }
@@ -1175,12 +1291,15 @@ export class GomindTasksService {
       const today = todayYyyyMmDd();
 
       // Determine next comment index k
+      const linkPredicates = Array.from(
+        new Set(updatedAtPred ? [cCfg.linkPredicate, updatedAtPred] : [cCfg.linkPredicate])
+      );
       const linksRes = await this.gomindAuth.callTool(
         project.id,
         'recall',
         {
           query: taskSubject,
-          predicates: updatedAtPred ? [cCfg.linkPredicate, updatedAtPred] : [cCfg.linkPredicate],
+          predicates: linkPredicates,
           sort_by: 'created_at',
           sort_order: 'desc',
           depth: 0,
@@ -1197,25 +1316,16 @@ export class GomindTasksService {
         .map((fact) => sequence.index(fact.object.trim()));
       const nextIdx = Math.max(0, ...indexes) + 1;
       const commentSubject = sequence.subject(nextIdx);
-      const formattedBody = formatLocalizedText(text, cCfg.bilingualLocales);
-
-      const commentFacts = [
-        { predicate: cCfg.bodyPredicate, object: formattedBody },
-        { predicate: cCfg.authorPredicate, object: author },
-        { predicate: cCfg.createdAtPredicate, object: today },
-        { predicate: cCfg.backlinkPredicate, object: taskSubject },
-      ];
+      const commentFacts = buildCommentFactsToWrite(cCfg, text, author, today, taskSubject);
       await Promise.all(
-        commentFacts
-          .filter((fact) => fact.predicate)
-          .map((fact) =>
-            this.gomindAuth.callTool(
-              project.id,
-              'remember',
-              { subject: commentSubject, ...fact, collection },
-              project.gomind?.mcpUrl
-            )
+        commentFacts.map((fact) =>
+          this.gomindAuth.callTool(
+            project.id,
+            'remember',
+            { subject: commentSubject, ...fact, collection },
+            project.gomind?.mcpUrl
           )
+        )
       );
       await this.gomindAuth.callTool(
         project.id,

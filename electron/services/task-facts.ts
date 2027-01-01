@@ -1,7 +1,9 @@
 import type { GomindTaskComment, GomindTaskInfo, WorkflowConfig } from '../../src/shared/types';
 import {
   expandPattern,
-  extractLocalizedText,
+  extractListFieldValues,
+  extractLocalizedFieldText,
+  extractScalarFieldText,
   extractTaskIdFromSubject,
   getTaskLifecycleBucket,
 } from '../../src/shared/workflow';
@@ -91,12 +93,12 @@ function collectParentId(
   taskId: string,
   config: WorkflowConfig
 ): string | undefined {
-  const predicate = config.gomind.fields.parent?.predicate;
-  if (!predicate) return undefined;
+  const parent = config.gomind.fields.parent;
+  if (!parent) return undefined;
   let parentId: string | undefined;
   for (const fact of facts) {
-    if (fact.predicate !== predicate) continue;
-    const trimmed = fact.object.trim();
+    if (fact.predicate !== parent.predicate) continue;
+    const trimmed = extractScalarFieldText(fact.object, parent.jsonPath);
     if (!trimmed) continue;
     const id = extractTaskIdFromSubject(trimmed, config) ?? trimmed;
     if (id.toLowerCase() !== taskId.toLowerCase()) parentId = id;
@@ -123,6 +125,72 @@ function collectDependsOn(
   return [...deps];
 }
 
+interface MutableTaskFields {
+  title: string;
+  description: string | undefined;
+  status: string | null;
+  assignee: string | null;
+  priority: string | null;
+  labelSet: Set<string>;
+  prUrl: string | null;
+  updatedAt: string | null;
+  links: Set<string>;
+}
+
+function applyTextFields(
+  fact: RecalledFactRow,
+  fields: WorkflowConfig['gomind']['fields'],
+  state: MutableTaskFields
+): void {
+  if (fact.predicate === fields.title.predicate) {
+    const next = extractLocalizedFieldText(fact.object, fields.title.jsonPath, fields.title.locale);
+    if (next) state.title = next;
+  }
+  if (fields.description && fact.predicate === fields.description.predicate) {
+    const next = extractLocalizedFieldText(
+      fact.object,
+      fields.description.jsonPath,
+      fields.description.locale
+    );
+    if (next) state.description = next;
+  }
+  if (fact.predicate === fields.status.predicate) {
+    const next = extractScalarFieldText(fact.object, fields.status.jsonPath);
+    if (next) state.status = next;
+  }
+  if (fields.assignee && fact.predicate === fields.assignee.predicate) {
+    const next = extractScalarFieldText(fact.object, fields.assignee.jsonPath);
+    if (next) state.assignee = next;
+  }
+}
+
+function readMappedScalar(
+  fact: RecalledFactRow,
+  mapping: { predicate: string; jsonPath?: string } | null
+): string | null {
+  if (!mapping || fact.predicate !== mapping.predicate) return null;
+  return extractScalarFieldText(fact.object, mapping.jsonPath);
+}
+
+function applyMetaFields(
+  fact: RecalledFactRow,
+  fields: WorkflowConfig['gomind']['fields'],
+  state: MutableTaskFields
+): void {
+  state.priority = readMappedScalar(fact, fields.priority) ?? state.priority;
+  state.prUrl = readMappedScalar(fact, fields.prUrl) ?? state.prUrl;
+  state.updatedAt = readMappedScalar(fact, fields.updatedAt) ?? state.updatedAt;
+  if (fields.labels && fact.predicate === fields.labels.predicate) {
+    for (const label of extractListFieldValues(fact.object, fields.labels.jsonPath)) {
+      state.labelSet.add(label);
+    }
+  }
+  if (fields.comments && fact.predicate === fields.comments.linkPredicate) {
+    const link = fact.object.trim();
+    if (link) state.links.add(link);
+  }
+}
+
 function taskFromFacts(
   taskId: string,
   subject: string,
@@ -131,55 +199,26 @@ function taskFromFacts(
   commentCache?: Map<string, GomindTaskComment>
 ): GomindTaskInfo {
   const fields = config.gomind.fields;
-  let title = taskId;
-  let description: string | undefined;
-  let status: string | null = null;
-  let assignee: string | null = null;
-  let priority: string | null = null;
-  const labelSet = new Set<string>();
-  let prUrl: string | null = null;
-  let updatedAt: string | null = null;
-  const links = new Set<string>();
+  const state: MutableTaskFields = {
+    title: taskId,
+    description: undefined,
+    status: null,
+    assignee: null,
+    priority: null,
+    labelSet: new Set<string>(),
+    prUrl: null,
+    updatedAt: null,
+    links: new Set<string>(),
+  };
 
   for (const f of facts) {
-    const value = f.object.trim() || null;
-    switch (f.predicate) {
-      case fields.title.predicate:
-        title = extractLocalizedText(f.object, fields.title.locale) || title;
-        break;
-      case fields.description?.predicate:
-        description = extractLocalizedText(f.object, fields.description?.locale) || undefined;
-        break;
-      case fields.status.predicate:
-        status = value;
-        break;
-      case fields.assignee?.predicate:
-        assignee = value;
-        break;
-      case fields.priority?.predicate:
-        priority = value;
-        break;
-      case fields.labels?.predicate:
-        for (const label of parseLabels(f.object.trim())
-          .map((s) => s.trim())
-          .filter(Boolean))
-          labelSet.add(label);
-        break;
-      case fields.prUrl?.predicate:
-        prUrl = value;
-        break;
-      case fields.updatedAt?.predicate:
-        updatedAt = value;
-        break;
-      case fields.comments?.linkPredicate:
-        if (value) links.add(value);
-        break;
-    }
+    applyTextFields(f, fields, state);
+    applyMetaFields(f, fields, state);
   }
-  const labels = [...labelSet];
+  const labels = [...state.labelSet];
   const parentId = collectParentId(facts, taskId, config);
   const dependsOn = collectDependsOn(facts, taskId, config);
-  const commentSubjects = [...links];
+  const commentSubjects = [...state.links];
   // Sync returns newest links first. The card shows the latest comment last.
   const sequence = commentSequence(fields.comments?.subjectPattern ?? null, taskId);
   commentSubjects.reverse();
@@ -189,15 +228,15 @@ function taskFromFacts(
   return {
     id: taskId,
     subject,
-    title,
-    description,
-    status,
-    lifecycle: getTaskLifecycleBucket(status, config),
-    assignee,
-    priority,
+    title: state.title,
+    description: state.description,
+    status: state.status,
+    lifecycle: getTaskLifecycleBucket(state.status, config),
+    assignee: state.assignee,
+    priority: state.priority,
     labels,
-    prUrl,
-    updatedAt,
+    prUrl: state.prUrl,
+    updatedAt: state.updatedAt,
     parentId,
     dependsOn,
     commentSubjects,
