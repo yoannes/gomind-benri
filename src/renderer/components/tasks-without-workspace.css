@@ -510,9 +510,11 @@
 
 .workspace-notices {
   position: fixed;
-  right: 20px;
-  bottom: 58px;
-  z-index: 10;
+  top: calc(anchor(--terminal-canvas top) + 16px);
+  right: calc(anchor(--workspace-chat left, 0px) + 20px);
+  left: 20px;
+  justify-self: end;
+  z-index: 13;
   display: grid;
   gap: 8px;
   max-width: 380px;
@@ -526,10 +528,9 @@
   gap: 9px;
   padding: 10px 12px;
   background: var(--bg-card);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-hover);
   border-radius: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 
@@ -541,10 +542,6 @@
 
 .workspace-notice[role="alert"] > svg {
   color: var(--amber);
-}
-
-.workspace-notice strong {
-  color: var(--text-primary);
 }
 
 .workspace-notice button {

@@ -249,6 +249,7 @@
 }
 
 .terminal-canvas {
+  anchor-name: --terminal-canvas;
   position: relative;
 }
 
@@ -308,18 +309,28 @@
   flex-wrap: wrap;
 }
 
+.terminal-canvas :is(.project-chat, .task-chat) {
+  anchor-name: --workspace-chat;
+}
+
+.terminal-canvas:has(> .task-chat-trigger, > .task-chat) {
+  --floating-chat-space: 80px;
+}
+
+.terminal-canvas:has(> .project-chat-trigger, > .project-chat) {
+  --floating-chat-space: 188px;
+}
+
 .terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)
-  .xterm-footer,
-.terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)
-  .terminal-input-bar {
-  padding-right: 188px;
+  :is(.xterm-footer, .terminal-input-bar) {
+  padding-right: var(--floating-chat-space);
 }
 
 .terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)
   > .terminal-page
   > .chat-panel
   > .chat-foot {
-  padding-right: max(var(--gutter), 188px);
+  padding-right: max(var(--gutter), var(--floating-chat-space));
 }
 
 .terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)

@@ -9,10 +9,14 @@
 
 .btn.task-chat-trigger {
   max-width: calc(100% - 44px);
-  padding: 10px 16px;
+  padding: 10px;
+  border-radius: 24px;
+}
+
+.btn.task-chat-trigger:has(> span) {
+  padding-inline: 16px;
   gap: 8px;
   font-weight: 600;
-  border-radius: 24px;
 }
 
 .task-chat-trigger > span {

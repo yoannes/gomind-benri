@@ -206,13 +206,14 @@ function TaskChatTrigger({
     <button
       type="button"
       className="btn btn-primary task-chat-trigger"
+      aria-label={workspaceId ? 'Ask agent' : undefined}
       aria-haspopup="dialog"
       ref={ref}
       onClick={onOpen}
       title={`Ask an agent about ${task.id}`}
     >
       {pending ? <LoaderCircle size={17} className="spin" /> : <MessageCircle size={17} />}
-      {workspaceId ? 'Ask agent' : <span>Task chat · {task.id}</span>}
+      {!workspaceId && <span>Task chat · {task.id}</span>}
     </button>
   );
 }
