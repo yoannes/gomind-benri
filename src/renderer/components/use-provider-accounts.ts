@@ -30,6 +30,16 @@ export function useProviderAccounts(
       [provider]: { id: account?.id ?? '', label: account?.label ?? '' },
     }));
   };
+  const clearAccounts = (providers: ProviderKind[]) => {
+    setSignedInId(null);
+    setAssigned((prev) => {
+      const next = { ...prev };
+      for (const provider of providers) {
+        next[provider] = { id: '', label: '' };
+      }
+      return next;
+    });
+  };
   const [relayProviders, setRelayProviders] = useState<Record<
     ProviderKind,
     ProviderCliInfo
@@ -166,6 +176,7 @@ export function useProviderAccounts(
     assigned,
     signedInId,
     assignAccount,
+    clearAccounts,
     setSignedInId,
     setLogin,
     handleDeleteRelayAccount,

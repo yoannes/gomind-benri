@@ -22,6 +22,7 @@ import {
   type TailscalePeer,
 } from '../../shared/types';
 import { useProjectFields } from './project-settings-fields';
+import { sameRelayAccountScope } from './relay-account-scope';
 import { useCodeRules } from './use-code-rules';
 import { useConnectionTest } from './use-connection-test';
 import { DEFAULT_GOMIND_URL, useGomindSettings, useWorkflowSettings } from './use-gomind-settings';
@@ -81,6 +82,17 @@ function sshConnection({
   };
 }
 
+function didAccountScopeChange(
+  initial: ProjectConfig | null,
+  connection: ReturnType<typeof sshConnection>,
+  sharedRelay: ProjectConfig['sharedRelay'],
+  repositoryPath: string
+): boolean {
+  return Boolean(
+    initial && !sameRelayAccountScope(initial, { ...connection, sharedRelay, repositoryPath })
+  );
+}
+
 export function useProjectSettings({
   initial,
   initialSection,
@@ -120,6 +132,12 @@ export function useProjectSettings({
     assigned,
     mountedRef,
   } = accounts;
+  const accountScopeChanged = didAccountScopeChange(
+    initial,
+    connection,
+    sharedRelay,
+    repositoryPath
+  );
   const workflow = useWorkflowSettings(initial, gomindCollection, assigned);
   const { workflowDrafting, workflowYaml } = workflow;
   const [section, selectSection] = useState<SettingsSection>(
@@ -201,7 +219,7 @@ export function useProjectSettings({
   }
 
   function accountFields() {
-    if (Boolean(initial?.sharedRelay) !== Boolean(sharedRelay)) return {};
+    if (accountScopeChanged) return {};
     const accountLabel = (provider: ProviderKind) => {
       const { id, label } = assigned[provider];
       if (!id) return undefined;
@@ -485,6 +503,7 @@ export function useProjectSettings({
     initial,
     relay: relayTargetChanged ? null : relay,
     relayTargetChanged,
+    accountScopeChanged,
     relayHeading,
     showRelay,
     dirty,

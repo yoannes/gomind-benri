@@ -1189,6 +1189,36 @@ tbody tr:hover {
   margin-top: -5px;
 }
 
+.provider-missing-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--amber-border);
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.provider-missing-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.account-remove-missing {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.provider-missing-alert-icon,
+.account-missing-icon {
+  flex-shrink: 0;
+  color: var(--amber);
+}
+
 .provider-card {
   display: flex;
   flex-direction: column;
@@ -1235,13 +1265,8 @@ tbody tr:hover {
 }
 
 .account-choice,
-label.account-row,
-.account-row:has(> .account-name) {
-  padding: 10px 12px;
-}
-
-.account-choice,
 label.account-row {
+  padding: 10px 12px;
   cursor: pointer;
 }
 
@@ -1254,10 +1279,30 @@ label.account-row {
   background: var(--bg-card-hover);
 }
 
-.account-row:has(> .account-selected),
 .account-row:has(input:checked) {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.account-row-missing,
+.account-row-unavailable {
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  gap: 10px;
+}
+
+.account-row-missing {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.account-row-missing:hover {
+  background: var(--amber-soft);
+}
+
+.account-missing-body {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .account-name {

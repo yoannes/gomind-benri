@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectFileError, ProjectStore } from '../electron/services/store';
+import { sameRelayAccountScope } from '../src/renderer/components/relay-account-scope';
 
 it('keeps the task workflow when saving another settings section and supports clearing it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'benri-settings-'));
@@ -80,4 +81,46 @@ it('only migrates checkout paths known to belong to the project server', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('detects when relay account scope changes across server, login, mode and shared repo', () => {
+  const personal = {
+    serverAddress: 'dev.example.test',
+    sshUser: 'alice',
+    sshPort: 22,
+    repositoryPath: '/srv/app',
+  };
+  const shared = {
+    ...personal,
+    sharedRelay: { gitName: 'Alice', gitEmail: 'alice@example.test', editor: '', timezone: '' },
+  };
+
+  expect(
+    sameRelayAccountScope(personal, {
+      serverAddress: ' DEV.EXAMPLE.TEST ',
+      sshUser: ' alice ',
+      sshPort: undefined,
+      repositoryPath: '/srv/other',
+    })
+  ).toBe(true);
+
+  expect(
+    sameRelayAccountScope(shared, {
+      ...shared,
+      repositoryPath: '/srv/app/',
+    })
+  ).toBe(true);
+
+  for (const changed of [
+    { ...personal, serverAddress: 'other.example.test' },
+    { ...personal, sshUser: 'bob' },
+    { ...personal, sshUser: undefined },
+    { ...personal, sshPort: 2222 },
+    { ...personal, sharedRelay: shared.sharedRelay },
+  ]) {
+    expect(sameRelayAccountScope(personal, changed)).toBe(false);
+  }
+
+  expect(sameRelayAccountScope(shared, { ...shared, repositoryPath: '/srv/other' })).toBe(false);
+  expect(sameRelayAccountScope(shared, personal)).toBe(false);
 });

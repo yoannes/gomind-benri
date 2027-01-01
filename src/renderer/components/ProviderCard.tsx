@@ -8,8 +8,9 @@ import {
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
-import { type ReactNode, useId, useState } from 'react';
+import { type ReactNode, useId, useRef, useState } from 'react';
 import {
   type ProviderCliInfo,
   type ProviderKind,
@@ -32,6 +33,64 @@ interface Props {
   children: ReactNode;
 }
 
+function MissingAccountRow({
+  name,
+  label,
+  loading,
+  serverChecked,
+  hasAlternatives,
+  busy,
+  onRemove,
+}: {
+  name: string;
+  label: string;
+  loading: boolean;
+  serverChecked: boolean;
+  hasAlternatives: boolean;
+  busy: boolean;
+  onRemove: () => void;
+}) {
+  if (loading) {
+    return (
+      <div className="account-row account-row-unavailable">
+        <span className="account-missing-body">
+          <span className="account-name">{label}</span>
+        </span>
+        <span className="account-status">Checking…</span>
+      </div>
+    );
+  }
+  const description = !serverChecked
+    ? 'Saved for this project. Server accounts are currently unavailable.'
+    : hasAlternatives
+      ? 'Not found on this server. Choose an account below or remove this selection.'
+      : 'Not found on this server. Remove this selection or add an account.';
+  return (
+    <div
+      className={`account-row ${serverChecked ? 'account-row-missing' : 'account-row-unavailable'}`}
+      role={serverChecked ? 'status' : undefined}
+    >
+      {serverChecked && (
+        <CircleAlert size={15} className="account-missing-icon" aria-hidden="true" />
+      )}
+      <span className="account-missing-body">
+        <span className="account-name">{label}</span>
+        <span className="account-description">{description}</span>
+      </span>
+      <button
+        type="button"
+        className="btn btn-sm account-remove-missing"
+        disabled={busy}
+        aria-label={`Remove missing ${name} account`}
+        onClick={onRemove}
+      >
+        <X size={13} aria-hidden="true" />
+        Remove
+      </button>
+    </div>
+  );
+}
+
 export function ProviderCard({
   provider,
   cli,
@@ -48,6 +107,7 @@ export function ProviderCard({
   const name = providerLabel(provider);
   const cliName = provider === 'antigravity' ? 'agy' : name;
   const groupId = useId();
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const [search, setSearch] = useState('');
   const searchable = accounts.length > 2;
   const query = searchable ? search.trim().toLowerCase() : '';
@@ -66,6 +126,15 @@ export function ProviderCard({
   const startLogin = (account?: RelayAccountInfo) => {
     setSearch('');
     onLogin(account);
+  };
+
+  const handleClearMissing = () => {
+    onSelect(null);
+    requestAnimationFrame(() => {
+      if (addButtonRef.current && !addButtonRef.current.disabled) {
+        addButtonRef.current.focus();
+      }
+    });
   };
 
   function emptyLabel() {
@@ -158,8 +227,19 @@ export function ProviderCard({
   function renderAccounts() {
     return (
       <>
-        {accounts.length === 0 && !missing ? (
-          !children && <p className="provider-empty">{emptyLabel()}</p>
+        {missing && (
+          <MissingAccountRow
+            name={name}
+            label={selected.label || selected.id}
+            loading={loading}
+            serverChecked={Boolean(cli)}
+            hasAlternatives={accounts.length > 0}
+            busy={busy}
+            onRemove={handleClearMissing}
+          />
+        )}
+        {accounts.length === 0 ? (
+          !missing && !children && <p className="provider-empty">{emptyLabel()}</p>
         ) : (
           <div
             className="account-list"
@@ -177,15 +257,6 @@ export function ProviderCard({
               No account
               {!selected.id && <Check size={14} color="var(--accent-hover)" />}
             </label>
-            {missing && (
-              <div className="account-row">
-                <span className="account-name">{selected.label || selected.id}</span>
-                {selectedMark}
-                <span className="account-status">
-                  {loading ? 'Checking…' : cli ? 'Not found on server' : 'Unavailable'}
-                </span>
-              </div>
-            )}
             {visible.map(renderAccount)}
             {query && visible.length === 0 && (
               <p className="provider-empty">No matching accounts.</p>
@@ -222,6 +293,7 @@ export function ProviderCard({
           </span>
         )}
         <button
+          ref={addButtonRef}
           type="button"
           className="btn btn-sm"
           aria-label={`Add ${name} account`}

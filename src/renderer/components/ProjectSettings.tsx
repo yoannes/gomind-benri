@@ -286,7 +286,7 @@ export function ProjectSettings(props: ProjectSettingsProps) {
                   <ArrowDown size={14} />
                 </button>
               )}
-              {section === 'providers' && initial && (
+              {section === 'providers' && initial && !settings.accountScopeChanged && (
                 <button
                   type="button"
                   className="btn btn-sm"
