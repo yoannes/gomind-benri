@@ -457,6 +457,7 @@ export function SharedRelaySettings({ settings }: SettingsProps) {
             </span>
           </span>
           <input
+            id="shared-relay-toggle"
             type="checkbox"
             role="switch"
             checked={!!sharedRelay}

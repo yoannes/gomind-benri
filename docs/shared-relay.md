@@ -125,6 +125,12 @@ The project host can connect each checkout to the Benri
 GitHub App. Teammates can then use the App through Benri without a GoMind
 account, a collection or a personal access token.
 
+If **Connect GitHub** is missing on a personal project, choose **Open Team
+access** in GitHub settings. Turn on **Share or join a Linux project**,
+review the checkout and Git identity, then save. You can leave **Teammates**
+empty to skip invitations. Existing members keep access. Switching relays
+clears the project's AI provider selections, so choose them again after saving.
+
 1. Check that the server has `/usr/bin/git` and `/usr/bin/curl`. The saved
    shared checkout needs one GitHub.com `origin`, such as
    `git@github.com:team/app.git`, `ssh://git@github.com/team/app.git` or

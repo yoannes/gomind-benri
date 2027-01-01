@@ -1,4 +1,4 @@
-import { ArrowLeft, GitBranch, RefreshCw } from 'lucide-react';
+import { ChevronRight, GitBranch, RefreshCw, Server, Users } from 'lucide-react';
 import { useState } from 'react';
 import type { GitHubStatus } from '../../shared/github';
 import { useGitHub } from './use-github';
@@ -26,7 +26,8 @@ function Administration({
 }) {
   const [level, setLevel] = useState(status.operations.length || 3);
   const canConnect = status.state === 'disconnected' || status.state === 'connected';
-  if (!status.admin) return <p>The shared server administrator manages this connection.</p>;
+  if (!status.admin)
+    return <span>Ask the project host to install or manage the Benri GitHub App.</span>;
   return (
     <>
       {canConnect && (
@@ -45,7 +46,15 @@ function Administration({
             ))}
           </select>
           <span className="field-hint">
-            Choose the access the team needs. Reconnecting revokes the previous grant first.
+            {status.id ? (
+              'Reconnecting revokes the previous grant first.'
+            ) : (
+              <>
+                Select <strong>Connect GitHub</strong>, then <strong>Install App first</strong> to
+                add this repository. If the App already has access, choose{' '}
+                <strong>Authorize</strong>.
+              </>
+            )}
           </span>
         </div>
       )}
@@ -173,8 +182,71 @@ function Connection({ id }: { id: string }) {
   );
 }
 
+function GitHubSetup({ settings }: SettingsProps) {
+  const { form, initial, serverAddress, setSection, sharedRelay, savedProviderAccount } = settings;
+  const needsServer = !serverAddress.trim();
+  const personal = initial && !initial.sharedRelay;
+
+  function openSetup() {
+    setSection(needsServer ? 'server' : 'project');
+    requestAnimationFrame(() => {
+      const target = form.current?.querySelector<HTMLInputElement>(
+        needsServer ? '#project-address' : '#shared-relay-toggle'
+      );
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'center' });
+    });
+  }
+
+  return (
+    <div className="settings-card">
+      <div className="field">
+        <strong>
+          {sharedRelay ? 'Save the shared project first' : 'Set up a shared Linux relay'}
+        </strong>
+        {needsServer ? (
+          <span>Choose a Linux server, then set up Team access under Project.</span>
+        ) : sharedRelay ? (
+          <span>
+            Review the checkout and your Git identity under Team access, then save your changes.
+          </span>
+        ) : (
+          <>
+            <span>
+              {personal && 'This project uses a personal relay. '}
+              Under Team access, turn on <strong>Share or join a Linux project</strong>. Confirm the
+              checkout has a GitHub origin, review your Git identity and save the project.
+            </span>
+            <span className="field-hint">
+              Leave Teammates empty to skip invitations. Existing members keep their access.
+            </span>
+          </>
+        )}
+        {personal && savedProviderAccount && (
+          <span className="field-hint">
+            Switching relays clears this project’s AI provider selections. Choose them again after
+            saving.
+          </span>
+        )}
+      </div>
+      <button type="button" className="btn btn-primary" onClick={openSetup}>
+        {needsServer ? <Server size={14} /> : <Users size={14} />}
+        {needsServer ? 'Choose server' : 'Open Team access'} <ChevronRight size={14} />
+      </button>
+      <div className="field">
+        <strong>Install the GitHub App</strong>
+        <span>
+          After saving, reopen GitHub settings as the project host. Select{' '}
+          <strong>Connect GitHub → Install App first</strong>, choose the repository on GitHub, then
+          return to Benri to authorize it.
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function GitHubSettings({ settings }: SettingsProps) {
-  const { initial, sharedRelay, changed, section, setSection } = settings;
+  const { initial, sharedRelay, changed, section } = settings;
   if (section !== 'github') return null;
   const ready =
     initial?.sharedRelay &&
@@ -191,15 +263,7 @@ export function GitHubSettings({ settings }: SettingsProps) {
       {ready ? (
         <Connection id={initial.id} key={initial.id} />
       ) : (
-        <div className="settings-card">
-          <p>
-            Save the project with a shared Linux relay and a GitHub origin, then reopen GitHub
-            settings.
-          </p>
-          <button className="btn" type="button" onClick={() => setSection('project')}>
-            <ArrowLeft size={14} /> Back to Project
-          </button>
-        </div>
+        <GitHubSetup settings={settings} />
       )}
     </section>
   );
