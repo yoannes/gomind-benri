@@ -20,6 +20,8 @@ pub(super) struct QueuedPrompt {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Images>,
+    #[serde(rename = "reasoningEffort", skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     ts: f64,
 }
 
@@ -67,6 +69,7 @@ impl<'a> Queue<'a> {
         &self,
         text: String,
         images: Option<Images>,
+        reasoning_effort: Option<String>,
         meta: &SessionMeta,
     ) -> Result<String, String> {
         if let Some(batch) = &images {
@@ -86,6 +89,7 @@ impl<'a> Queue<'a> {
         let item = QueuedPrompt {
             id: Some(id.clone()),
             images,
+            reasoning_effort,
             text,
             ts: unix_ts_secs(),
         };

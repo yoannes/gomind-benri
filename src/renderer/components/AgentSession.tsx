@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { BenriJob } from '../../shared/jobs';
 import type {
+  AgentChatStats,
   AgentState,
   AgentTranscriptEntry,
   ClaudeUsageLimit,
@@ -14,6 +15,7 @@ import { useInspectorStream } from './use-inspector-stream';
 
 interface LiveAgentMeta {
   state?: AgentState;
+  chat?: AgentChatStats | null;
   turnId?: string;
   usageLimit?: ClaudeUsageLimit | null;
   providerSessionId?: string | null;
@@ -26,6 +28,7 @@ function mergeLiveMeta(prev: LiveAgentMeta, ev: InspectorStreamEvent): LiveAgent
   return {
     state: ev.agentState ?? prev.state,
     turnId: ev.turnId,
+    chat: ev.chat !== undefined ? ev.chat : prev.chat,
     usageLimit: ev.claudeUsageLimit !== undefined ? ev.claudeUsageLimit : prev.usageLimit,
     providerSessionId:
       ev.providerSessionId !== undefined ? ev.providerSessionId : prev.providerSessionId,
@@ -103,6 +106,7 @@ export function AgentSession({
         actionsHost={actionsHost}
         state={meta.state ?? agent.state}
         turnId={meta.turnId}
+        chat={meta.chat}
         usageLimit={meta.usageLimit ?? null}
         providerSessionId={meta.providerSessionId ?? agent.providerSessionId}
         readOnly={agent.readOnly || meta.readOnly}

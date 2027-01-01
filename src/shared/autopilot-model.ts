@@ -21,8 +21,16 @@ export interface CodexModelChoice {
   defaultEffort?: ReasoningEffort;
 }
 
-export function providerEfforts(provider: ProviderKind): readonly ReasoningEffort[] {
-  return EFFORTS[provider];
+export function providerEfforts(
+  provider: ProviderKind,
+  model?: string,
+  choices?: readonly CodexModelChoice[] | null
+): readonly ReasoningEffort[] {
+  const levels: readonly ReasoningEffort[] = EFFORTS[provider];
+  if (provider !== 'codex' || !choices?.length) return levels;
+  if (model === undefined)
+    return levels.filter((level) => choices.some((item) => item.efforts.includes(level)));
+  return choices.find((item) => item.model === model)?.efforts ?? levels;
 }
 
 export function isReasoningEffort(

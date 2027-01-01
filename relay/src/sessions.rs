@@ -1,3 +1,4 @@
+mod chat;
 mod images;
 pub(crate) mod mcp_login;
 mod queue;
@@ -122,6 +123,8 @@ pub struct SessionMeta {
     pub last_reply: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rate_limit: Option<rate_limit::UsageLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chat: Option<chat::ChatTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autopilot: Option<AgentAutopilotTag>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1149,7 +1152,7 @@ fn configure_work_command(
 fn agent_command(
     bin_path: &str,
     spec: &AgentTurnSpec,
-    autopilot: Option<&AgentAutopilotTag>,
+    meta: &SessionMeta,
     cli_path: Option<&str>,
     gomind: Option<&GomindAgentMcp<'_>>,
     image_paths: &[PathBuf],
@@ -1158,17 +1161,25 @@ fn agent_command(
     let cwd = spec.exec_cwd.as_deref().unwrap_or(&spec.worktree_path);
     cmd.current_dir(cwd).env("PATH", augmented_path());
 
-    let defaults = ModelSettings::default();
-    let settings = autopilot.map_or(&defaults, |tag| &tag.settings);
+    let settings = meta
+        .autopilot
+        .as_ref()
+        .map(|tag| tag.settings.clone())
+        .unwrap_or_default()
+        .with_effort(
+            meta.chat
+                .as_ref()
+                .and_then(|turn| turn.reasoning_effort.as_deref()),
+        );
     // Codex accepts these options on the exec or exec resume subcommand.
     if spec.provider != "codex" {
         settings.apply(&spec.provider, &mut cmd)?;
     }
     let send_prompt_stdin = if spec.eval_only {
         cmd.env_remove(GOMIND_MCP_TOKEN_ENV);
-        configure_eval_command(&mut cmd, spec, settings)?
+        configure_eval_command(&mut cmd, spec, &settings)?
     } else {
-        configure_work_command(&mut cmd, spec, settings, cli_path, gomind, image_paths)?
+        configure_work_command(&mut cmd, spec, &settings, cli_path, gomind, image_paths)?
     };
     let autopilot_env = if spec.eval_only {
         Vec::new()
@@ -1230,6 +1241,9 @@ fn record_agent_output(
     pipe: impl Read,
 ) -> StreamParserState {
     let mut stream_state = StreamParserState::new(turn_id);
+    if let Some(chat) = &meta.chat {
+        stream_state.context.clone_from(&chat.context);
+    }
     let reader = BufReader::new(pipe);
     for line in reader.lines().map_while(Result::ok) {
         append_raw_line(dir, "stdout", &line);
@@ -1239,7 +1253,10 @@ fn record_agent_output(
                 defer_missing_conversation(&mut stream_state, &mut parsed, sid);
             }
         }
-        let mut meta_dirty = false;
+        let mut meta_dirty = meta
+            .chat
+            .as_mut()
+            .is_some_and(|chat| chat.update_context(&stream_state.context));
         if let Some(sid) = parsed.session_id {
             if meta.provider_session_id.as_deref() != Some(sid.as_str()) {
                 meta.provider_session_id = Some(sid);
@@ -1387,6 +1404,7 @@ fn finish_turn(
             meta.last_prompt = Some(next.text.clone());
             spec.prompt = next.text;
             spec.images = next.images;
+            chat::ChatTurn::start(meta, next.reasoning_effort, true);
             spec.resume_session_id.clone_from(&meta.provider_session_id);
             meta.turn_id = Some(random_hex(16));
             meta.updated_at = unix_ts_secs();
@@ -1565,7 +1583,7 @@ fn run_agent_worker(dir: &Path) {
         let (mut cmd, prompt_input) = match agent_command(
             &bin_path,
             &spec,
-            meta.autopilot.as_ref(),
+            &meta,
             cli_path.as_deref(),
             gomind_mcp.as_ref(),
             &image_paths,
@@ -2440,6 +2458,7 @@ pub(crate) fn spawn_agent_session(
         exit_code: None,
         last_prompt: has_prompt.then(|| prompt.clone()),
         last_reply: None,
+        chat: Some(chat::ChatTurn::default()),
         rate_limit: None,
         autopilot,
         project_chat,
@@ -2723,6 +2742,9 @@ fn try_missing_resume_handoff(
     spec.prompt = format_handoff_prompt(prior, &spec.prompt, false);
     spec.resume_session_id = None;
     meta.provider_session_id = None;
+    if let Some(chat) = &mut meta.chat {
+        chat.context = Default::default();
+    }
     meta.turn_id = Some(random_hex(16));
     meta.updated_at = unix_ts_secs();
     if spec.provider == "antigravity" {
@@ -2737,6 +2759,7 @@ fn try_missing_resume_handoff(
 }
 
 pub struct AgentSend {
+    pub reasoning_effort: Option<Value>,
     pub images: Option<Value>,
     pub owner_user_id: String,
     pub session_id: String,
@@ -2839,12 +2862,14 @@ pub(crate) fn continue_agent_session(
         gomind_mcp_url: meta.gomind_mcp_url.clone(),
         autopilot_env_repo: meta.autopilot_env_repo.clone(),
     };
+    chat::ChatTurn::start(&mut meta, None, spec.resume_session_id.is_some());
     clear_auto_recheck(&dir);
     launch_agent_turn(&dir, &mut meta, &spec, text, None)
 }
 
 pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request: AgentSend) {
     let AgentSend {
+        reasoning_effort,
         images,
         owner_user_id,
         session_id,
@@ -2869,7 +2894,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
             let Some(mut meta) = read_reconciled_meta(&dir) else {
                 return Err("Agent session not found on server.".to_string());
             };
-            if meta.kind != "agent" {
+            if meta.kind != "agent" || meta.id != session_id {
                 return Err("Target session is not an agent.".to_string());
             }
             if is_session_read_only_for(&meta, &owner_user_id) {
@@ -2881,6 +2906,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
 
             crate::shared::check_workspace(Path::new(&meta.worktree_path))?;
             crate::sandbox::check()?;
+            let effort = chat::parse_effort(reasoning_effort, &meta)?;
             let resolved_gomind_url = gomind_mcp_url
                 .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()))
                 .and_then(|u| crate::gomind::normalize_mcp_url(&u));
@@ -2897,7 +2923,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                     meta.provider.as_deref().unwrap_or_default(),
                 );
                 let batch = images::Images::parse(images, &meta, &account)?;
-                let id = queue.push(text, batch, &meta)?;
+                let id = queue.push(text, batch, effort, &meta)?;
                 persist_auto_recheck(&dir, recheck_spec.as_ref())?;
                 // A detached worker from before the update cannot echo IDs.
                 if meta.turn_id.is_none() {
@@ -2960,6 +2986,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                 autopilot_env_repo: meta.autopilot_env_repo.clone(),
             };
 
+            chat::ChatTurn::start(&mut meta, effort, spec.resume_session_id.is_some());
             meta.gomind_mcp_url = resolved_gomind_url;
             launch_agent_turn(
                 &dir,
@@ -3142,6 +3169,7 @@ pub fn handle_terminal_create(
                 exit_code: None,
                 last_prompt: None,
                 last_reply: None,
+                chat: None,
                 rate_limit: None,
                 autopilot: None,
                 project_chat: false,
@@ -3424,6 +3452,7 @@ pub fn start_benri_agent_sub(
             let auto_recheck = !read_only && is_auto_recheck_armed(&dir, &meta);
             let payload = json!({
                 "turnId": turn,
+                "chat": if read_only { None } else { meta.chat.as_ref() },
                 "rateLimit": rate_limit::snapshot(&meta, read_only),
                 "state": meta.state,
                 "providerSessionId": meta.provider_session_id,
@@ -3437,6 +3466,8 @@ pub fn start_benri_agent_sub(
                 send(&json!({
                     "type": "benri_agent_state",
                     "turnId": turn,
+                    "provider": meta.provider,
+                    "chat": payload["chat"],
                     "rateLimit": payload["rateLimit"],
                     "subId": sub_id,
                     "sessionId": session_id,
@@ -3809,6 +3840,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -3924,6 +3956,7 @@ mod tests {
                 exit_code: None,
                 last_prompt: None,
                 last_reply: Some("long final report".to_string()),
+                chat: None,
                 rate_limit: None,
                 autopilot: None,
                 project_chat: false,
@@ -4000,6 +4033,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -4157,6 +4191,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -4408,6 +4443,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -4495,6 +4531,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -4592,6 +4629,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -4715,6 +4753,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -4937,6 +4976,7 @@ mod tests {
             exit_code: None,
             last_prompt: Some("are we done here?".to_string()),
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -5162,6 +5202,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,
@@ -5208,6 +5249,7 @@ mod tests {
             exit_code: None,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,

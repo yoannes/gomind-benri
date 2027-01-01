@@ -18,6 +18,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
+import { isReasoningEffort } from '../src/shared/autopilot-model';
 import { validChatImages } from '../src/shared/chat-images';
 import { hasControlCharacters } from '../src/shared/control-characters';
 import { type StopJobRequest, validJobId } from '../src/shared/jobs';
@@ -38,6 +39,7 @@ import {
   type McpLoginRequest,
   type McpLoginResult,
   type McpRelayUpdateResult,
+  PROVIDER_KINDS,
   type ProjectChatStartRequest,
   type ProjectConfig,
   type ProjectInput,
@@ -425,6 +427,22 @@ function projectChat(projectId: string, sessionId: string) {
     );
     if (chat && !chat.readOnly && !chat.archived) return chat;
   }
+}
+
+function chatOptionsError({ projectId, sessionId, images, reasoningEffort }: AgentMessageRequest) {
+  if (!images && reasoningEffort === undefined) return null;
+  const chat = projectChat(projectId, sessionId);
+  if (chat?.source !== 'benri') return 'Reopen this chat before sending.';
+  if (reasoningEffort === undefined) return null;
+  const provider = PROVIDER_KINDS.find((kind) => kind === chat.agentType);
+  if (
+    !provider ||
+    (chat.autopilot && chat.autopilot.role !== 'step') ||
+    !isReasoningEffort(provider, reasoningEffort)
+  ) {
+    return 'Invalid reasoning effort for this chat.';
+  }
+  return null;
 }
 
 function isAuthorizedFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
@@ -1416,10 +1434,9 @@ function registerIpcHandlers(history: TaskChatStore): void {
     if (request.images !== undefined && !validChatImages(request.images)) {
       return { ok: false, error: 'Invalid or oversized image attachments.' };
     }
-    const current = () =>
-      store.get(project.id) === project &&
-      (!request.images || projectChat(project.id, request.sessionId)?.source === 'benri');
-    if (!current()) return { ok: false, error: 'Reopen this chat before sending images.' };
+    const optionError = chatOptionsError(request);
+    if (optionError) return { ok: false, error: optionError };
+    const current = () => store.get(project.id) === project && !chatOptionsError(request);
     const gomindMcp = await prepareProjectGomindMcp(project);
     const result = await relayManager.sendBenriAgentMessage(project, request, gomindMcp, current);
     if (result.ok) void monitor.pollProject(project, true).catch(() => {});

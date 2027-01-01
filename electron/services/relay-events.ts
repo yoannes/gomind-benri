@@ -20,6 +20,7 @@ import {
 } from '../../src/shared/autopilot-model';
 import type {
   AccountLoginEvent,
+  AgentChatStats,
   AgentInfo,
   AgentState,
   AgentTranscriptEntry,
@@ -513,6 +514,34 @@ function terminalDataEvent(msg: Message): InspectorStreamEvent {
   };
 }
 
+function tokenCount(value: unknown) {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 1_000_000_000
+    ? value
+    : undefined;
+}
+
+function chatStats({ chat, provider, readOnly }: Message): AgentChatStats | null {
+  if (
+    readOnly ||
+    !isAutopilotHarness(provider) ||
+    !chat ||
+    typeof chat !== 'object' ||
+    Array.isArray(chat)
+  )
+    return null;
+  const fields = chat as Message;
+  return {
+    ...relayModelSettings(fields, provider),
+    usedTokens: tokenCount(fields.usedTokens),
+    windowTokens: tokenCount(fields.windowTokens) || undefined,
+    estimated: fields.estimated === true,
+    turnInputTokens: tokenCount(fields.turnInputTokens),
+  };
+}
+
 function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
   const rawEntries = Array.isArray(msg.entries) ? msg.entries : [];
   const entries: AgentTranscriptEntry[] = rawEntries
@@ -532,6 +561,7 @@ function benriAgentStateEvent(msg: Message): InspectorStreamEvent {
     reset: true,
     entries,
     agentState: normalizeBenriAgentState(msg.state),
+    chat: chatStats(msg),
     claudeUsageLimit: agentUsageLimit(msg.rateLimit),
     turnId: isRelayMessageId(msg.turnId) ? msg.turnId : undefined,
     providerSessionId: stringField(msg.providerSessionId),

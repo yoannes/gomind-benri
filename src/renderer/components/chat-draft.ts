@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/react';
+import type { ReasoningEffort } from '../../shared/autopilot-model';
 import type { AgentMessageResult, AgentTranscriptEntry } from '../../shared/types';
 
 interface Outgoing {
@@ -12,6 +13,8 @@ interface Outgoing {
 }
 
 export interface ChatDraft {
+  /** Undefined follows the last turn. Null explicitly returns to the chat default. */
+  effort?: ReasoningEffort | null;
   text: string;
   doc?: JSONContent;
   sending?: string;
@@ -20,6 +23,7 @@ export interface ChatDraft {
 }
 
 export type ChatAction =
+  | { type: 'effort'; effort: ReasoningEffort | null }
   | { type: 'edit'; text: string; doc?: JSONContent }
   | { type: 'send'; id: string; text: string; entries: AgentTranscriptEntry[] }
   | { type: 'receipt'; id: string; result: AgentMessageResult }
@@ -64,11 +68,14 @@ function reconcile(draft: ChatDraft, entries: AgentTranscriptEntry[]): ChatDraft
 
 export function updateDraft(draft: ChatDraft, action: ChatAction): ChatDraft {
   switch (action.type) {
+    case 'effort':
+      return { ...draft, effort: action.effort };
     case 'edit':
       return { ...draft, text: action.text, doc: action.doc, error: undefined };
     case 'send': {
       const { id, text, entries } = action;
       return {
+        effort: draft.effort,
         text: '',
         doc: undefined,
         sending: id,
@@ -91,6 +98,7 @@ export function updateDraft(draft: ChatDraft, action: ChatAction): ChatDraft {
       if (!sent) return { ...draft, sending: undefined };
       if (!result.ok) {
         return {
+          effort: draft.effort,
           text: sent.text,
           doc: sent.draftDoc,
           error: result.error,
@@ -98,6 +106,7 @@ export function updateDraft(draft: ChatDraft, action: ChatAction): ChatDraft {
         };
       }
       return {
+        effort: draft.effort,
         text: '',
         doc: undefined,
         outgoing: draft.outgoing.map((item) =>

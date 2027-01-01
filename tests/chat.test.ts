@@ -93,6 +93,39 @@ describe('Agent activity in the transcript', () => {
   });
 });
 
+describe('Benri chat context', () => {
+  it('limits chat metadata to valid provider settings and bounded token counts', () => {
+    const event = {
+      type: 'benri_agent_state',
+      provider: 'antigravity',
+      chat: {
+        model: 'test-model',
+        reasoningEffort: 'high',
+        estimated: true,
+        usedTokens: 500,
+        windowTokens: 1000,
+        turnInputTokens: 5000,
+      },
+    };
+    expect(relayStreamEvent(event)?.chat).toEqual(event.chat);
+    expect(relayStreamEvent({ ...event, readOnly: true })?.chat).toBeNull();
+    expect(relayStreamEvent({ type: event.type })?.chat).toBeNull();
+    const invalid = relayStreamEvent({
+      ...event,
+      chat: {
+        model: 'bad id',
+        reasoningEffort: 'minimal',
+        estimated: 'yes',
+        usedTokens: -2,
+        windowTokens: 0,
+        turnInputTokens: 1e30,
+        extra: 'private',
+      },
+    })?.chat;
+    expect(invalid).toEqual({ estimated: false });
+  });
+});
+
 describe('Benri chat MCP status', () => {
   it('keeps valid servers from a /mcp turn and drops malformed ones', () => {
     const event = relayStreamEvent({

@@ -25,7 +25,7 @@ pub(super) struct StepModels {
     pub evaluator_settings: ModelSettings,
 }
 
-fn valid_model(id: &str) -> bool {
+pub(crate) fn valid_model(id: &str) -> bool {
     id.len() <= 128
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id
@@ -33,7 +33,10 @@ fn valid_model(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:/+[]-".contains(&b))
 }
 
-fn valid_effort(provider: &str, effort: &str) -> bool {
+pub(crate) fn valid_effort(provider: &str, effort: &str) -> bool {
+    if !matches!(provider, "codex" | "claude" | "antigravity") {
+        return false;
+    }
     match effort {
         "low" | "medium" | "high" | "xhigh" | "max" => true,
         "none" => matches!(provider, "codex" | "antigravity"),
@@ -43,6 +46,13 @@ fn valid_effort(provider: &str, effort: &str) -> bool {
 }
 
 impl ModelSettings {
+    pub(crate) fn with_effort(mut self, level: Option<&str>) -> Self {
+        if let Some(level) = level {
+            self.reasoning_effort = Some(level.to_owned());
+        }
+        self
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.model.is_none() && self.reasoning_effort.is_none()
     }

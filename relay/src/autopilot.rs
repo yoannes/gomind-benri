@@ -1456,6 +1456,7 @@ mod tests {
             exit_code: Some(0),
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: Some(crate::sessions::AgentAutopilotTag {
                 settings: Default::default(),

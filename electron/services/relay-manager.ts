@@ -258,6 +258,7 @@ const agentRequests = new Set([
 class ProjectRelayConnection {
   private supportsMcpLogin = false;
   private supportsChatImages = false;
+  private supportsChatEffort = false;
   private supportsMcpTerminal = false;
   private detachedPrompts = false;
   private autopilotModels = false;
@@ -398,6 +399,7 @@ class ProjectRelayConnection {
   private teardownProc(): void {
     this.supportsMcpLogin = false;
     this.supportsChatImages = false;
+    this.supportsChatEffort = false;
     this.agentRuntime = null;
     this.binary = null;
     this.sharedArtifact = null;
@@ -456,6 +458,9 @@ class ProjectRelayConnection {
       return Promise.reject(
         new Error(`Server relay is ${this.status.state} (wait for Relay to connect first).`)
       );
+    }
+    if (cmd.type === 'benri_agent_send' && cmd.reasoningEffort && !this.supportsChatEffort) {
+      return Promise.reject(new Error('Update the project relay or use default reasoning effort.'));
     }
     if (cmd.type === 'benri_agent_send' && cmd.images && !this.supportsChatImages) {
       return Promise.reject(new Error('Update the project relay before sending images.'));
@@ -892,6 +897,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.agentRuntime = this.resolveAgentRuntime(os, msg.agentSandbox);
     this.supportsMcpLogin = msg.mcpLogin === true;
     this.supportsChatImages = msg.chatImages === true;
+    this.supportsChatEffort = msg.chatEffort === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     this.detachedPrompts = msg.detachedPrompts === true;
     this.autopilotModels = msg.autopilotModels === true;
@@ -2047,7 +2053,7 @@ export class RelayManager {
 
   async sendBenriAgentMessage(
     project: ProjectConfig,
-    { sessionId, text, images, autoRecheck }: AgentMessageRequest,
+    { sessionId, text, images, autoRecheck, reasoningEffort }: AgentMessageRequest,
     gomindMcp: { url: string; token: string } | null | undefined,
     current: () => boolean
   ): Promise<AgentMessageResult> {
@@ -2074,6 +2080,7 @@ export class RelayManager {
           sessionId,
           text,
           images,
+          reasoningEffort,
           gomindMcp: gomindMcp ?? undefined,
           gomindMcpUrl: gomindMcp?.url,
           selectedAccounts: Object.keys(selectedAccounts).length ? selectedAccounts : undefined,

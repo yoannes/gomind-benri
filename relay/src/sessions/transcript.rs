@@ -16,6 +16,7 @@ pub(super) struct ParsedStreamChunk {
 }
 
 pub(super) struct StreamParserState {
+    pub(super) context: super::chat::Context,
     turn_id: u64,
     pub(super) emitted_assistant: bool,
     pub(super) emitted_system: bool,
@@ -36,6 +37,7 @@ pub(super) struct StreamParserState {
 impl StreamParserState {
     pub(super) fn new(turn_id: u64) -> Self {
         Self {
+            context: Default::default(),
             turn_id,
             emitted_assistant: false,
             emitted_system: false,
@@ -204,6 +206,7 @@ pub(super) fn parse_agent_stream_line_stateful(
         return out;
     };
 
+    state.context.update(provider, &v);
     out.session_id = state.session_id(provider, &v);
 
     // Antigravity (`agy --output-format stream-json`) uses top-level `"event": "init" | "step_update" | "result" | "error"`.

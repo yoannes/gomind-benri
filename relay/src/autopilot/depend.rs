@@ -427,6 +427,7 @@ mod tests {
             archived: false,
             last_prompt: None,
             last_reply: None,
+            chat: None,
             rate_limit: None,
             autopilot: None,
             project_chat: false,

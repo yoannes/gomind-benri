@@ -25,6 +25,7 @@ import {
   useState,
 } from 'react';
 import {
+  type AgentChatStats,
   type AgentInfo,
   type AgentState,
   type AgentTranscriptEntry,
@@ -94,6 +95,7 @@ function ActiveProjectChatBody({
   const [entries, setEntries] = useState<AgentTranscriptEntry[]>([]);
   const [agentLiveState, setAgentLiveState] = useState<AgentState | null>(null);
   const [turnId, setTurnId] = useState<string>();
+  const [chat, setChat] = useState<AgentChatStats | null>(null);
   const [usageLimit, setUsageLimit] = useState<ClaudeUsageLimit | null>(null);
   const [providerSessionId, setProviderSessionId] = useState<string | null>(null);
   const [agentReadOnly, setAgentReadOnly] = useState<boolean | undefined>(undefined);
@@ -127,6 +129,7 @@ function ActiveProjectChatBody({
       if (ev.agentState) updateAgentState(ev.agentState);
       if (ev.claudeUsageLimit !== undefined) setUsageLimit(ev.claudeUsageLimit);
       setTurnId(ev.turnId);
+      if (ev.chat !== undefined) setChat(ev.chat);
       if (ev.providerSessionId !== undefined) setProviderSessionId(ev.providerSessionId);
       if (typeof ev.readOnly === 'boolean') setAgentReadOnly(ev.readOnly);
       if (typeof ev.limited === 'boolean') setLimited(ev.limited);
@@ -155,6 +158,7 @@ function ActiveProjectChatBody({
             actionsHost={actionsHost}
             state={agentLiveState ?? agent.state}
             turnId={turnId}
+            chat={chat}
             usageLimit={usageLimit}
             providerSessionId={providerSessionId ?? agent.providerSessionId}
             readOnly={agent.readOnly || agentReadOnly}

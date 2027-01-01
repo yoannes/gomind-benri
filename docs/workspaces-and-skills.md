@@ -82,6 +82,22 @@ Benri keeps different chat scopes cleanly separated:
 | **Workspace Agent chat** (`Agent` / `+` tab) | One worktree | Remote relay (sandboxed on Linux) | Full coding agent working inside that worktree; supports follow-ups and **Steer** |
 | **Rule assistant** (`Project settings → Code Rules`) | Project code rules | Remote relay (read-only) | Inspects stack manifests and drafts Markdown rules with official links |
 
+## Reasoning effort and context
+
+In a workspace agent chat or an open Project chat, click the provider or
+model name beside **Send** to choose a reasoning effort. The choice applies
+to your next message in that chat. You can change it while the agent is
+working. Queued messages keep the effort selected when you sent them, even
+if you use **Steer**. Choose **Default** to follow the provider or Autopilot
+step settings. Changing chat effort leaves the flow and account settings intact.
+
+Click the ring beside the effort menu to see the latest context usage and
+window size. Benri shows a percentage when the provider reports both values.
+**≈** marks an estimate. If the provider omits usage, Benri estimates tokens
+from visible chat text only. Tool output, images and context compaction can
+change the actual count. The input total for a whole turn can include several
+calls and appears separately when available.
+
 ## Running repository skills
 
 Benri reads skills from `.agents/skills/<name>/SKILL.md` in the repository on

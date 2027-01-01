@@ -25,7 +25,7 @@ import type {
   AutopilotStartRequest,
   AutopilotStartResult,
 } from './autopilot';
-import type { CodexModelChoice } from './autopilot-model';
+import type { CodexModelChoice, ReasoningEffort } from './autopilot-model';
 import type { CodeRule, RuleLibrary, RuleMatches, RuleQuestion, RuleResult } from './code-rules';
 import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
 import type { BenriJob, StopJobRequest, StopJobResult } from './jobs';
@@ -860,7 +860,19 @@ export interface AgentQuestion {
   options: { label: string; description?: string }[];
 }
 
+export interface AgentChatStats {
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  usedTokens?: number;
+  windowTokens?: number;
+  estimated?: boolean;
+  /** Aggregate input across calls, distinct from the current context. */
+  turnInputTokens?: number;
+}
+
 export interface AgentMessageRequest {
+  /** Omit to follow the flow or provider default for this message. */
+  reasoningEffort?: ReasoningEffort;
   /** Normalized PNG/JPEG data URLs in the order of the inline image references. */
   images?: string[];
   projectId: string;
@@ -936,6 +948,7 @@ export interface InspectorStreamEvent {
   entries?: AgentTranscriptEntry[];
   terminalStatus?: TerminalStatus;
   agentState?: AgentState;
+  chat?: AgentChatStats | null;
   claudeUsageLimit?: ClaudeUsageLimit | null;
   /** Present only for a running, writable Benri turn that can be resumed. */
   turnId?: string;

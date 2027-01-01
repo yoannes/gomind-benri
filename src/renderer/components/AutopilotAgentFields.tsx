@@ -28,18 +28,6 @@ function modelOptions(provider: ProviderKind, codex: Props['codexModels']): stri
   return [];
 }
 
-function effortOptions(
-  harness: ProviderKind,
-  model: string | undefined,
-  choices: Props['codexModels']
-) {
-  const levels = providerEfforts(harness);
-  if (!choices?.length) return levels;
-  if (model === undefined)
-    return levels.filter((level) => choices.some((item) => item.efforts.includes(level)));
-  return choices.find((item) => item.model === model)?.efforts ?? levels;
-}
-
 function codexHint(
   { model, reasoningEffort }: AutopilotAgentConfig,
   codex: Props['codexModels']
@@ -134,7 +122,7 @@ export function AutopilotAgentFields({
   const options = modelOptions(harness, codexModels);
   const custom = manual || (model !== undefined && !options.includes(model));
   const choices = harness === 'codex' ? codexModels : null;
-  const levels = effortOptions(harness, model, choices);
+  const levels = providerEfforts(harness, model, choices);
   const unavailable = reasoningEffort && !levels.includes(reasoningEffort);
 
   useEffect(() => {
@@ -143,7 +131,7 @@ export function AutopilotAgentFields({
 
   function selectModel(value: string) {
     const next = value === ':manual' ? '' : value || undefined;
-    const supported = effortOptions(harness, next, choices);
+    const supported = providerEfforts(harness, next, choices);
     setManual(value === ':manual');
     onChange({
       harness,

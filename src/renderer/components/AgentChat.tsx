@@ -15,6 +15,7 @@ import {
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  type AgentChatStats,
   type AgentInfo,
   type AgentState,
   type AgentTranscriptEntry,
@@ -27,6 +28,7 @@ import type { AccountLoginTarget } from './AccountLoginForm';
 import { AccountLoginModal } from './AccountLoginModal';
 import { ChatComposerEditor, type ChatComposerHandle } from './ChatComposerEditor';
 import { useChatImages } from './ChatImages';
+import { ChatReasoning } from './ChatReasoning';
 import { ChatRequests } from './ChatRequests';
 import { ChatSelectionQuote } from './ChatSelectionQuote';
 import { ChatTranscript } from './ChatTranscript';
@@ -52,6 +54,7 @@ interface Props {
   actionsHost: HTMLElement | null;
   state: AgentState;
   turnId?: string;
+  chat?: AgentChatStats | null;
   usageLimit?: ClaudeUsageLimit | null;
   providerSessionId?: string | null;
   readOnly?: boolean;
@@ -112,10 +115,24 @@ function mcpTarget(agent: AgentInfo, available: boolean) {
     : null;
 }
 
-function canAttachImages(agent: AgentInfo, writable: boolean) {
+function canCustomizeTurn(agent: AgentInfo, writable: boolean) {
   return (
-    writable && agent.source === 'benri' && !agent.archived && agent.autopilot?.role !== 'evaluator'
+    writable &&
+    agent.source === 'benri' &&
+    !agent.archived &&
+    (!agent.autopilot || agent.autopilot.role === 'step')
   );
+}
+
+function chatReasoning(
+  enabled: boolean,
+  provider: ProviderKind | undefined,
+  draft: ChatDraft,
+  chat: Props['chat']
+) {
+  if (!enabled || !provider) return { effortProvider: undefined, effort: null };
+  const effort = draft.effort === undefined ? (chat?.reasoningEffort ?? null) : draft.effort;
+  return { effortProvider: provider, effort };
 }
 
 function providerName(provider: string | undefined) {
@@ -191,6 +208,7 @@ export function AgentChat({
   actionsHost,
   state,
   turnId,
+  chat,
   usageLimit,
   providerSessionId,
   readOnly,
@@ -250,8 +268,9 @@ export function AgentChat({
     (working || Boolean(resumeId) || agent.source === 'benri');
   const connected = active && writable && !error && live && !loading;
   const images = useMemo(() => draftImages(draft.doc), [draft.doc]);
-  const acceptsImages = canAttachImages(agent, writable);
-  const attachments = useChatImages(input, images, acceptsImages, active, !!draft.sending);
+  const customizable = canCustomizeTurn(agent, writable);
+  const { effortProvider, effort } = chatReasoning(customizable, providerKind, draft, chat);
+  const attachments = useChatImages(input, images, customizable, active, !!draft.sending);
   const ready =
     connected && !draft.sending && !turn.busy && attachments.ready && !!draft.text.trim();
   const mcp = useMemo(
@@ -286,6 +305,7 @@ export function AgentChat({
         sessionId,
         text,
         ...(images.length ? { images: images.map((image) => image.src) } : {}),
+        reasoningEffort: effort ?? undefined,
         ...(requestAutoRecheck ? { autoRecheck: true } : {}),
       });
       if (requestAutoRecheck && result.ok && result.autoRecheck === false) {
@@ -401,9 +421,10 @@ export function AgentChat({
   function renderDelivery() {
     return (
       <span className="chat-state">
-        {name}
-        {waitingForRetry ? ' · Waiting to retry' : stateLabels[state] && ` · ${stateLabels[state]}`}
-        {workingSuffix(working, autoRecheckArmed)}
+        {[!effortProvider && name, waitingForRetry ? 'Waiting to retry' : stateLabels[state]]
+          .filter(Boolean)
+          .join(' · ')}
+        <span className="chat-state-extra">{workingSuffix(working, autoRecheckArmed)}</span>
       </span>
     );
   }
@@ -428,25 +449,42 @@ export function AgentChat({
           />
         )}
         {renderMcpPanel()}
-        <DictationButton
-          active={active}
-          disabled={!connected || Boolean(draft.sending)}
-          onTranscript={insertDictation}
-          onError={setVoiceError}
-        />
-        <button
-          type="submit"
-          className="chat-send"
-          aria-label={actionLabel}
-          title={`${actionLabel} (Enter)`}
-          disabled={!ready}
-        >
-          {draft.sending ? (
-            <LoaderCircle size={17} className="spin" />
-          ) : (
-            <ArrowUp size={18} strokeWidth={2.4} />
+        <div className="chat-send-controls">
+          {active && effortProvider && (
+            <ChatReasoning
+              key={JSON.stringify([projectId, sessionId, accountId, effortProvider])}
+              projectId={projectId}
+              provider={effortProvider}
+              chat={chat}
+              entries={history}
+              effort={effort}
+              disabled={sending || !connected}
+              onChange={(level) => {
+                onDraft({ type: 'effort', effort: level });
+                input.current?.focus();
+              }}
+            />
           )}
-        </button>
+          <DictationButton
+            active={active}
+            disabled={!connected || Boolean(draft.sending)}
+            onTranscript={insertDictation}
+            onError={setVoiceError}
+          />
+          <button
+            type="submit"
+            className="chat-send"
+            aria-label={actionLabel}
+            title={`${actionLabel} (Enter)`}
+            disabled={!ready}
+          >
+            {draft.sending ? (
+              <LoaderCircle size={17} className="spin" />
+            ) : (
+              <ArrowUp size={18} strokeWidth={2.4} />
+            )}
+          </button>
+        </div>
       </div>
     );
   }
