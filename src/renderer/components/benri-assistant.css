@@ -106,10 +106,11 @@
 }
 
 .assistant-chat-log {
+  --chat-inset-top: 14px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px;
+  padding: var(--chat-inset-top) 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;

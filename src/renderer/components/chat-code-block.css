@@ -1,0 +1,112 @@
+.chat-code-block {
+  overflow: clip;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.chat-code-block:not(:last-child) {
+  margin-bottom: 10px;
+}
+
+:where(.chat-log, .assistant-chat-log) .chat-code-bar {
+  position: sticky;
+  /* Chromium sticks to the padded content edge. Pin to the top of the chat instead. */
+  top: calc(-1 * var(--chat-inset-top));
+}
+
+.chat-code-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px 5px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font: 500 12px / 1.5 var(--font-sans);
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+
+.chat-code-bar > span {
+  margin-right: auto;
+}
+
+.chat-code-bar .chat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.chat-code-bar .chat-icon:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-code-bar .chat-icon:enabled:hover {
+  background: var(--gray-soft);
+  color: var(--text-primary);
+}
+
+.chat-code-bar .chat-icon:enabled[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.chat-code-body {
+  display: flex;
+  font: 12.5px / 1.6 var(--font-mono);
+}
+
+.chat-code-lines {
+  flex: none;
+  margin: 12px 0;
+  padding: 0 12px;
+  border-right: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  text-align: right;
+  white-space: pre;
+  user-select: none;
+}
+
+.chat-code-body pre {
+  flex: 1;
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  tab-size: 4;
+  font: inherit;
+}
+
+.chat-code-block code {
+  font: inherit;
+}
+
+.chat-code-block :is([data-token="type"], [data-token="attribute"], [data-token="variable"]) {
+  color: var(--accent-text);
+}
+
+.chat-code-block :is([data-token="keyword"], [data-token="tag"], [data-token="metatag"]) {
+  color: var(--purple);
+}
+
+.chat-code-block :is([data-token="string"], [data-token="regexp"]) {
+  color: var(--green);
+}
+
+.chat-code-block :is([data-token="number"], [data-token="constant"], [data-token="function"]) {
+  color: var(--amber);
+}
+
+.chat-code-block [data-token="comment"] {
+  color: var(--text-muted);
+}

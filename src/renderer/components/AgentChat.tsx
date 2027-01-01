@@ -29,8 +29,9 @@ import { ChatComposerEditor, type ChatComposerHandle } from './ChatComposerEdito
 import { useChatImages } from './ChatImages';
 import { ChatRequests } from './ChatRequests';
 import { ChatSelectionQuote } from './ChatSelectionQuote';
-import { ChatTranscript, CopyButton } from './ChatTranscript';
+import { ChatTranscript } from './ChatTranscript';
 import { ClaudeLimitNotice } from './ClaudeLimitNotice';
+import { CopyButton } from './CopyButton';
 import { type ChatAction, type ChatDraft, emptyDraft } from './chat-draft';
 import { draftImages } from './chat-image-node';
 import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';

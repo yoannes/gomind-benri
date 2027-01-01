@@ -106,7 +106,8 @@
 
 .task-chat-intro,
 .task-chat .task-chat-log {
-  padding: 16px;
+  --chat-inset-top: 16px;
+  padding: var(--chat-inset-top);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

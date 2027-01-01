@@ -4,6 +4,7 @@ import { createContext, type MouseEvent, type ReactNode, useContext, useState } 
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { hasControlCharacters } from '../../shared/control-characters';
+import { ChatCodeBlock } from './ChatCodeBlock';
 
 function isWebUrl(value: string) {
   return (
@@ -50,7 +51,7 @@ function ChatLink({ href, children }: { href: string; children: ReactNode }) {
 
 // GFM skips inline code. Keep code literal inside blocks and existing links,
 // including when a link label contains nested formatting.
-const LiteralCode = createContext(false);
+const CodeContext = createContext<'inline' | 'link' | 'block'>('inline');
 
 const LocalLinkHandler = createContext<((href: string) => void) | null>(null);
 
@@ -82,7 +83,7 @@ const markdownComponents: Components = {
   a: function Anchor({ href, children }) {
     const onLocalLink = useContext(LocalLinkHandler);
     return (
-      <LiteralCode value>
+      <CodeContext value="link">
         {href && isWebUrl(href) ? (
           <ChatLink href={href}>{children}</ChatLink>
         ) : href && onLocalLink ? (
@@ -92,19 +93,20 @@ const markdownComponents: Components = {
         ) : (
           <span>{children}</span>
         )}
-      </LiteralCode>
+      </CodeContext>
     );
   },
-  pre: ({ children }) => (
-    <pre>
-      <LiteralCode value>{children}</LiteralCode>
-    </pre>
-  ),
+  pre: ({ children }) => <CodeContext value="block">{children}</CodeContext>,
   code: function Code({ children, className }) {
-    const literal = useContext(LiteralCode);
+    const context = useContext(CodeContext);
+    if (context === 'block') {
+      // Markdown adds one newline after nonempty blocks. Keep any intentional blank lines.
+      const text = typeof children === 'string' ? children.replace(/\n$/, '') : '';
+      return <ChatCodeBlock text={text} className={className} />;
+    }
     return (
       <code className={className}>
-        {!literal && typeof children === 'string' && isWebUrl(children) ? (
+        {context === 'inline' && typeof children === 'string' && isWebUrl(children) ? (
           <ChatLink href={children}>{children}</ChatLink>
         ) : (
           children

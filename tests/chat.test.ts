@@ -9,6 +9,7 @@ import { relayStreamEvent } from '../electron/services/relay-events';
 import { mergeSessions } from '../electron/services/session-merge';
 import { needsAccountSignIn, pickSignInTarget } from '../src/renderer/account-auth';
 import { chatTurns } from '../src/renderer/components/chat-activity';
+import { codeLanguage } from '../src/renderer/components/chat-code-language';
 import { emptyDraft, updateDraft } from '../src/renderer/components/chat-draft';
 import {
   quoteTextToNode,
@@ -197,6 +198,25 @@ describe('Claude MCP browser authorization', () => {
 });
 
 describe('rich chat markdown & drafts', () => {
+  it('prefers explicit fence languages over the contents of the block', () => {
+    const yaml = 'version: 1\nproject:\n  name: demo';
+    expect(codeLanguage('language-yml', yaml)).toBe('yml');
+    expect(codeLanguage('language-c++', yaml)).toBe('c++');
+    expect(codeLanguage('language-C#', yaml)).toBe('C#');
+    expect(codeLanguage('language-Text', yaml)).toBe('');
+    expect(codeLanguage('language-<invalid>', yaml)).toBe('');
+  });
+
+  it('recognizes untagged snippets and leaves ambiguous output alone', () => {
+    expect(codeLanguage(undefined, 'version: 1\nproject:\n  name: demo')).toBe('yaml');
+    expect(codeLanguage(undefined, '  {"count": 4}')).toBe('json');
+    expect(codeLanguage(undefined, 'const ready: boolean = true;')).toBe('typescript');
+    expect(codeLanguage(undefined, 'def run():\n    pass')).toBe('python');
+    expect(codeLanguage(undefined, 'Status: ready')).toBe('');
+    expect(codeLanguage(undefined, 'https://example.test')).toBe('');
+    expect(codeLanguage(undefined, '')).toBe('');
+  });
+
   it('sends numbered image references in Markdown without embedding image data', () => {
     const image = (number: number) => ({
       type: 'chatImage',

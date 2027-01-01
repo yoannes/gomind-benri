@@ -46,7 +46,6 @@
   flex: none;
   width: 25px;
   height: 25px;
-  opacity: 0;
   color: var(--text-secondary);
 }
 
@@ -57,10 +56,11 @@
 }
 
 .chat-scroll {
+  --chat-inset-top: 22px;
   height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 22px var(--gutter) 24px;
+  padding: var(--chat-inset-top) var(--gutter) 24px;
   outline-offset: -2px;
 }
 
@@ -159,8 +159,8 @@
   color: var(--text-primary);
 }
 
-.chat-log :is(.chat-mine, .chat-reply):is(:hover, :focus-within) .chat-icon {
-  opacity: 1;
+.chat-log :is(.chat-mine, .chat-reply):not(:hover, :focus-within) > .chat-icon {
+  opacity: 0;
 }
 
 .chat-markdown {
@@ -168,7 +168,7 @@
   min-width: 0;
 }
 
-.chat-markdown :is(p, ul, ol, pre, blockquote, h1, h2, h3, h4, h5, h6, .chat-table) {
+.chat-markdown :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, .chat-table) {
   margin: 0 0 10px;
 }
 
@@ -205,8 +205,8 @@
   border: 0;
   border-bottom: 1px solid var(--border);
 }
-.chat-markdown :is(pre, code),
-.chat-tools code {
+.chat-tools code,
+.chat-markdown :not(pre) > code {
   font: 12.5px / 1.55 var(--font-mono);
 }
 .chat-markdown :not(pre) > code {
@@ -219,7 +219,6 @@
   color: inherit;
 }
 
-.chat-markdown pre,
 .chat-table {
   overflow: auto;
   border: 1px solid var(--border);
@@ -227,9 +226,6 @@
   background: var(--bg-canvas);
 }
 
-.chat-markdown pre {
-  padding: 12px 14px;
-}
 .chat-markdown table {
   width: 100%;
   border-collapse: collapse;

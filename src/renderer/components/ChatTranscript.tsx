@@ -1,12 +1,10 @@
 // Adapted from Bruno Delorence's Chat Panel and Thinking Trace (MIT, see THIRD_PARTY_NOTICES.md).
 
 import {
-  Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleStop,
-  Copy,
   FoldVertical,
   ListTree,
   LoaderCircle,
@@ -18,38 +16,9 @@ import { memo, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentTranscriptEntry } from '../../shared/types';
 import { ChatText } from './ChatText';
+import { CopyButton } from './CopyButton';
 import { type ChatTool, type ChatTurn, chatTurns } from './chat-activity';
 import { type MessageSegment, splitMessageSegments } from './chat-markdown';
-
-export function CopyButton({ text, label }: { text: string; label: string }) {
-  const [feedback, setFeedback] = useState('');
-  return (
-    <button
-      type="button"
-      className="chat-icon"
-      aria-label={feedback || label}
-      title={feedback || label}
-      disabled={!text}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setFeedback('Copied');
-        } catch {
-          setFeedback('Copy failed');
-        }
-        setTimeout(() => setFeedback(''), 1400);
-      }}
-    >
-      {feedback === 'Copied' ? (
-        <Check size={15} color="var(--green)" />
-      ) : feedback ? (
-        <CircleAlert size={15} color="var(--red)" />
-      ) : (
-        <Copy size={15} />
-      )}
-    </button>
-  );
-}
 
 function keyedSegments(segments: MessageSegment[]) {
   const seen = new Map<string, number>();

@@ -158,7 +158,8 @@
 }
 
 .project-chat .chat-scroll {
-  padding: 14px var(--gutter) 16px;
+  --chat-inset-top: 14px;
+  padding-bottom: 16px;
   font-size: 13px;
 }
 
