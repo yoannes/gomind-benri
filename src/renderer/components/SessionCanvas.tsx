@@ -265,6 +265,15 @@ function WorkspaceFloatingChat({
   );
 }
 
+function isSaveShortcut(event: KeyboardEvent<HTMLElement>) {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === 's'
+  );
+}
+
 export function SessionCanvas({ dashboard, projectId, children }: Props) {
   const { sessionTabs: tabs, snapshot } = dashboard;
   const panelId = useId();
@@ -285,13 +294,8 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
 
   // Capture before Monaco or a terminal handles a workspace shortcut.
   function workspaceShortcut(event: KeyboardEvent<HTMLElement>) {
-    if (
-      previewing &&
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.key.toLowerCase() === 's'
-    ) {
+    if (document.activeElement?.closest('dialog')) return;
+    if (previewing && isSaveShortcut(event)) {
       event.preventDefault();
       event.stopPropagation();
       const file = fileTabs.items.find((item) => item.path === fileTabs.active);
@@ -412,15 +416,14 @@ export function SessionCanvas({ dashboard, projectId, children }: Props) {
             showProjectChat={showProjectChat}
           />
         </section>
-        {treeOpen && files && (
+        {treeOpen && files && current && (
           <WorkspaceFiles
             key={files.scope}
             id={treeId}
             target={files}
             name={name}
-            selected={fileTabs.active}
-            onOpen={fileTabs.open}
-            revision={fileTabs.revision}
+            root={current.workspace.path}
+            tabs={fileTabs}
           />
         )}
       </div>

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  WorkspaceFileEdit,
-  WorkspaceFileSave,
-  WorkspaceFileTarget,
+import {
+  treeDestination,
+  type WorkspaceFileEdit,
+  type WorkspaceFileSave,
+  type WorkspaceFileTarget,
+  type WorkspaceTreeEdit,
+  type WorkspaceTreeResult,
 } from '../../shared/workspace-files';
 import type { useSessionTabs } from '../use-session-tabs';
 import { FileDraft } from './file-draft';
@@ -39,6 +42,42 @@ function closeFile(state: WorkspaceTabs, path: string) {
   const neighbor = items[index] ?? items[index - 1];
   const selected = neighbor ? { path: neighbor.path, view: state.selected.view } : null;
   return { ...state, items, selected };
+}
+
+function within(path: string, parent: string) {
+  return path === parent || path.startsWith(`${parent}/`);
+}
+
+function affectedDraft(state: WorkspaceTabs, edit: WorkspaceTreeEdit) {
+  const dest = treeDestination(edit);
+  return state.items.some(
+    ({ path, draft }) => draft && (within(path, edit.path) || (dest && within(path, dest)))
+  );
+}
+
+function applyTreeEdit(state: WorkspaceTabs, edit: WorkspaceTreeEdit, view: SessionView) {
+  const revision = state.revision + 1;
+  // Never evict a draft that appeared while the request was in flight.
+  if (affectedDraft(state, edit)) return { ...state, revision };
+  if (edit.kind === 'delete') {
+    const items = state.items.filter((item) => !within(item.path, edit.path));
+    const selected =
+      state.selected && within(state.selected.path, edit.path) ? null : state.selected;
+    return { items, selected, revision };
+  }
+  const path = treeDestination(edit);
+  if (!path) return state;
+  const items = state.items.filter((item) => !within(item.path, path));
+  if (edit.kind === 'rename') {
+    const move = <T extends { path: string }>(item: T) =>
+      within(item.path, edit.path)
+        ? { ...item, path: path + item.path.slice(edit.path.length) }
+        : item;
+    return { items: items.map(move), selected: state.selected && move(state.selected), revision };
+  }
+  if (edit.kind === 'new-file' || (edit.kind === 'duplicate' && !edit.folder))
+    return { items: openFile(items, path, true), selected: { path, view }, revision };
+  return { ...state, revision };
 }
 
 export function useFileTabs() {
@@ -130,10 +169,27 @@ export function useFileTabs() {
       return true;
     }
 
+    async function editTree(
+      edit: WorkspaceTreeEdit
+    ): Promise<WorkspaceTreeResult['kind'] | 'dirty'> {
+      if (!target) return 'unavailable';
+      const { scope } = target;
+      if (affectedDraft(state, edit)) return 'dirty';
+      if (writes.current.has(scope)) return 'unavailable';
+      const result = await window.benri
+        .editWorkspaceTree(target, edit)
+        .catch((): WorkspaceTreeResult => ({ kind: 'unconfirmed' }));
+      if (result.kind === 'changed') update(scope, (prev) => applyTreeEdit(prev, edit, view));
+      if (result.kind === 'unconfirmed')
+        update(scope, (prev) => ({ ...prev, revision: prev.revision + 1 }));
+      return result.kind;
+    }
+
     return {
       items: state.items,
       revision: state.revision,
       active,
+      editTree,
       open,
       close,
       discard,

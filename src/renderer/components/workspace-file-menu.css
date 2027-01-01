@@ -1,0 +1,65 @@
+.file-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  width: min(210px, 100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  box-shadow: 0 12px 40px #0007;
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.file-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+}
+
+.file-menu svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.file-menu hr {
+  margin: 5px -5px;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.file-menu button:is(:hover, :focus-visible) {
+  background: var(--bg-card-hover);
+}
+
+.file-menu button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.file-menu .file-menu-delete,
+.file-menu-delete svg,
+.file-action-error {
+  color: var(--red);
+}
+
+.file-menu .file-menu-delete:is(:hover, :focus-visible) {
+  background: var(--red-soft);
+}
+
+.skill-picker.file-dialog {
+  width: min(400px, 100% - 32px);
+  line-height: 1.5;
+}

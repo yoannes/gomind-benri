@@ -8,11 +8,16 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
-import type { WorkspaceFileTarget } from '../../shared/workspace-files';
+import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  treeDestination,
+  type WorkspaceFileTarget,
+  type WorkspaceTreeEdit,
+} from '../../shared/workspace-files';
 import type { WorkspaceFileTabs } from './use-file-tabs';
 import { useWorkspaceFileRead } from './use-workspace-file-read';
 import { WorkspaceFileIcon } from './WorkspaceFileIcon';
+import { type FileMenuTarget, WorkspaceFileMenu } from './WorkspaceFileMenu';
 import { buildFileTree, parentFolders } from './workspace-file-tree';
 import './workspace-files.css';
 
@@ -20,9 +25,8 @@ interface Props {
   id: string;
   target: WorkspaceFileTarget;
   name: string;
-  selected: string | null;
-  revision: number;
-  onOpen: WorkspaceFileTabs['open'];
+  root: string;
+  tabs: Pick<WorkspaceFileTabs, 'active' | 'revision' | 'open' | 'editTree'>;
 }
 
 type Entries = ReturnType<typeof buildFileTree>['roots'];
@@ -71,7 +75,10 @@ function treeNavigation(event: KeyboardEvent<HTMLDivElement>) {
   rows[next]?.focus();
 }
 
-interface BranchProps extends Pick<Props, 'selected' | 'onOpen'> {
+interface BranchProps {
+  selected: string | null;
+  onOpen: WorkspaceFileTabs['open'];
+  menuPath?: string;
   entries: Entries;
   level: number;
   expanded: Set<string>;
@@ -103,6 +110,7 @@ function TreeRow({
   onToggle,
   tabStop,
   onFocus,
+  menuPath,
 }: BranchProps & { entry: Entries[number] }) {
   const { path, name } = entry;
   const folder = 'children' in entry;
@@ -121,6 +129,9 @@ function TreeRow({
       aria-level={level}
       aria-expanded={folder ? open : undefined}
       aria-selected={folder ? undefined : path === selected}
+      aria-haspopup="menu"
+      data-path={path}
+      data-menu={menuPath === path}
       data-changed={folder ? entry.changed : !!change}
       data-change={change}
       tabIndex={tabStop === path ? 0 : -1}
@@ -149,26 +160,31 @@ function FileRows({
   onOpen,
   expanded,
   onToggle,
+  menuPath,
 }: Omit<BranchProps, 'tabStop' | 'onFocus' | 'level'>) {
   const [focus, setFocus] = useState<string | null>(null);
   const visible = focus && [...parentFolders(focus)].every((path) => expanded.has(path));
   return (
-    <div className="file-rows" role="tree" aria-label="Workspace files" onKeyDown={treeNavigation}>
-      <Branch
-        entries={entries}
-        selected={selected}
-        onOpen={onOpen}
-        expanded={expanded}
-        onToggle={onToggle}
-        level={1}
-        tabStop={visible ? focus : entries[0].path}
-        onFocus={setFocus}
-      />
-    </div>
+    <Branch
+      entries={entries}
+      selected={selected}
+      onOpen={onOpen}
+      expanded={expanded}
+      onToggle={onToggle}
+      menuPath={menuPath}
+      level={1}
+      tabStop={visible ? focus : entries[0].path}
+      onFocus={setFocus}
+    />
   );
 }
 
-export function WorkspaceFiles({ id, target, name, selected, onOpen, revision }: Props) {
+export function WorkspaceFiles({ id, target, name, root, tabs }: Props) {
+  const { active: selected, open: onOpen, revision } = tabs;
+  const [menu, setMenu] = useState<FileMenuTarget>();
+  const [copyError, setCopyError] = useState(false);
+  const tree = useRef<HTMLDivElement>(null);
+  const focusAfterEdit = useRef<string | null>(null);
   const { result, refresh } = useWorkspaceFileRead(
     target,
     'tree',
@@ -196,6 +212,43 @@ export function WorkspaceFiles({ id, target, name, selected, onOpen, revision }:
   const showMatches = filter || (changesOnly && changed.length <= searchLimit);
   const expanded = showMatches ? (searchFolders ?? folders) : opened;
   const setExpanded = showMatches ? setSearchFolders : setOpened;
+
+  useEffect(() => {
+    const path = focusAfterEdit.current;
+    if (path === null || result === undefined) return;
+    focusAfterEdit.current = null;
+    if (document.activeElement !== document.body && !tree.current?.contains(document.activeElement))
+      return;
+    const row = tree.current?.querySelector<HTMLButtonElement>(`[data-path="${CSS.escape(path)}"]`);
+    (row ?? tree.current?.querySelector<HTMLButtonElement>('.file-row') ?? search.current)?.focus();
+  }, [result]);
+
+  function showMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) {
+    if (!result || !(event.target instanceof Element)) return;
+    const row = event.target.closest<HTMLButtonElement>('.file-row');
+    if (!row && event.target.closest('input, button')) return;
+    event.preventDefault();
+    const opener = row ?? event.currentTarget;
+    const rect = opener.getBoundingClientRect();
+    setCopyError(false);
+    setMenu({
+      path: row?.dataset.path ?? '',
+      folder: !row || row.hasAttribute('aria-expanded'),
+      x: 'clientX' in event ? event.clientX : rect.left + 12,
+      y: 'clientY' in event ? event.clientY : rect.bottom,
+      opener,
+    });
+  }
+
+  function changedTree(edit: WorkspaceTreeEdit) {
+    const path = treeDestination(edit);
+    focusAfterEdit.current = path ?? edit.path.slice(0, Math.max(0, edit.path.lastIndexOf('/')));
+    setMenu(undefined);
+    if (!path) return;
+    updateSearch('');
+    filterChanges(false);
+    setOpened((prev) => new Set([...prev, ...parentFolders(path)]));
+  }
 
   // A file can also be opened from the working tree in Overview.
   useEffect(() => {
@@ -291,25 +344,55 @@ export function WorkspaceFiles({ id, target, name, selected, onOpen, revision }:
       {result?.partial && (
         <p className="file-hint">Showing the first {result.files.length.toLocaleString()} files.</p>
       )}
+      {copyError && (
+        <p className="file-hint file-action-error" role="alert">
+          Couldn’t copy the path.
+        </p>
+      )}
+      {menu && (
+        <WorkspaceFileMenu
+          entry={menu}
+          root={root}
+          editTree={tabs.editTree}
+          onChanged={changedTree}
+          onCopyError={() => setCopyError(true)}
+          onClose={() => setMenu(undefined)}
+        />
+      )}
       {filter && matches.length > searchLimit && (
         <p className="file-hint" role="status">
           Showing {searchLimit} of {matches.length.toLocaleString()} matches. Narrow your search.
         </p>
       )}
-      {entries.length ? (
-        <FileRows
-          key={JSON.stringify([filter, changesOnly])}
-          entries={entries}
-          selected={selected}
-          expanded={expanded}
-          onToggle={toggle}
-          onOpen={onOpen}
-        />
-      ) : (
-        <p className="file-hint" role="status">
-          {emptyMessage()}
-        </p>
-      )}
+      <div
+        role="tree"
+        className="file-rows"
+        aria-label="Workspace files"
+        ref={tree}
+        tabIndex={entries.length ? -1 : 0}
+        onContextMenu={showMenu}
+        onKeyDown={(event) => {
+          if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))
+            showMenu(event);
+          else treeNavigation(event);
+        }}
+      >
+        {entries.length ? (
+          <FileRows
+            key={JSON.stringify([filter, changesOnly])}
+            entries={entries}
+            selected={selected}
+            expanded={expanded}
+            onToggle={toggle}
+            menuPath={menu?.path}
+            onOpen={onOpen}
+          />
+        ) : (
+          <p className="file-hint" role="status">
+            {emptyMessage()}
+          </p>
+        )}
+      </div>
     </aside>
   );
 }

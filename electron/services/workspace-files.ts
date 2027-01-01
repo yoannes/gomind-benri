@@ -3,16 +3,18 @@ import type { ProjectConfig } from '../../src/shared/types';
 import {
   isWorkspaceFilePath,
   workspaceFileLimit as maxBytes,
+  treeDestination,
   type WorkspaceFile,
   type WorkspaceFileEdit,
   type WorkspaceFileIndex,
   type WorkspaceFilePreview,
   type WorkspaceFileSave,
+  type WorkspaceTreeEdit,
+  type WorkspaceTreeResult,
 } from '../../src/shared/workspace-files';
 import { checkoutGuard } from './skills';
 import { execRemote, execRemoteWithStdin, shellQuote } from './ssh';
-
-const maxFiles = 20_000;
+import { directories, emptyFolders, maxFiles, treeEdit } from './workspace-tree-script';
 
 interface Checkout {
   root: string;
@@ -43,7 +45,7 @@ function parseIndex(raw: string): WorkspaceFileIndex | null {
   const paths = new Map<string, WorkspaceFile['change']>();
   for (let i = 0; i < boundary; i++) {
     const path = entries[i];
-    if (isWorkspaceFilePath(path)) paths.set(path, null);
+    if (isWorkspaceFilePath(path.replace(/\/$/, ''))) paths.set(path, null);
   }
   for (let i = boundary + 1; i < entries.length; i++) {
     const entry = entries[i];
@@ -61,7 +63,9 @@ function limitFiles(paths: Map<string, WorkspaceFile['change']>) {
   const files: WorkspaceFile[] = [];
   for (const [path, change] of paths) {
     if (files.length === maxFiles) break;
-    files.push({ path, change });
+    files.push(
+      path.endsWith('/') ? { path: path.slice(0, -1), change, emptyFolder: true } : { path, change }
+    );
   }
   return { files, partial: paths.size > maxFiles };
 }
@@ -73,24 +77,21 @@ export async function listWorkspaceFiles(
 ) {
   const script = `${inCheckout(checkout)}
 git -c core.fsmonitor=false ls-files --cached -z
+if command -v python3 >/dev/null; then
+  python3 -I -c ${shellQuote(emptyFolders)}
+fi
 printf '\\0'
 git -c core.fsmonitor=false status --porcelain=v1 -z --no-renames --untracked-files=all`;
   const result = await execRemote(project, script, 15_000, signal);
   return result.ok ? parseIndex(result.stdout) : null;
 }
 
-// Both operations require a regular, Git-visible file. Pin every directory
-// with an open descriptor so a replaced symlink cannot redirect a write.
+// Previews and saves require a regular, Git-visible file.
 const access = String.raw`import fcntl, hashlib, json, os, secrets, stat, subprocess, sys
 path = os.fsencode(sys.argv[1])
-folder = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+${directories}
 def parent():
-    fd = os.open('.', folder)
-    for part in path.split(b'/')[:-1]:
-        child = os.open(part, folder, dir_fd=fd)
-        os.close(fd)
-        fd = child
-    return fd
+    return directory(path.split(b'/')[:-1])
 fd = parent()
 name = path.split(b'/')[-1]
 def check(st):
@@ -173,10 +174,31 @@ with os.fdopen(os.open(tmp, flags, 0o600, dir_fd=fd), 'wb') as f:
         raise
 print(revision)`;
 
-function fileCommand(checkout: Checkout, path: string, operation: string, args: string[] = []) {
+function fileCommand(checkout: Checkout, script: string, args: string[]) {
   return `${inCheckout(checkout)}
 command -v python3 >/dev/null || exit 45
-exec python3 -I -c ${shellQuote(access + operation)} ${[path, ...args].map(shellQuote).join(' ')}`;
+exec python3 -I -c ${shellQuote(script)} ${args.map(shellQuote).join(' ')}`;
+}
+
+export async function editWorkspaceTree(
+  project: ProjectConfig,
+  checkout: Checkout,
+  edit: WorkspaceTreeEdit,
+  signal: AbortSignal
+): Promise<WorkspaceTreeResult> {
+  const script = fileCommand(checkout, treeEdit, [
+    edit.kind,
+    edit.path,
+    treeDestination(edit)?.split('/').at(-1) ?? '',
+    'folder' in edit && edit.folder ? 'folder' : 'file',
+    checkout.branch ?? '',
+  ]);
+  const result = await execRemote(project, script, 30_000, signal);
+  if (result.ok && result.stdout.trim() === 'changed') return { kind: 'changed' };
+  if (result.exitCode === 44) return { kind: 'exists' };
+  if (result.exitCode === 45) return { kind: 'python-required' };
+  if (result.exitCode === 1 || result.exitCode === 41) return { kind: 'unavailable' };
+  return { kind: 'unconfirmed' };
 }
 
 function validVersion(version: unknown): version is string {
@@ -213,7 +235,12 @@ export async function readWorkspaceFile(
   signal: AbortSignal
 ): Promise<WorkspaceFilePreview | null> {
   if (!isWorkspaceFilePath(path)) return null;
-  const result = await execRemote(project, fileCommand(checkout, path, preview), 15_000, signal);
+  const result = await execRemote(
+    project,
+    fileCommand(checkout, access + preview, [path]),
+    15_000,
+    signal
+  );
   if (result.exitCode === 42) return { kind: 'too-large' };
   if (result.exitCode === 43) return { kind: 'binary' };
   if (result.exitCode === 45) return { kind: 'python-required' };
@@ -237,7 +264,8 @@ export async function writeWorkspaceFile(
   signal: AbortSignal
 ): Promise<WorkspaceFileSave> {
   const digest = createHash('sha256').update(edit.text).digest('hex');
-  const script = fileCommand(checkout, edit.path, save, [
+  const script = fileCommand(checkout, access + save, [
+    edit.path,
     edit.version,
     digest,
     checkout.branch ?? '',

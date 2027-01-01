@@ -62,6 +62,8 @@ import type {
   WorkspaceFilePreview,
   WorkspaceFileSave,
   WorkspaceFileTarget,
+  WorkspaceTreeEdit,
+  WorkspaceTreeResult,
 } from './workspace-files';
 
 export type ConnectionType = 'ssh' | 'tailscale';
@@ -1160,6 +1162,10 @@ export interface BenriApi {
     target: WorkspaceFileTarget,
     edit: WorkspaceFileEdit
   ) => Promise<WorkspaceFileSave>;
+  editWorkspaceTree: (
+    target: WorkspaceFileTarget,
+    edit: WorkspaceTreeEdit
+  ) => Promise<WorkspaceTreeResult>;
   cancelWorkspaceFiles: (target: WorkspaceFileTarget, kind: 'tree' | 'preview') => Promise<void>;
   openTaskChat: (view: TaskChatView) => Promise<TaskChatHistoryResult>;
   deleteTaskChat: (view: TaskChatView, conversationId: string) => Promise<TaskChatHistoryResult>;

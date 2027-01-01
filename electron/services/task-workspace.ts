@@ -16,7 +16,7 @@ import type {
   WorkspaceSkillRequest,
 } from '../../src/shared/types';
 import { canCreateTaskWorkspace, matchTaskToWorkspace } from '../../src/shared/workflow';
-import { isWorkspaceFilePath } from '../../src/shared/workspace-files';
+import { isWorkspaceFilePath, isWorkspaceTreeEdit } from '../../src/shared/workspace-files';
 import { createGitWorktree, inspectGitRepository } from './git-worktrees';
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
@@ -24,6 +24,7 @@ import type { RelayManager } from './relay-manager';
 import { accountEnvironment, installedCliAgents, isCliAgent, launchCliAgent } from './skill-agents';
 import { copySkillIntoWorkspace, listProjectSkills } from './skills';
 import {
+  editWorkspaceTree,
   isWorkspaceFileEdit,
   listWorkspaceFiles,
   readWorkspaceFile,
@@ -178,6 +179,20 @@ export class TaskWorkspaceService {
     const target = await this.verifiedCheckout(project, workspace, current, signal);
     if (!target || !current() || signal.aborted) return { kind: 'unavailable' };
     const result = await writeWorkspaceFile(project, target, edit, signal);
+    return current() ? result : { kind: 'unconfirmed' };
+  }
+
+  async editWorkspaceTree(
+    project: ProjectConfig,
+    workspace: WorkspaceInfo,
+    current: () => boolean,
+    signal: AbortSignal,
+    edit: unknown
+  ): ReturnType<BenriApi['editWorkspaceTree']> {
+    if (!isWorkspaceTreeEdit(edit)) return { kind: 'invalid' };
+    const target = await this.verifiedCheckout(project, workspace, current, signal);
+    if (!target || !current() || signal.aborted) return { kind: 'unavailable' };
+    const result = await editWorkspaceTree(project, target, edit, signal);
     return current() ? result : { kind: 'unconfirmed' };
   }
 

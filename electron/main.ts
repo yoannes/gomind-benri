@@ -1235,6 +1235,18 @@ function registerWorkspaceOperations(service: TaskWorkspaceService) {
     );
     return result ?? { kind: 'unconfirmed' };
   });
+  ipcMain.handle('workspaces:edit-tree', async (event, target: unknown, edit: unknown) => {
+    if (!isFileTarget(target)) return { kind: 'invalid' };
+    const result = await workspaceOperations.run(
+      'save',
+      target.projectId,
+      target.workspaceId,
+      () => isAuthorizedFrame(event),
+      (...args) => service.editWorkspaceTree(...args, edit),
+      target.scope
+    );
+    return result ?? { kind: 'unconfirmed' };
+  });
   ipcMain.handle('workspaces:cancel-files', (event, target: unknown, kind: unknown) => {
     if (isAuthorizedFrame(event) && isFileTarget(target) && (kind === 'tree' || kind === 'preview'))
       workspaceOperations.cancel(kind, target.projectId, target.workspaceId, target.scope);

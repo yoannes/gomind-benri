@@ -1038,6 +1038,90 @@ describe('workspace file access', () => {
     expect(await fs.readFile(outside, 'utf8')).toBe('same');
   });
 
+  it('keeps tree edits in the selected checkout and never overwrites a sibling', async () => {
+    const { root, project, service, transport } = await fixture();
+    const ws = (await inspectGitRepository(project, root)).workspaces[0];
+    const signal = new AbortController().signal;
+    const edit = (input: unknown, current = true) =>
+      service.editWorkspaceTree(project, ws, () => current, signal, input);
+    const folder = "src/—[1]'s $folder";
+    const file = `${folder}/run.ts`;
+    const rename = { kind: 'rename', path: file, folder: false, name: '-file' };
+    transport.mockClear();
+    for (const input of [
+      null,
+      { kind: 'new-folder', path: '../escape' },
+      { kind: 'new-file', path: '.git/config' },
+      { kind: 'delete', folder: true, path: '' },
+      { ...rename, kind: 'move' },
+      { ...rename, name: '../file' },
+      { ...rename, name: '.env.test' },
+      { ...rename, name: 'name/child' },
+      { ...rename, name: '\ud800' },
+      { ...rename, folder: 'false' },
+    ])
+      expect((await edit(input)).kind).toBe('invalid');
+    expect((await edit(rename, false)).kind).toBe('unavailable');
+    expect(transport).not.toHaveBeenCalled();
+    await fs.mkdir(path.join(root, 'src'));
+    expect((await edit({ kind: 'new-folder', path: folder })).kind).toBe('changed');
+    const index = await service.workspaceFiles(project, ws, () => true, signal);
+    expect(index?.files).toContainEqual({ path: folder, change: null, emptyFolder: true });
+    expect((await edit({ kind: 'new-file', path: file })).kind).toBe('changed');
+    await fs.writeFile(path.join(root, file), 'original');
+    git(root, 'add', '--', file);
+    expect((await edit({ kind: 'new-file', path: file })).kind).toBe('exists');
+    expect((await edit({ ...rename, kind: 'duplicate' })).kind).toBe('changed');
+    expect((await edit(rename)).kind).toBe('exists');
+    expect((await edit({ ...rename, name: 'renamed' })).kind).toBe('changed');
+    const dir = { path: folder, folder: true };
+    expect((await edit({ ...dir, kind: 'duplicate', name: 'copy' })).kind).toBe('changed');
+    expect((await edit({ ...dir, kind: 'rename', name: 'moved' })).kind).toBe('changed');
+    expect((await edit({ ...dir, path: 'src/moved', kind: 'delete' })).kind).toBe('changed');
+    expect(await fs.readdir(path.join(root, 'src'))).toEqual(['copy']);
+    expect(await fs.readFile(path.join(root, 'src/copy/-file'), 'utf8')).toBe('original');
+    expect(await fs.readFile(path.join(root, 'src/copy/renamed'), 'utf8')).toBe('original');
+    await fs.mkdir(path.join(root, folder));
+    const refreshed = await service.workspaceFiles(project, ws, () => true, signal);
+    expect(refreshed?.files).toContainEqual({ path: folder, change: null, emptyFolder: true });
+    git(root, 'switch', '-qc', 'another');
+    expect((await edit({ kind: 'delete', path: 'src', folder: true })).kind).toBe('unavailable');
+    expect(await fs.readdir(path.join(root, 'src'))).toContain('copy');
+  });
+
+  it('refuses tree operations on links, ignored paths and folders with hidden contents', async () => {
+    const { root, parent, project, service } = await fixture();
+    const ws = (await inspectGitRepository(project, root)).workspaces[0];
+    const signal = new AbortController().signal;
+    const edit = (input: unknown) =>
+      service.editWorkspaceTree(project, ws, () => true, signal, input);
+    const dir = path.join(root, 'src');
+    const outside = path.join(parent, 'outside');
+    await fs.mkdir(dir);
+    await fs.writeFile(outside, 'outside');
+    await fs.writeFile(path.join(root, '.gitignore'), 'ignored\nbuild/\n');
+    await fs.writeFile(path.join(dir, 'safe'), 'safe');
+    await fs.symlink(parent, path.join(dir, 'link'));
+    await fs.link(outside, path.join(dir, 'hard'));
+    for (const file of ['src/ignored', 'src/link/escape', 'build']) {
+      expect((await edit({ kind: 'new-folder', path: file })).kind).toBe('unavailable');
+    }
+    for (const file of ['src/link/outside', 'src/hard', 'src/link', 'src']) {
+      expect((await edit({ kind: 'delete', path: file, folder: false })).kind).toBe('unavailable');
+    }
+    const folder = { path: 'src', folder: true, name: 'other' };
+    for (const entry of ['link', 'hard', 'ignored', 'fixture.pem']) {
+      if (entry === 'ignored' || entry === 'fixture.pem')
+        await fs.writeFile(path.join(dir, entry), 'fixture');
+      for (const kind of ['delete', 'duplicate', 'rename'])
+        expect((await edit({ ...folder, kind })).kind).toBe('unavailable');
+      await fs.unlink(path.join(dir, entry));
+    }
+    expect(await fs.readFile(outside, 'utf8')).toBe('outside');
+    expect(await fs.readFile(path.join(dir, 'safe'), 'utf8')).toBe('safe');
+    expect(await fs.readdir(dir)).toEqual(['safe']);
+  });
+
   it('rejects stale scopes and drops late results on account change or disconnect', async () => {
     const { root, project } = await fixture();
     const workspace = (await inspectGitRepository(project, root)).workspaces[0];

@@ -22,6 +22,17 @@ Search by file or folder name, or choose **Changes** to see added, modified,
 untracked and conflicted files. Folder counts include files in subfolders.
 Use the arrow keys to move through the tree and Enter to open a file.
 
+Right-click a file or folder or press **Shift+F10** to open its menu.
+**New File** and **New Folder** create an item inside the selected folder
+or alongside the selected file. Right-click empty space to create an item at
+the workspace root. **Copy Path** copies the full path on the project server.
+**Copy Relative Path** starts at the workspace root.
+
+Use **Duplicate** to name a copy, **Rename** to change a name or **Delete**
+to permanently remove an item after confirmation. Save or discard affected
+drafts first. Folder operations include the entire folder even when the tree
+is filtered. Benri stops if it finds ignored files, sensitive names or links.
+
 Click a file in the tree or under **Overview → Working tree** to preview it
 in Monaco. The filename appears in *italics*. Each workspace has one preview
 tab that the next file can reuse. Double-click the filename or its tab to

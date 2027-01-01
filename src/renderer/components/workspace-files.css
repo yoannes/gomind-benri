@@ -185,6 +185,7 @@
 }
 
 .file-rows {
+  flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 0 8px 16px;
@@ -258,6 +259,10 @@
 
 .file-row[aria-selected]:not([aria-expanded]) {
   padding-left: 22px;
+}
+
+.file-row[data-menu="true"] {
+  background: var(--bg-card-hover);
 }
 
 .file-row:focus-visible .file-name,

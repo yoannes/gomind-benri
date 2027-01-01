@@ -27,7 +27,8 @@ export function buildFileTree(files: WorkspaceFile[]) {
   const folders = new Map<string, Folder>();
   for (const file of files) {
     const parts = file.path.split('/');
-    const name = parts.pop() ?? file.path;
+    const name = file.emptyFolder ? '' : parts.pop();
+    const count = Number(!file.emptyFolder);
     let children = roots;
     let path = '';
     for (const part of parts) {
@@ -38,11 +39,11 @@ export function buildFileTree(files: WorkspaceFile[]) {
         folders.set(path, folder);
         children.push(folder);
       }
-      folder.count++;
-      if (file.change) folder.changed = true;
+      folder.count += count;
+      folder.changed ||= !!file.change;
       children = folder.children;
     }
-    children.push({ ...file, name });
+    if (name) children.push({ ...file, name });
   }
   sortEntries(roots);
   return { roots, folders: new Set(folders.keys()) };
