@@ -288,4 +288,261 @@ workspaceLink: { namePattern: "{id}", branchPattern: "work/{id}" }`);
     expect(matchTaskToWorkspace({ id: 'DarkMode' }, ws, config)).toBe(true);
     expect(matchTaskToWorkspace({ id: 'darkmode' }, ws, config)).toBe(false);
   });
+
+  it('excludes comment links from bulk task recall while preserving loaded comments across syncs', async () => {
+    const { service, project, callTool } = setup(`${mapping}null`);
+    await service.syncProject(project);
+    const bulkPredicates = callTool.mock.calls[0]?.[2]?.predicates;
+    expect(bulkPredicates).toEqual(['summary', 'phase']);
+
+    const loaded = await service.getTaskComments(project, request.taskId, 'recent');
+    expect(loaded.ok).toBe(true);
+    expect(loaded.comments[0]?.body).toBe('Plain text');
+    expect(service.getSnapshot(project).tasks[0]?.commentSubjects).toEqual([note]);
+
+    const resynced = await service.syncProject(project);
+    expect(resynced.tasks[0]?.commentSubjects).toEqual([note]);
+    expect(resynced.tasks[0]?.latestComment?.body).toBe('Plain text');
+  });
+
+  it('hydrates truncated tasks and unmatched active workspaces by exact ID when bulk recall hits the cap', async () => {
+    const project: ProjectConfig = {
+      id: 'gomind',
+      name: 'GoMind',
+      connectionType: 'ssh',
+      serverAddress: 'example',
+      pollIntervalSec: 10,
+      createdAt: '',
+      updatedAt: '',
+      workflowYaml: `version: 1
+gomind:
+  collection: tasks
+  entityType: task
+  taskIdPattern: '^task:(GO-\\d+)$'
+  fields:
+    title: title
+    description: description
+    status: status
+    assignee: assignee
+    updatedAt: updated_on
+    comments:
+      linkPredicate: has_comment
+      bodyPredicate: body
+      authorPredicate: false
+      createdAtPredicate: false
+      backlinkPredicate: false
+      subjectPattern: null
+  statuses:
+    queued: [todo]
+    active: [in_progress]
+    review: [in_review]
+    done: [done]
+workspaceLink:
+  branchPattern: "{id_lower}"
+  namePattern: "{id}"`,
+    };
+
+    const bulkRows: Array<{ subject: string; predicate: string; object: string }> = [
+      // GO-95 only had its updated_on fact inside the 1,200-fact window (truncated).
+      { subject: 'task:GO-95', predicate: 'updated_on', object: '2026-12-31' },
+      // GO-90 has title/status/updated_on inside the window, while older description/assignee fell past the cutoff.
+      { subject: 'task:GO-90', predicate: 'title', object: 'Workspace task with older metadata' },
+      { subject: 'task:GO-90', predicate: 'status', object: 'in_progress' },
+      { subject: 'task:GO-90', predicate: 'updated_on', object: '2026-12-30' },
+    ];
+    for (let idx = 200; bulkRows.length < 1200; idx++) {
+      bulkRows.push(
+        { subject: `task:GO-${idx}`, predicate: 'title', object: `Recent task ${idx}` },
+        { subject: `task:GO-${idx}`, predicate: 'status', object: 'done' }
+      );
+    }
+
+    const fullFactsBySubject: Record<
+      string,
+      Array<{ subject: string; predicate: string; object: string }>
+    > = {
+      'task:GO-95': [
+        { subject: 'task:GO-95', predicate: 'title', object: 'Filter history by item' },
+        { subject: 'task:GO-95', predicate: 'description', object: 'Click any row to filter.' },
+        { subject: 'task:GO-95', predicate: 'status', object: 'in_review' },
+        { subject: 'task:GO-95', predicate: 'assignee', object: 'Nanami' },
+        { subject: 'task:GO-95', predicate: 'updated_on', object: '2026-12-31' },
+      ],
+      'task:GO-90': [
+        { subject: 'task:GO-90', predicate: 'title', object: 'Workspace task with older metadata' },
+        { subject: 'task:GO-90', predicate: 'description', object: 'Recovered description' },
+        { subject: 'task:GO-90', predicate: 'status', object: 'in_progress' },
+        { subject: 'task:GO-90', predicate: 'assignee', object: 'Yo' },
+      ],
+      'task:GO-83': [
+        { subject: 'task:GO-83', predicate: 'title', object: 'Older workspace task past cap' },
+        { subject: 'task:GO-83', predicate: 'description', object: 'Recovered via workspace ID' },
+        { subject: 'task:GO-83', predicate: 'status', object: 'in_progress' },
+        { subject: 'task:GO-83', predicate: 'assignee', object: 'Yo' },
+      ],
+    };
+
+    const callTool = mock(async (_id: string, _tool: string, args: Record<string, unknown>) => {
+      if (typeof args.query === 'string') {
+        return { parsed: { facts: fullFactsBySubject[args.query] ?? [] } };
+      }
+      const offset = typeof args.offset === 'number' ? args.offset : 0;
+      const limit = typeof args.limit === 'number' ? args.limit : 100;
+      return { parsed: { facts: bulkRows.slice(offset, offset + limit) } };
+    });
+
+    const auth = {
+      getStatus: () => ({ connected: true, user: { id: 'one' } }),
+      ensureUserInfo: async () => null,
+      callTool,
+    };
+    const workspaces = [
+      { name: 'gomind', branch: 'main', path: '/git/gomind', issueRef: null },
+      { name: 'go-95', branch: 'go-95', path: '/git/gomind/go-95', issueRef: null },
+      { name: 'go-90', branch: 'go-90', path: '/git/gomind/go-90', issueRef: null },
+      { name: 'go-83-2', branch: 'go-83', path: '/git/gomind/go-83-2', issueRef: null },
+    ];
+    const service = new GomindTasksService(
+      () => [project],
+      auth as unknown as GomindAuthService,
+      () => {},
+      undefined,
+      (projectId) => (projectId === project.id ? workspaces : [])
+    );
+    service.setAutoRefresh(false);
+
+    const snap = await service.syncProject(project);
+    const byId = new Map(snap.tasks.map((task) => [task.id, task]));
+
+    expect(byId.get('GO-95')).toMatchObject({
+      title: 'Filter history by item',
+      description: 'Click any row to filter.',
+      status: 'in_review',
+      assignee: 'Nanami',
+    });
+    expect(byId.get('GO-90')).toMatchObject({
+      title: 'Workspace task with older metadata',
+      description: 'Recovered description',
+      status: 'in_progress',
+      assignee: 'Yo',
+    });
+    expect(byId.get('GO-83')).toMatchObject({
+      title: 'Older workspace task past cap',
+      description: 'Recovered via workspace ID',
+      status: 'in_progress',
+      assignee: 'Yo',
+    });
+
+    const queryCalls = callTool.mock.calls
+      .map(([, , args]) => args.query)
+      .filter((query): query is string => typeof query === 'string');
+    expect(queryCalls).toEqual(['task:GO-95', 'task:GO-90', 'task:GO-83']);
+    // Bulk recall predicates must not include the comment link predicate.
+    expect(callTool.mock.calls[0]?.[2]?.predicates).not.toContain('has_comment');
+  });
+
+  it('resolves non-direct subject patterns for capped workspaces, rejects ambiguous matches, and drops hydration on account switch', async () => {
+    const project: ProjectConfig = {
+      id: 'p-story',
+      name: 'Stories',
+      connectionType: 'ssh',
+      serverAddress: 'example',
+      pollIntervalSec: 10,
+      createdAt: '',
+      updatedAt: '',
+      workflowYaml: `version: 1
+gomind:
+  collection: board
+  entityType: story
+  taskIdPattern: '^story:dept/(.+)$'
+  fields:
+    title: summary
+    status: phase
+    assignee: false
+    priority: false
+    labels: false
+    prUrl: false
+    updatedAt: false
+    dependsOn: false
+    comments: false
+  statuses:
+    queued: [À faire]
+    active: [En cours]
+    done: [Fini]
+workspaceLink:
+  branchPattern: "{id_lower}"
+  namePattern: "{id}"`,
+    };
+
+    const bulkRows: Array<{ subject: string; predicate: string; object: string }> = [];
+    for (let idx = 1; bulkRows.length < 1200; idx++) {
+      bulkRows.push(
+        { subject: `story:dept/S-${idx}`, predicate: 'summary', object: `Story ${idx}` },
+        { subject: `story:dept/S-${idx}`, predicate: 'phase', object: 'Fini' }
+      );
+    }
+
+    const storyQueryRows: Record<
+      string,
+      Array<{ subject: string; predicate: string; object: string }>
+    > = {
+      mix_42: [
+        { subject: 'story:dept/Mix_42', predicate: 'summary', object: 'Recovered story' },
+        { subject: 'story:dept/Mix_42', predicate: 'phase', object: 'En cours' },
+      ],
+      ambig_1: [
+        { subject: 'story:dept/Ambig_1', predicate: 'summary', object: 'One' },
+        { subject: 'story:dept/Ambig_1', predicate: 'phase', object: 'En cours' },
+        { subject: 'story:dept/ambig_1', predicate: 'summary', object: 'Two' },
+        { subject: 'story:dept/ambig_1', predicate: 'phase', object: 'En cours' },
+      ],
+    };
+
+    const user = { id: 'one' };
+    let switchOnHydrate = false;
+    const callTool = mock(async (_id: string, _tool: string, args: Record<string, unknown>) => {
+      if (typeof args.query === 'string') {
+        const key = args.query.toLowerCase();
+        if (switchOnHydrate && key === 'mix_42') {
+          user.id = 'two';
+          service.syncSchedules();
+        }
+        return { parsed: { facts: storyQueryRows[key] ?? [] } };
+      }
+      const offset = typeof args.offset === 'number' ? args.offset : 0;
+      const limit = typeof args.limit === 'number' ? args.limit : 100;
+      return { parsed: { facts: bulkRows.slice(offset, offset + limit) } };
+    });
+
+    const auth = {
+      getStatus: () => ({ connected: true, user }),
+      ensureUserInfo: async () => null,
+      callTool,
+    };
+    const workspaces = [
+      { name: 'mix_42', branch: 'mix_42', path: '/git/stories/mix_42', issueRef: null },
+      { name: 'ambig_1', branch: 'ambig_1', path: '/git/stories/ambig_1', issueRef: null },
+    ];
+    const service = new GomindTasksService(
+      () => [project],
+      auth as unknown as GomindAuthService,
+      () => {},
+      undefined,
+      () => workspaces
+    );
+    service.setAutoRefresh(false);
+
+    const snap = await service.syncProject(project);
+    expect(snap.tasks.find((task) => task.subject === 'story:dept/Mix_42')).toMatchObject({
+      id: 'Mix_42',
+      title: 'Recovered story',
+      status: 'En cours',
+    });
+    expect(snap.tasks.some((task) => task.id.toLowerCase() === 'ambig_1')).toBe(false);
+
+    switchOnHydrate = true;
+    const stale = await service.syncProject(project);
+    expect(stale.tasks).toEqual([]);
+    expect(service.getSnapshot(project).tasks).toEqual([]);
+  });
 });

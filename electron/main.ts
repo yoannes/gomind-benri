@@ -2104,16 +2104,17 @@ function startApplication(): void {
       return;
     }
     snapshotCache = new SnapshotCache(userDataDir);
-    gomindTasks = new GomindTasksService(
-      () => store.list(),
-      gomindAuth,
-      broadcastTasksSnapshot,
-      snapshotCache
-    );
     monitor = new FactoryMonitor(() => store.list(), broadcastSnapshot, broadcastPollState, {
       cache: snapshotCache,
       getOwnerUserId: (projectId) => gomindAuth.getOwnerUser(projectId)?.id ?? null,
     });
+    gomindTasks = new GomindTasksService(
+      () => store.list(),
+      gomindAuth,
+      broadcastTasksSnapshot,
+      snapshotCache,
+      (projectId) => monitor.getAllSnapshots()[projectId]?.workspaces ?? []
+    );
     monitor.hydrateFromCache();
     gomindTasks.hydrateFromCache();
     relayManager = new RelayManager({

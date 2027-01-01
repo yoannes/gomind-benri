@@ -26,6 +26,11 @@ import {
   normalizeRecalledFacts,
   type RecalledFactRow,
 } from './task-facts';
+import {
+  hydrateCappedTasks,
+  mergeHydratedFactRows,
+  type WorkspaceTaskTarget,
+} from './task-hydration';
 import { recallParentReferences } from './task-parent-references';
 import { readRepoWorkflow } from './workflow-file';
 
@@ -104,17 +109,20 @@ export class GomindTasksService {
   private readonly gomindAuth: GomindAuthService;
   private readonly onUpdate: (snapshot: ProjectTasksSnapshot) => void;
   private readonly cache?: SnapshotCache;
+  private readonly getWorkspaces?: (projectId: string) => readonly WorkspaceTaskTarget[];
 
   constructor(
     getProjects: () => ProjectConfig[],
     gomindAuth: GomindAuthService,
     onUpdate: (snapshot: ProjectTasksSnapshot) => void,
-    cache?: SnapshotCache
+    cache?: SnapshotCache,
+    getWorkspaces?: (projectId: string) => readonly WorkspaceTaskTarget[]
   ) {
     this.getProjects = getProjects;
     this.gomindAuth = gomindAuth;
     this.onUpdate = onUpdate;
     this.cache = cache;
+    this.getWorkspaces = getWorkspaces;
   }
 
   hydrateFromCache(): void {
@@ -587,9 +595,10 @@ export class GomindTasksService {
     };
   }
 
-  private async fetchTasks(project: ProjectConfig, config: WorkflowConfig, scope: TaskScope) {
+  private taskFieldPredicates(config: WorkflowConfig): string[] {
     const fields = config.gomind.fields;
-    const predicates = Array.from(
+    // Comments are recalled per task on demand; keep comment links out of the collection fact budget.
+    return Array.from(
       new Set(
         [
           fields.title.predicate,
@@ -602,10 +611,35 @@ export class GomindTasksService {
           fields.updatedAt?.predicate,
           fields.parent?.predicate,
           ...(fields.dependsOn?.predicates ?? []),
-          fields.comments?.linkPredicate,
         ].filter((name): name is string => Boolean(name))
       )
     );
+  }
+
+  private preserveLoadedComments(
+    tasks: GomindTaskInfo[],
+    previous: ProjectTasksSnapshot | undefined,
+    config: WorkflowConfig
+  ): GomindTaskInfo[] {
+    if (!previous || !isDeepStrictEqual(previous.config, config) || previous.tasks.length === 0) {
+      return tasks;
+    }
+    const bySubject = new Map(previous.tasks.map((task) => [task.subject, task]));
+    return tasks.map((task) => {
+      if (task.commentSubjects.length > 0) return task;
+      const prev = bySubject.get(task.subject);
+      if (!prev || (prev.commentSubjects.length === 0 && !prev.latestComment)) return task;
+      return {
+        ...task,
+        commentSubjects: prev.commentSubjects,
+        latestComment: prev.latestComment,
+      };
+    });
+  }
+
+  private async fetchTasks(project: ProjectConfig, config: WorkflowConfig, scope: TaskScope) {
+    const fields = config.gomind.fields;
+    const predicates = this.taskFieldPredicates(config);
 
     const allRows: RecalledFactRow[] = [];
     const pageSize = 100;
@@ -640,7 +674,7 @@ export class GomindTasksService {
       if (page === maxPages - 1) hitCap = true;
     }
 
-    // Large collections can hit maxPages due to comments/updates; ensure parent and dependency links are loaded.
+    // Large collections can hit maxPages; ensure parent and dependency links are loaded.
     const linkPredicates = Array.from(
       new Set([
         ...(fields.parent?.predicate ? [fields.parent.predicate] : []),
@@ -651,11 +685,26 @@ export class GomindTasksService {
       allRows.push(...(await recall(linkPredicates)));
     }
 
-    const tasks = buildTasksFromFactRows(allRows, config, commentsFor(scope, config));
+    const commentCache = commentsFor(scope, config);
+    let mergedRows = allRows;
+    let tasks = buildTasksFromFactRows(mergedRows, config, commentCache);
+    if (hitCap) {
+      const workspaces = this.getWorkspaces?.(project.id) ?? [];
+      const recovered = await hydrateCappedTasks(tasks, workspaces, config, true, (query) =>
+        recall(predicates, { query })
+      );
+      if (recovered.length > 0) {
+        mergedRows = mergeHydratedFactRows(mergedRows, recovered);
+        tasks = buildTasksFromFactRows(mergedRows, config, commentCache);
+      }
+    }
     // Older parents may only appear as links in the capped collection read.
-    const displayFields = predicates.filter((name) => name !== fields.comments?.linkPredicate);
-    const parentReferences = await recallParentReferences(tasks, allRows, config, hitCap, (query) =>
-      recall(displayFields, { query })
+    const parentReferences = await recallParentReferences(
+      tasks,
+      mergedRows,
+      config,
+      hitCap,
+      (query) => recall(predicates, { query })
     );
     return { tasks, parentReferences };
   }
@@ -701,9 +750,11 @@ export class GomindTasksService {
     try {
       const result = await this.fetchTasks(project, config, scope);
       if (this.scopes.get(project.id) !== scope) return this.emptySnapshot(project);
+      const latest = this.snapshots.get(project.id);
       return this.publishSnapshot({
         ...snapshot,
         ...result,
+        tasks: this.preserveLoadedComments(result.tasks, latest, config),
         fetchedAt: new Date().toISOString(),
         stale: false,
       });
