@@ -19,6 +19,8 @@ pub(super) struct Git<'a> {
 pub(super) struct Snapshot {
     pub base: String,
     pub tip: String,
+    // Unlike tip, the input to this repair review never advances as fixes land.
+    pub repair_head: Option<String>,
     identity: String,
     pub files: BTreeMap<String, String>,
 }
@@ -100,6 +102,37 @@ impl Git<'_> {
 
     fn head(&self) -> Result<String, String> {
         oid(&self.run(&["rev-parse", "--verify", "HEAD"])?)
+    }
+
+    pub(super) fn retry_base(
+        &self,
+        previous: &str,
+        branch: &str,
+    ) -> Result<Option<String>, String> {
+        let previous = oid(previous)?;
+        // Count at most one commit reachable only from the saved base.
+        // The runner can report exit 1 for a killed process, so require
+        // successful output to distinguish a rebase from a Git failure.
+        let args = [
+            "-C",
+            self.root,
+            "rev-list",
+            "--count",
+            "--max-count=1",
+            &previous,
+            "--not",
+            &format!("refs/heads/{branch}"),
+        ];
+        let env = HashMap::from([
+            ("GIT_TERMINAL_PROMPT".to_owned(), Some("0".to_owned())),
+            ("GIT_NO_LAZY_FETCH".to_owned(), Some("1".to_owned())),
+        ]);
+        let (code, count, _) = run_cmd_limited("git", &args, 5, Some(&env), 4096);
+        match (code, count.trim()) {
+            (0, "0") => Ok(Some(previous)),
+            (0, "1") => Ok(None),
+            _ => Err("Git could not verify the previous Code review commit.".into()),
+        }
     }
 
     pub fn clean(&self) -> Result<(), String> {
@@ -243,6 +276,7 @@ impl Git<'_> {
         }
         let snap = Snapshot {
             base,
+            repair_head: since.map(|_| tip.clone()),
             tip,
             identity,
             files,
@@ -367,6 +401,7 @@ impl Git<'_> {
         task: Option<&str>,
     ) -> Result<(), String> {
         self.verify(snap)?;
+        self.check_scope(snap, changes.iter().copied(), None)?;
         let failure =
             "Could not commit the review fix. Check Git hooks, identity and outstanding changes.";
         let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
@@ -411,6 +446,7 @@ impl Git<'_> {
                     .into(),
             );
         }
+        self.check_scope(snap, changes.iter().copied(), Some(&new))?;
         snap.tip = new;
         self.verify(snap)
     }
@@ -472,6 +508,71 @@ mod tests {
     }
 
     #[test]
+    fn repair_commit_guard_keeps_the_original_input_across_commits() {
+        use super::super::score::Source;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!(
+            "benri-repair-scope-{}",
+            crate::protocol::random_hex(6)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let git = Git {
+            root: root.to_str().unwrap(),
+        };
+        git.run(&["init", "-b", "main"]).unwrap();
+        git.run(&["config", "user.name", "Tester"]).unwrap();
+        git.run(&["config", "user.email", "tester@example.invalid"])
+            .unwrap();
+        let file = "src [1].ts";
+        let write = |body| fs::write(root.join(file), body).unwrap();
+        write("header\nhelper()\ngap\ndedicatedGuest()\n");
+        fs::write(root.join("other.ts"), "before\n").unwrap();
+        git.run(&["add", "-A"]).unwrap();
+        git.run(&["commit", "-m", "baseline"]).unwrap();
+        let base = git.head().unwrap();
+        write("header\nhelper(\n)\ngap\ndedicatedGuest()\n");
+        fs::write(root.join("other.ts"), "repair\n").unwrap();
+        git.run(&["commit", "-am", "repair"]).unwrap();
+        let head = git.head().unwrap();
+        let scope = Scope {
+            directory: "rules".into(),
+            branch: "main".into(),
+            rules: vec![],
+            task_id: None,
+        };
+        let mut snap = git.snapshot(git.root, None, &scope, Some(&base)).unwrap();
+        let source = git.source(&snap, file, String::new(), Some(&head)).unwrap();
+        assert!(
+            matches!(source, Source::Patch(code) if code.contains("+helper(") && !code.contains("Guest"))
+        );
+        assert!(git.check_scope(&snap, ["unrelated.ts"], None).is_err());
+
+        write("header\nfixed()\ngap\nsharedMember()\n");
+        assert!(git.source(&snap, file, String::new(), None).is_err());
+        assert!(git
+            .commit(&mut snap, file, &[file], None)
+            .unwrap_err()
+            .contains("outside the repair diff"));
+        assert_eq!(git.head().unwrap(), head);
+        assert!(git
+            .run(&["diff", "--cached", "--name-only"])
+            .unwrap()
+            .is_empty());
+
+        write("header\nfixed()\ngap\ndedicatedGuest()\n");
+        git.commit(&mut snap, file, &[file], None).unwrap();
+        fs::write(root.join("other.ts"), "final\n").unwrap();
+        git.commit(&mut snap, "other.ts", &["other.ts"], None)
+            .unwrap();
+        assert_eq!(snap.repair_head.as_ref(), Some(&head));
+        write("header\nfixed()\ngap\nsharedMember()\n");
+        assert!(git.check_scope(&snap, [file], None).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restore_edit_discards_tracked_edits_and_removes_untracked_files() {
         use std::fs;
 
@@ -496,6 +597,7 @@ mod tests {
         let snap = Snapshot {
             identity: workspace_identity(root_str).unwrap(),
             base: head.clone(),
+            repair_head: None,
             tip: head,
             files: BTreeMap::new(),
         };

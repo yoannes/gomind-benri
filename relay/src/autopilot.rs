@@ -992,6 +992,9 @@ fn resume_stopped_run(
         .then(|| Recheck::prepare(meta, req.step_index, req.expected_attempt))
         .transpose()?;
     let start_step = prepare_resume_steps(meta, &req.mode, req.step_index)?;
+    if req.mode == "retry" {
+        review::refresh_retry_base(plan, &mut meta.steps[start_step])?;
+    }
     if plan_changed {
         write_json_atomic(&run_plan_path(dir), plan)?;
     }

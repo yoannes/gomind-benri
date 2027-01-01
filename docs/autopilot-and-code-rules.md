@@ -75,6 +75,28 @@ and edit Markdown review rules under `code-rules/` (or a custom
   preceding repair skill, Code review, and following verification skill when
   verification reports a confirmed branch failure.
 
+### What changes on a repeat review
+
+The first round and standalone reviews check eligible files on the branch.
+After verification confirms a branch failure, Benri compares the failed
+commit with the commit produced by the repair. Jev scores only the changed
+lines in that diff, including additions and removals. For example, formatting
+a helper does not put a separate test fixture in the same file up for review.
+
+Editors may read surrounding code. Their fixes must stay inside the changed
+lines, including insertion points at the edges of a change. The same limits
+apply to related files and Code review recovery. Benri checks the edits
+before committing and checks the resulting commit again. If an editor goes
+outside the diff, review stops. Inspect any remaining edits before retrying.
+After a rebase invalidates the previous commit, a manual review retry uses
+the configured branch base and starts without the old repair context.
+
+The repair skill, review editors and review recovery agent receive a short
+history from the same run and review step. It includes recent findings,
+fix commits and notes, verification failures and successful jobs when
+available. This history stays out of Jev requests. Verification still runs
+against the final reviewed commit.
+
 ## Protecting `code-rules/` on Linux (Bubblewrap)
 
 On Linux project servers, install the `bubblewrap` package (`/usr/bin/bwrap`

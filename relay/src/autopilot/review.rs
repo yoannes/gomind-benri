@@ -1,8 +1,10 @@
 //! Native code review. Benri selects the files and rules, owns the queues,
 // and decides the outcome. A skill or output judge never controls this step.
+mod diff;
 mod editor;
 mod git;
 mod jev;
+mod memory;
 mod paths;
 mod queue;
 mod reply;
@@ -10,7 +12,7 @@ mod score;
 
 use super::worker::{is_cancelled_or_stale, WorkerCtx};
 use super::{
-    read_run_meta, run_dir_for, run_meta_path, AutopilotPlanStep, AutopilotRunMeta,
+    read_run_meta, run_dir_for, run_meta_path, AutopilotPlan, AutopilotPlanStep, AutopilotRunMeta,
     AutopilotStepMeta, DirLock,
 };
 use crate::protocol::unix_ts_secs;
@@ -80,6 +82,35 @@ pub(super) fn verify_head(ctx: &WorkerCtx<'_>, expected: &str) -> Result<(), Str
         root: &ctx.plan.worktree_path,
     };
     git.verify_head(&scope.branch, expected)
+}
+
+pub(super) fn repair_history(
+    ctx: &WorkerCtx<'_>,
+    meta: &AutopilotRunMeta,
+    index: usize,
+) -> Result<String, String> {
+    Ok(memory::Memory::load(ctx, meta, index)?.prompt(None))
+}
+
+// A manual retry of Code review can follow a rebase. Discard only an
+// obsolete incremental base. The worker still validates the branch and
+// clean checkout and must record a new reviewed HEAD before verification.
+pub(super) fn refresh_retry_base(
+    plan: &AutopilotPlan,
+    step: &mut AutopilotStepMeta,
+) -> Result<(), String> {
+    let Some(round) = &mut step.review_round else {
+        return Ok(());
+    };
+    let Some(previous) = &round.since else {
+        return Ok(());
+    };
+    let scope = plan.review.as_ref().ok_or(INVALID)?;
+    let git = Git {
+        root: &plan.worktree_path,
+    };
+    round.since = git.retry_base(previous, &scope.branch)?;
+    Ok(())
 }
 
 pub(super) fn check_server(repo_root: &str) -> Result<(), String> {
@@ -214,6 +245,7 @@ struct Coordinator<'a> {
     git: Git<'a>,
     client: jev::Client,
     report: Mutex<Report>,
+    memory: memory::Memory,
 }
 
 impl Coordinator<'_> {
@@ -317,7 +349,8 @@ impl Coordinator<'_> {
                 if assigned.is_empty() {
                     return Ok(None);
                 }
-                let hits = score::misses(&self.client, path, &body, &assigned)?;
+                let source = self.git.source(snap, path, body, Some(&snap.tip))?;
+                let hits = score::misses(&self.client, path, &source, &assigned)?;
                 Ok(Some(editor::Job {
                     path: (*path).clone(),
                     rules: hits,
@@ -447,6 +480,7 @@ pub(super) fn execute(
         },
         client: jev::Client::for_repo(&ctx.plan.repo_root)?,
         report: Mutex::default(),
+        memory: memory::Memory::load(ctx, &meta, index)?,
     }
     .run(since)
 }

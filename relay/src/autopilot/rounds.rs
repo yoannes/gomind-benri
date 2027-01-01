@@ -131,6 +131,7 @@ pub(super) fn instructions(ctx: &WorkerCtx<'_>, index: usize) -> Result<String, 
             .and_then(|a| a.reason.as_deref())
             .ok_or(STALE)?;
         let data = serde_json::to_string(diagnosis).map_err(|_| STALE)?;
+        prompt.push_str(&review::repair_history(ctx, &meta, index + 1)?);
         prompt.push_str(&format!(
             " The previous verification failed on {head}. Repair the reported branch failures first, rerun the failed checks and update coverage for affected behavior. \
              Commit fixes locally on this branch. Do not rewrite history, weaken checks, push or deploy. Stop if blocked. \

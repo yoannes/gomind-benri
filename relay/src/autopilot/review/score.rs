@@ -9,6 +9,11 @@ const BUDGET: usize = 48_000;
 const MALFORMED: &str =
     "TypeSafe returned an incomplete or invalid score. No verdict is available.";
 
+pub(super) enum Source {
+    File(String),
+    Patch(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Decision {
     Outside,
@@ -41,8 +46,13 @@ fn decode(raw: &str, count: usize) -> Result<Vec<Decision>, Error> {
         .collect()
 }
 
-fn payload(path: &str, body: &str, rules: &[&Rule]) -> String {
+fn payload(path: &str, body: &str, rules: &[&Rule], patch: bool) -> String {
     let mut questions = json!({});
+    let question = if patch {
+        "Does this repair follow the rule? `code` is a zero-context Git diff. Judge only violations introduced or worsened by the change. Lines marked - were removed, + were added. Missing surrounding code is not a violation."
+    } else {
+        "From the rule below:\n`rule`\n\nDid the code follow the rules:\n`code`"
+    };
     for (i, rule) in rules.iter().enumerate() {
         questions[format!("b{i}")] = json!({
             "type":"noul",
@@ -53,8 +63,7 @@ fn payload(path: &str, body: &str, rules: &[&Rule]) -> String {
         });
         questions[format!("f{i}")] = json!({
             "type":"noul",
-            "instructions":{"rule":rule.markdown,
-                "question":"From the rule below:\n`rule`\n\nDid the code follow the rules:\n`code`"},
+            "instructions":{"rule":rule.markdown, "question":question},
             "criteria":{"true":"The code follows this rule","false":"The code violates at least one requirement in this rule"}
         });
     }
@@ -62,13 +71,19 @@ fn payload(path: &str, body: &str, rules: &[&Rule]) -> String {
         .to_string()
 }
 
-fn batch(client: &Client, path: &str, body: &str, rules: &[&Rule]) -> Result<Vec<Decision>, Error> {
-    match client.ask(&payload(path, body, rules)) {
+fn batch(
+    client: &Client,
+    path: &str,
+    body: &str,
+    rules: &[&Rule],
+    patch: bool,
+) -> Result<Vec<Decision>, Error> {
+    match client.ask(&payload(path, body, rules, patch)) {
         Ok(raw) => decode(&raw, rules.len()),
         Err(Error::TooLarge) if rules.len() > 1 => {
             let (left, right) = rules.split_at(rules.len() / 2);
-            let mut out = batch(client, path, body, left)?;
-            out.extend(batch(client, path, body, right)?);
+            let mut out = batch(client, path, body, left, patch)?;
+            out.extend(batch(client, path, body, right, patch)?);
             Ok(out)
         }
         Err(Error::TooLarge) => {
@@ -79,8 +94,8 @@ fn batch(client: &Client, path: &str, body: &str, rules: &[&Rule]) -> Result<Vec
                 .min_by_key(|i| i.abs_diff(body.len() / 2))
                 .ok_or(Error::TooLarge)?;
             let (left, right) = body.split_at(cut);
-            let a = batch(client, path, left, rules)?[0];
-            let b = batch(client, path, right, rules)?[0];
+            let a = batch(client, path, left, rules, patch)?[0];
+            let b = batch(client, path, right, rules, patch)?[0];
             // When a single question overflows, a miss in either half wins.
             Ok(vec![match (a, b) {
                 (Decision::Miss, _) | (_, Decision::Miss) => Decision::Miss,
@@ -136,9 +151,14 @@ fn batches<'a, 'b>(body: &str, rules: &'a [&'b Rule]) -> Vec<&'a [&'b Rule]> {
 pub(super) fn misses<'a>(
     client: &Client,
     path: &str,
-    body: &str,
+    source: &Source,
     rules: &[&'a Rule],
 ) -> Result<Vec<&'a Rule>, String> {
+    let (body, patch) = match source {
+        Source::File(body) => (body, false),
+        Source::Patch(body) if body.is_empty() => return Ok(Vec::new()),
+        Source::Patch(body) => (body, true),
+    };
     let mut pending = rules.to_owned();
     let mut missed = BTreeSet::new();
     for window in windows(body) {
@@ -147,8 +167,17 @@ pub(super) fn misses<'a>(
         }
         let mut next = Vec::new();
         for group in batches(window, &pending) {
-            let scores = batch(client, path, window, group)?;
+            let scores = batch(client, path, window, group, patch)?;
             for (&rule, decision) in group.iter().zip(scores) {
+                // A passing hunk cannot clear a finding in another hunk.
+                if patch {
+                    if decision == Decision::Miss {
+                        missed.insert(&rule.path);
+                    } else {
+                        next.push(rule);
+                    }
+                    continue;
+                }
                 // GoMind retires a rule on a pass. A later out-of-scope
                 // window cannot erase a miss from an earlier one.
                 if decision == Decision::Pass {

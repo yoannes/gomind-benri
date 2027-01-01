@@ -53,7 +53,9 @@ A terminal can inspect your retained jobs across attempts in that workspace.
 For a repeating Code review, `benri autopilot status --json` includes
 `reviewRound` on the `code_review` entry in `result.steps`. Its `number`
 starts at 1 and `limit` includes that first round. The `since` field in a
-later round identifies the previous failed commit. After native review
+later round identifies the previous failed commit. A manual Code review
+retry after a rebase omits `since` if that commit is no longer an ancestor
+and uses the configured review base instead. After native review
 passes, `reviewedHead` identifies the commit to verify. Use the run ID and
 round number to match coverage and verification evidence. Retrying an
 individual step increments its attempt while keeping the same round.

@@ -374,6 +374,8 @@ steps:
 
 The first skill handles coverage and local repairs. The last skill tests the exact reviewed commit without editing it. Benri asks it to flag a confirmed branch failure with a final line of `BENRI_REVIEW_BRANCH_FAILURE <full SHA>`. The judge must independently confirm the failure is repairable without user input. The relay checks the branch, clean checkout and SHA before passing the diagnosis back to the repair skill. Later rounds review only the changes since the failed commit. Run verification against the full branch each time.
 
+If you rebase after Code review, choose **Retry from Step … (Code review)** on the failed verification step. When the previous round’s commit is no longer an ancestor of the branch, Benri reviews the branch again from its configured base. Verification then runs on the new reviewed commit.
+
 Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. A manual step retry keeps the current round number, and rechecking a failed verification step does not start another automatic repair round if it fails again. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
 
 ## Remove a workspace

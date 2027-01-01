@@ -8,7 +8,7 @@ const DESCRIPTIVE_KEYS: [&str; 5] = ["reason", "summary", "message", "explanatio
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Reply {
-    Fixed,
+    Fixed { note: Option<String> },
     NoViolation { reason: Option<String> },
     NeedsFiles { paths: Vec<String> },
     Blocked { reason: Option<String> },
@@ -239,7 +239,7 @@ fn decode_candidate(candidate: StatusCandidate) -> Result<Reply, String> {
     validate_keys(&candidate.map, status, status == "needs_files")?;
     let note = extract_note(&candidate.map)?;
     match status {
-        "fixed" => Ok(Reply::Fixed),
+        "fixed" => Ok(Reply::Fixed { note }),
         "no_violation" => Ok(Reply::NoViolation { reason: note }),
         "blocked" => Ok(Reply::Blocked { reason: note }),
         "needs_files" => Ok(Reply::NeedsFiles {
@@ -294,27 +294,35 @@ mod tests {
 
     #[test]
     fn parses_clean_fenced_and_prose_wrapped_replies() {
-        assert_eq!(parse(r#"{"status":"fixed"}"#), Ok(Reply::Fixed));
+        assert_eq!(
+            parse(r#"{"status":"fixed"}"#),
+            Ok(Reply::Fixed { note: None })
+        );
         assert_eq!(
             parse("```json\n{\"status\":\"fixed\"}\n```"),
-            Ok(Reply::Fixed)
+            Ok(Reply::Fixed { note: None })
         );
-        assert_eq!(parse("```\n{\"status\":\"fixed\"}\n```"), Ok(Reply::Fixed));
+        assert_eq!(
+            parse("```\n{\"status\":\"fixed\"}\n```"),
+            Ok(Reply::Fixed { note: None })
+        );
         assert_eq!(
             parse("```JSON\n{\"status\":\"fixed\",\"summary\":\"Fixed lint issue\"}\n```"),
-            Ok(Reply::Fixed)
+            Ok(Reply::Fixed {
+                note: Some("Fixed lint issue".into())
+            })
         );
         assert_eq!(
             parse("Fixed the issue and ran typecheck.\n\n{\"status\":\"fixed\"}"),
-            Ok(Reply::Fixed)
+            Ok(Reply::Fixed { note: None })
         );
         assert_eq!(
             parse("Updated {\"status\":\"active\"} check.\n\n{\"status\":\"fixed\"}"),
-            Ok(Reply::Fixed)
+            Ok(Reply::Fixed { note: None })
         );
         assert_eq!(
             parse("```ts\nreturn { \"status\": \"blocked\" };\n```\n{\"status\":\"fixed\"}"),
-            Ok(Reply::Fixed)
+            Ok(Reply::Fixed { note: None })
         );
         assert_eq!(
             parse(r#"{"status":"needs_files","paths":["src/a.ts","src/b.ts"]}"#),

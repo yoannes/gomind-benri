@@ -363,7 +363,8 @@ pub(super) fn single(scope: &Scope, id: &str, stop: bool) -> Result<Value> {
 
 // Load one consistent snapshot for all steps in an inspector. Release the
 // registry lock before reading any progress files or writing to the client.
-pub(super) struct Snapshot(Option<Vec<Record>>);
+#[derive(Default)]
+pub(crate) struct Snapshot(Option<Vec<Record>>);
 
 impl Snapshot {
     pub fn load() -> Self {
@@ -374,7 +375,7 @@ impl Snapshot {
         })
     }
 
-    pub fn for_session(&self, owner: &str, session: &str) -> Value {
+    pub(super) fn for_session(&self, owner: &str, session: &str) -> Value {
         let Some(records) = &self.0 else {
             return Value::Null;
         };
@@ -384,6 +385,34 @@ impl Snapshot {
             .map(|r| &r.job)
             .collect();
         json!(jobs)
+    }
+
+    /// Historical evidence only. A matching session alone cannot attribute a
+    /// job to a particular verification attempt (rechecks reuse sessions).
+    pub(crate) fn passed_titles(
+        &self,
+        run: &crate::autopilot::AutopilotRunMeta,
+        step: usize,
+        attempt: &crate::autopilot::AutopilotStepAttempt,
+    ) -> Option<Vec<&str>> {
+        let session = attempt.step_session_id.as_ref()?;
+        let owner = run.owner_user_id.as_deref().unwrap_or_default();
+        let titles = self.0.as_ref()?.iter().rev().filter_map(|record| {
+            let job = &record.job;
+            let tag = job.autopilot.as_ref()?;
+            (record.owner == owner
+                && job.worktree_path == run.worktree_path
+                && job.session_id.as_ref() == Some(session)
+                && tag.run_id == run.run_id
+                && tag.flow_id == run.flow_id
+                && tag.step_index == step
+                && tag.attempt == attempt.attempt
+                && tag.role == "step"
+                && job.status == "succeeded"
+                && job.exit_code == Some(0))
+            .then_some(job.title.as_str())
+        });
+        Some(titles.take(12).collect())
     }
 }
 
@@ -455,5 +484,50 @@ pub(crate) fn clear_session(session: &str) -> std::result::Result<(), String> {
             return Err("Jobs are still stopping. Try deleting the session again.".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::autopilot::{AutopilotRunMeta, AutopilotStepAttempt};
+
+    #[test]
+    fn review_evidence_requires_the_exact_owner_run_and_successful_step_attempt() {
+        let run: AutopilotRunMeta = serde_json::from_value(json!({
+            "runId":"run","flowId":"review","flowName":"Review","worktreePath":"worktree",
+            "ownerUserId":"owner","status":"running","createdAt":0,"updatedAt":1,"steps":[]
+        }))
+        .unwrap();
+        let attempt: AutopilotStepAttempt = serde_json::from_value(json!({
+            "stepSessionId":"session","attempt":2,"outcome":"failed"
+        }))
+        .unwrap();
+        let record = json!({"owner":"owner","request":"req","digest":"digest","job":{
+            "jobId":"job","sessionId":"session","worktreePath":"worktree","title":"API checks",
+            "status":"succeeded","exitCode":0,"startedAt":1,
+            "autopilot":{"runId":"run","flowId":"review","role":"step","stepIndex":3,"attempt":2}
+        }});
+        let mut all = vec![record.clone()];
+        for (key, other) in [
+            ("/owner", json!("someone-else")),
+            ("/job/worktreePath", json!("other")),
+            ("/job/sessionId", json!("unrelated")),
+            ("/job/status", json!("failed")),
+            ("/job/autopilot/attempt", json!(1)),
+            ("/job/autopilot/stepIndex", json!(4)),
+            ("/job/autopilot/runId", json!("other")),
+            ("/job/autopilot/role", json!("evaluator")),
+        ] {
+            let mut unrelated = record.clone();
+            *unrelated.pointer_mut(key).unwrap() = other;
+            unrelated["job"]["title"] = json!("private");
+            all.push(unrelated);
+        }
+        let snapshot = Snapshot(Some(serde_json::from_value(json!(all)).unwrap()));
+        assert_eq!(
+            snapshot.passed_titles(&run, 3, &attempt).unwrap(),
+            ["API checks"]
+        );
     }
 }
