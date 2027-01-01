@@ -11,6 +11,11 @@ import type {
   TerminalInfo,
 } from '../../src/shared/types';
 import { DEFAULT_POLL_INTERVAL_SEC } from '../../src/shared/types';
+import {
+  hasWorkingAgent,
+  latestAgentActivityMs,
+  toEpochMs,
+} from '../../src/shared/workspace-activity';
 import { fetchContainerAndHostSnapshot } from './docker';
 import { inspectGitRepository } from './git-worktrees';
 import type { HostContainersPayload } from './relay-manager';
@@ -52,31 +57,6 @@ export function computeOverallHealth(params: {
   }
 
   return 'healthy';
-}
-
-function toEpochMs(value: number | string | null | undefined): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return value >= 1e11 ? value : value * 1000;
-  }
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return null;
-}
-
-function latestAgentActivityMs(ws: ProjectSnapshot['workspaces'][number]): number | null {
-  let latest: number | null = null;
-  for (const agent of ws.agents) {
-    const ts = toEpochMs(agent.updatedAt);
-    if (ts !== null && (latest === null || ts > latest)) latest = ts;
-  }
-  for (const term of ws.terminals) {
-    if (!term.agentIdentity && !term.agentState && !term.agentSessionId) continue;
-    const ts = toEpochMs(term.updatedAt);
-    if (ts !== null && (latest === null || ts > latest)) latest = ts;
-  }
-  return latest;
 }
 
 function latestWorkspaceTimestampMs(ws: ProjectSnapshot['workspaces'][number]): number | null {
@@ -510,16 +490,12 @@ export class FactoryMonitor {
       const key = `${projectId}:${ws.id}`;
       activeKeys.add(key);
 
-      const isWorking =
-        ws.agents.some((a) => a.state === 'working') ||
-        ws.terminals.some((t) => t.agentState === 'working');
-
       const fingerprint = JSON.stringify({
         a: ws.agents.map((a) => [a.sessionId ?? a.paneKey, a.state, a.lastReply, a.lastPrompt]),
         t: ws.terminals.map((t) => [t.handle, t.status, t.agentState, t.lastReply, t.preview]),
       });
 
-      if (isWorking) {
+      if (hasWorkingAgent(ws)) {
         this.workspaceActivity.set(key, { fingerprint, lastActivityAt: nowIso });
         ws.lastActivityAt = nowIso;
         continue;

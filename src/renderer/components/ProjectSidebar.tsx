@@ -16,6 +16,7 @@ import type {
   WorkspaceInfo,
 } from '../../shared/types';
 import { findParentTask, taskWorkspaceNames } from '../../shared/workflow';
+import { hasWorkingAgent, latestAgentActivityMs, toEpochMs } from '../../shared/workspace-activity';
 import { needsRelayUpdate, relayUpdateLabel } from '../relay-update';
 import type { Dashboard } from '../use-dashboard';
 import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
@@ -162,6 +163,17 @@ function buildPendingCreations(
   return { creatingWorkspaceIds, pendingCreations };
 }
 
+function sidebarActivity(workspace: WorkspaceInfo) {
+  const agentMs = latestAgentActivityMs(workspace);
+  const observedMs = toEpochMs(workspace.lastActivityAt) ?? 0;
+  // Only a working agent makes the poll time evidence of current agent activity.
+  const workingMs = hasWorkingAgent(workspace) ? observedMs : 0;
+  return {
+    agentActivityMs: Math.max(workingMs, agentMs ?? 0),
+    lastUpdateMs: agentMs ?? observedMs,
+  };
+}
+
 function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard: SidebarState }) {
   const { selectedWorkspaceId, selectProject, selectWorkspace } = dashboard;
   const snapshot = dashboard.snapshots[project.id];
@@ -172,7 +184,7 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
   const workspaces = useMemo<SidebarWorkspaceEntry[]>(() => {
     if (!snapshot || (!snapshot.connected && !snapshot.stale)) return [];
     const allTasks = tasks?.fetchedAt ? tasks.tasks : [];
-    return snapshot.workspaces.map((workspace) => {
+    const entries = snapshot.workspaces.map((workspace) => {
       const task = tasks?.fetchedAt ? workspaceTask(workspace, tasks) : null;
       const title = task?.title.trim();
       const displayName = title && title !== task?.id ? title : workspace.name;
@@ -187,8 +199,16 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
         parentId,
         parentTitle,
         root: isRootWorkspace(workspace, project),
+        ...sidebarActivity(workspace),
       };
     });
+    // Working agents share the same poll time. Use their last updates to break ties.
+    return entries.sort(
+      (a, b) =>
+        Number(b.root) - Number(a.root) ||
+        b.agentActivityMs - a.agentActivityMs ||
+        b.lastUpdateMs - a.lastUpdateMs
+    );
   }, [snapshot, tasks, project]);
   const creations = snapshot?.connected
     ? dashboard.workspaceCreation.creatingForProject(project.id)
