@@ -65,7 +65,7 @@ import {
   shellQuote,
 } from './ssh';
 
-export const RELAY_VERSION = '2.9.0';
+export const RELAY_VERSION = '2.10.0';
 
 function requiresModelSupport(step: PlanStep): boolean {
   if (step.stepType === 'depend_on') return false;
