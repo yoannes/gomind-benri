@@ -182,12 +182,32 @@ describe('Git worktree removal in real temporary repositories', () => {
     expect(blocked).toMatchObject({ ok: false, code: 'uncommitted_changes' });
     expect((await fs.stat(wt)).isDirectory()).toBe(true);
 
-    const forced = await removeGitWorktree(project, root, wt, { force: true });
+    const forced = await removeGitWorktree(project, root, wt, {
+      force: true,
+      deleteBranch: false,
+      branch: 'feat-dirty',
+    });
     expect(forced).toEqual({ ok: true });
     await expect(fs.stat(wt)).rejects.toThrow();
+    expect(git(root, 'branch', '--list', 'feat-dirty')).toContain('feat-dirty');
   });
 
-  it('deletes merged branches and preserves unmerged branches with a warning', async () => {
+  it('stops before removal if the checkout switched branches', async () => {
+    runViaLocalShell();
+    const { parent, root } = await createTempRepo();
+    const wt = path.join(parent, 'topic');
+    git(root, 'worktree', 'add', '-b', 'original', wt);
+    git(wt, 'switch', '-qc', 'replacement');
+    const result = await removeGitWorktree(project, root, wt, {
+      deleteBranch: true,
+      branch: 'original',
+    });
+    expect(result).toMatchObject({ ok: false, code: 'failed' });
+    expect(git(wt, 'branch', '--show-current')).toBe('replacement');
+    expect(git(root, 'branch', '--list', 'original')).toContain('original');
+  });
+
+  it('deletes merged branches and quietly preserves unmerged branches', async () => {
     runViaLocalShell();
     const { parent, root } = await createTempRepo();
 
@@ -205,7 +225,7 @@ describe('Git worktree removal in real temporary repositories', () => {
     });
     expect(git(root, 'branch', '--list', 'feat-merged')).toBe('');
 
-    // 2. Unmerged branch -> worktree removed, branch preserved with warning
+    // 2. Unmerged branch -> worktree removed, branch preserved
     const unmergedWt = path.join(parent, 'wt-unmerged');
     git(root, 'worktree', 'add', '-b', 'feat-unmerged', unmergedWt);
     await fs.writeFile(path.join(unmergedWt, 'work.txt'), 'unmerged commit');
@@ -216,14 +236,54 @@ describe('Git worktree removal in real temporary repositories', () => {
       deleteBranch: true,
       branch: 'feat-unmerged',
     });
-    expect(unmergedRes).toMatchObject({
+    expect(unmergedRes).toEqual({
       ok: true,
       branchDeleted: false,
       branchDeleteOutcome: 'preserved',
-      warning: expect.stringContaining('feat-unmerged'),
     });
     await expect(fs.stat(unmergedWt)).rejects.toThrow();
     expect(git(root, 'branch', '--list', 'feat-unmerged')).toContain('feat-unmerged');
+  });
+
+  it('checks the root upstream when the local checkout lags behind a merge', async () => {
+    runViaLocalShell();
+    const { parent, root } = await createTempRepo();
+    const wt = path.join(parent, 'topic');
+    const branch = 'feat/topic';
+    const upstream = 'refs/remotes/team/trunk';
+    const start = git(root, 'rev-parse', 'HEAD');
+    git(root, 'remote', 'add', 'team', root);
+    git(root, 'worktree', 'add', '--no-track', '-b', branch, wt);
+    git(wt, 'commit', '-q', '--allow-empty', '-m', 'merged change');
+    const tip = git(wt, 'rev-parse', 'HEAD');
+    git(root, 'update-ref', upstream, tip);
+    git(root, 'branch', '--set-upstream-to=team/trunk', 'main');
+
+    const result = await removeGitWorktree(project, root, wt, { deleteBranch: true, branch });
+    expect(result).toEqual({ ok: true, branchDeleted: true, branchDeleteOutcome: 'deleted' });
+    expect(git(root, 'branch', '--list', branch)).toBe('');
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(start);
+    expect(git(root, 'rev-parse', upstream)).toBe(tip);
+  });
+
+  it('keeps commits made after a merge even when the topic upstream is gone', async () => {
+    runViaLocalShell();
+    const { parent, root } = await createTempRepo();
+    const wt = path.join(parent, 'topic');
+    const branch = 'feature';
+    git(root, 'remote', 'add', 'origin', root);
+    git(root, 'worktree', 'add', '-b', branch, wt);
+    git(wt, 'commit', '-q', '--allow-empty', '-m', 'merged change');
+    git(root, 'update-ref', 'refs/remotes/origin/main', branch);
+    git(root, 'branch', '--set-upstream-to=origin/main', 'main');
+    git(wt, 'config', 'branch.feature.remote', 'origin');
+    git(wt, 'config', 'branch.feature.merge', 'refs/heads/feature');
+    git(wt, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    const tip = git(wt, 'rev-parse', 'HEAD');
+
+    const result = await removeGitWorktree(project, root, wt, { deleteBranch: true, branch });
+    expect(result).toEqual({ ok: true, branchDeleted: false, branchDeleteOutcome: 'preserved' });
+    expect(git(root, 'rev-parse', branch)).toBe(tip);
   });
 });
 

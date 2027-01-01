@@ -175,6 +175,38 @@ export interface GitWorktreeRemoveOptions {
   branch?: string | null;
 }
 
+// The primary checkout can lag behind its remote-tracking branch. When the latter
+// contains the topic, point Git's own safe delete at that ref for this command only.
+// A separate remote mapping avoids resolving the topic's old upstream to itself.
+const branchCleanup = `
+merged_upstream() {
+  # An equals sign would end the config key in git -c.
+  case "$branch" in *=*) return 1 ;; esac
+  if ! base=$(git rev-parse --verify --symbolic-full-name '@{upstream}'); then
+    primary=$(git branch --show-current) || return 1
+    [ -n "$primary" ] || return 1
+    base="refs/remotes/origin/$primary"
+  fi
+  case "$base" in refs/remotes/*) ;; *) return 1 ;; esac
+  git merge-base --is-ancestor "refs/heads/$branch" "$base"
+}
+delete_merged_branch() {
+  if merged_upstream; then
+    set -- -c "branch.$branch.remote=benri-cleanup-$$" \\
+           -c "branch.$branch.merge=refs/heads/$branch" \\
+           -c "remote.benri-cleanup-$$.fetch=refs/heads/$branch:$base"
+  fi
+  git "$@" branch -d -- "$branch"
+}
+if ! git show-ref --verify --quiet "refs/heads/$branch"; then
+  outcome=not-found
+elif delete_merged_branch >/dev/null 2>&1; then
+  outcome=deleted
+else
+  outcome=preserved
+fi
+printf '%s%s\\n' '${GIT_BRANCH_OUTCOME_PREFIX}' "$outcome"`;
+
 export function buildRemoveGitWorktreeScript(
   root: string,
   targetPath: string,
@@ -183,28 +215,19 @@ export function buildRemoveGitWorktreeScript(
   if (!path.isAbsolute(targetPath) || hasControlCharacters(targetPath)) {
     throw new Error('Invalid worktree path.');
   }
-  const branch = options.branch?.trim() || null;
-  if (options.deleteBranch && branch && (branch.startsWith('-') || hasControlCharacters(branch))) {
+  const branch = options.deleteBranch ? options.branch?.trim() : null;
+  if (branch && (branch.startsWith('-') || hasControlCharacters(branch))) {
     throw new Error('Invalid Git branch name.');
   }
-  const branchCleanup =
-    options.deleteBranch && branch
-      ? `
+  const verifyBranch = branch
+    ? `
 branch=${shellQuote(branch)}
-if checked=$(git check-ref-format --branch "$branch" 2>/dev/null) && [ "$checked" = "$branch" ]; then
-  if git show-ref --verify --quiet "refs/heads/$branch"; then
-    if git branch -d -- "$branch" >/dev/null 2>&1; then
-      printf '%sdeleted\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
-    else
-      printf '%spreserved\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
-    fi
-  else
-    printf '%snot-found\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
-  fi
-else
-  printf '%sskipped\\n' '${GIT_BRANCH_OUTCOME_PREFIX}'
+if ! checked=$(git check-ref-format --branch "$branch" 2>/dev/null) || [ "$checked" != "$branch" ] ||
+   [ "$(git -C "$target_real" symbolic-ref --quiet HEAD)" != "refs/heads/$branch" ]; then
+  echo "Workspace branch changed. Refresh and try again." >&2
+  exit 1
 fi`
-      : '';
+    : '';
 
   return `${enterCheckout(root)}
 root_real="$(pwd -P)"
@@ -221,26 +244,17 @@ fi
 if [ "$target_real" = "$root_real" ]; then
   echo "The main repository checkout cannot be removed." >&2
   exit 3
-fi
+fi${verifyBranch}
 git worktree remove ${options.force ? '--force ' : ''}-- "$target_real" >&2
-printf '%s\\n' '${GIT_WORKTREE_REMOVED_MARKER}'${branchCleanup}`;
+printf '%s\\n' '${GIT_WORKTREE_REMOVED_MARKER}'${branch ? branchCleanup : ''}`;
 }
 
-function parseGitRemoveSuccess(
-  lines: string[],
-  options: GitWorktreeRemoveOptions
-): WorkspaceRemoveResult {
+function parseGitRemoveSuccess(lines: string[]): WorkspaceRemoveResult {
   const outcomeLine = lines.find((line) => line.startsWith(GIT_BRANCH_OUTCOME_PREFIX));
   const outcome = outcomeLine ? outcomeLine.slice(GIT_BRANCH_OUTCOME_PREFIX.length) : null;
-  const branch = options.branch?.trim();
-  const warning =
-    outcome === 'preserved' && branch
-      ? `Workspace removed, but branch "${branch}" was kept because Git could not confirm it is merged.`
-      : undefined;
   return {
     ok: true,
     ...(outcome ? { branchDeleted: outcome === 'deleted', branchDeleteOutcome: outcome } : {}),
-    ...(warning ? { warning } : {}),
   };
 }
 
@@ -278,7 +292,7 @@ export function parseRemoveGitWorktreeResult(
 ): WorkspaceRemoveResult {
   const lines = result.stdout.split('\n').map((line) => line.trim());
   if (lines.includes(GIT_WORKTREE_REMOVED_MARKER)) {
-    return parseGitRemoveSuccess(lines, options);
+    return parseGitRemoveSuccess(lines);
   }
   return parseGitRemoveFailure(result, options);
 }
