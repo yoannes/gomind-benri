@@ -4,16 +4,17 @@ description: >-
   Run Benri's release-PR workflow end to end: inspect commits since the last
   release tag, draft release notes and confirm the target version with the
   maintainer, create the release/<version> branch, open the Release v<version>
-  PR, watch PR checks, merge to main once green, and watch the Tag release PR
-  and Benri release workflows until the draft GitHub Release is ready. Use when
-  the user asks to release Benri, cut a new version, or prepare a Benri release
-  PR.
+  PR, watch PR checks, merge to main once green, watch the Tag release PR and
+  Benri release workflows, verify the 5 signed assets, and publish the GitHub
+  Release (leaving it as a draft only if explicitly requested). Use when the
+  user asks to release Benri, cut a new version, or prepare a Benri release PR.
 ---
 
 # Benri Release (PR Workflow)
 
-Automates Benri's release-PR procedure documented in `RELEASING.md`, stopping at
-the verified **Draft GitHub Release** for manual publication.
+Automates Benri's release-PR procedure documented in `RELEASING.md` through
+verifying the 5 signed/notarized assets and **publishing the GitHub Release**
+(unless the user explicitly asks to leave it as a draft).
 
 ## Guardrails
 
@@ -29,8 +30,12 @@ the verified **Draft GitHub Release** for manual publication.
 - **Exact naming contract:** `.github/workflows/release-pr.yml` requires the
   branch `release/<version>`, the PR title `Release v<version>`, a matching
   `package.json` `"version"`, and a merge by the repository owner (`yoannes`).
-- **Never auto-publish:** Leave the resulting GitHub Release as a draft for
-  manual checksum/DMG verification and publication.
+- **Publish by default after verifying assets:** Once the user confirms the
+  release in Step 3 and `release.yml` finishes with all 5 verified assets
+  attached, update the release body with the approved release notes and publish
+  the GitHub Release (`--draft=false --latest` for stable releases, or
+  `--draft=false --prerelease` for `-alpha`/`-beta`/`-rc`). Only leave the
+  release as a draft when the user explicitly asks for a draft.
 
 ---
 
@@ -200,16 +205,36 @@ Record the PR number and URL.
    gh run watch <release-run-id> --exit-status --interval 15
    ```
 
-3. **Verify the Draft GitHub Release:**
+3. **Verify Assets and Publish the GitHub Release:**
    ```bash
    gh release view "v<version>" --json url,name,isDraft,isPrerelease,assets
    ```
-   Confirm `isDraft` is `true` and all 5 expected assets are attached:
+   Confirm all 5 expected assets are attached:
    - `Benri-<version>-arm64.dmg`
    - `Benri-<version>-arm64.zip`
    - `Benri-<version>-arm64.zip.blockmap`
    - `latest-mac.yml`
    - `SHA256SUMS`
+
+   Unless the user explicitly asked for a draft, update the release body with
+   the approved release notes (plus the `Full Changelog` link) and publish it:
+   - Stable release (`X.Y.Z`):
+     ```bash
+     gh release edit "v<version>" --draft=false --latest --notes-file - <<'EOF'
+     <approved release notes>
+     EOF
+     ```
+   - Prerelease (`X.Y.Z-(alpha|beta|rc).N`):
+     ```bash
+     gh release edit "v<version>" --draft=false --prerelease --notes-file - <<'EOF'
+     <approved release notes>
+     EOF
+     ```
+   Verify publication:
+   ```bash
+   gh release view "v<version>" --json url,name,tagName,isDraft,isPrerelease,publishedAt
+   ```
+   Confirm `isDraft` is `false` and `publishedAt` is set.
 
 ---
 
@@ -219,9 +244,7 @@ Return a concise summary with:
 
 - Merged PR link and `main` merge commit SHA
 - Completed run links for `Tag release PR` and `Benri release`
-- Direct link to the **Draft** GitHub Release (`Benri v<version>`) and the
+- Direct link to the published GitHub Release (`Benri v<version>`) and the
   Releases page
-- Confirmation that all 5 verified assets are attached
-- Reminder of the manual verification & publication steps from `RELEASING.md`
-  (`shasum -a 256 -c SHA256SUMS`, install and launch the DMG on Apple Silicon,
-  then publish the draft)
+- Confirmation that all 5 verified assets are attached and `isDraft` is `false`
+  (or `true` if the user explicitly requested a draft)

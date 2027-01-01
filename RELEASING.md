@@ -112,10 +112,12 @@ Manually pushed version tags still trigger the build directly.
 ## Publish and verify
 
 Open [Releases](https://github.com/yoannes/gomind-benri/releases) and edit
-the draft. Check the commit, generated notes and prerelease setting. The DMG
-is for manual installs. The ZIP, `.zip.blockmap` and `latest-mac.yml` support
-in-app updates. Download all four files plus `SHA256SUMS` into one directory.
-Run `shasum -a 256 -c SHA256SUMS` there and confirm all four pass.
+the draft (or publish directly via `gh release edit v<version> --draft=false --latest`
+for a stable release after verifying all five assets are attached). Check the
+commit, release notes and prerelease setting. The DMG is for manual installs.
+The ZIP, `.zip.blockmap` and `latest-mac.yml` support in-app updates. To verify
+downloads locally, place all four files plus `SHA256SUMS` in one directory and
+run `shasum -a 256 -c SHA256SUMS` to confirm all four pass.
 
 Install from the DMG on an Apple Silicon Mac. Launch Benri from Applications
 and check the bundled relay on each supported host platform with test data.
