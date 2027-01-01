@@ -287,16 +287,29 @@ function buildOfflineRelay(dir: string) {
   );
   const args = ['--edition=2021', '--crate-name', 'benri_relay'];
   const artifact = z.object({
-    target: z.object({ name: z.string() }),
+    reason: z.literal('compiler-artifact'),
+    target: z.object({ name: z.string(), kind: z.array(z.string()) }),
     filenames: z.array(z.string()),
   });
   const dependencies = new Set(['libc', 'serde', 'serde_json', 'sha2']);
+  const searchDirs = new Set<string>();
   for (const line of output.trim().split('\n')) {
     const item = artifact.safeParse(JSON.parse(line)).data;
-    const lib = item?.filenames.find((file) => file.endsWith('.rlib'));
-    if (item && lib && dependencies.delete(item.target.name)) {
-      args.push('-L', `dependency=${path.dirname(lib)}`, '--extern', `${item.target.name}=${lib}`);
+    if (!item || item.target.kind.includes('bin') || item.target.kind.includes('custom-build')) {
+      continue;
     }
+    for (const file of item.filenames) {
+      if (/\.(?:rlib|so|dylib|dll)$/.test(file)) {
+        searchDirs.add(path.dirname(file));
+      }
+    }
+    const lib = item.filenames.find((file) => file.endsWith('.rlib'));
+    if (lib && dependencies.delete(item.target.name)) {
+      args.push('--extern', `${item.target.name}=${lib}`);
+    }
+  }
+  for (const searchDir of searchDirs) {
+    args.push('-L', `dependency=${searchDir}`);
   }
   expect(dependencies.size).toBe(0);
   const version = readFileSync(path.join(cwd, 'Cargo.toml'), 'utf8').match(
