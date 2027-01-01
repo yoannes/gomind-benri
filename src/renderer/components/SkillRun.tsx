@@ -14,9 +14,10 @@ import {
   type WorkflowConfig,
   type WorkspaceInfo,
 } from '../../shared/types';
-import { taskWorkspaceNames } from '../../shared/workflow';
+import { taskWorkspaceNames, workspaceCreationDefaults } from '../../shared/workflow';
 import { readSkillChoice } from '../workspace-preferences';
 import { ProviderIcon } from './ProviderIcon';
+import { TaskDependencyList } from './TaskDependencies';
 import {
   defaultProviderAccountId,
   isLaunchAccountValid,
@@ -36,6 +37,7 @@ export interface SkillTarget {
 
 export interface SkillLaunch {
   target: SkillTarget;
+  tasks: readonly GomindTaskInfo[];
   choiceKey: string;
   project: ProjectConfig;
   config: WorkflowConfig;
@@ -296,6 +298,7 @@ export function SkillForm({
   }
 
   function renderPreview() {
+    const { statusAfterCreate } = workspaceCreationDefaults(task, config);
     const release =
       name === 'review' || (name.endsWith('-review') && !name.endsWith('code-review'));
     return (
@@ -311,10 +314,9 @@ export function SkillForm({
             This skill may commit, rebase, push, merge or deploy changes for {task.id}.
           </p>
         )}
-        {!workspace && config.workspaceCreate.statusAfterCreate && (
+        {!workspace && statusAfterCreate && (
           <p className="skill-warn">
-            Benri will move this task to{' '}
-            {taskStatusLabel(config.workspaceCreate.statusAfterCreate, config)} before launch.
+            Benri will move this task to {taskStatusLabel(statusAfterCreate, config)} before launch.
           </p>
         )}
       </>
@@ -421,6 +423,7 @@ export function SkillForm({
       }}
     >
       {headingId && renderTarget()}
+      {!workspace && <TaskDependencyList task={task} tasks={launch.tasks} config={config} />}
       {!catalog && (
         <div className="skill-loading" role="status">
           <Loader2 size={15} className="spin" /> Reading skills and agents…

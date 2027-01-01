@@ -13,9 +13,9 @@ import type {
 } from '../shared/types';
 import {
   classifyWorkspaceAttention,
-  getOpenTasksWithoutWorkspace,
   matchesGomindUserAssignee,
   matchTaskToWorkspace,
+  tasksWithoutWorkspace,
   type WorkspaceAttentionInfo,
 } from '../shared/workflow';
 import { taskStatusOptions } from './task-status-options';
@@ -223,13 +223,9 @@ export function useWorkspaceList({
 
   const unlinkedTasks = useMemo(() => {
     if (snapshot?.gitWorktrees?.error !== null || !tasksSnap?.config || !tasksSnap.fetchedAt) {
-      return { tasks: [], allTasks: [] };
+      return { tasks: [], allTasks: [], openSubjects: new Set<string>() };
     }
-    const tasks = getOpenTasksWithoutWorkspace(
-      tasksSnap.tasks,
-      snapshot.workspaces,
-      tasksSnap.config
-    );
+    const tasks = tasksWithoutWorkspace(tasksSnap.tasks, snapshot.workspaces, tasksSnap.config);
     return unlinkedTaskData(tasks, tasksSnap);
   }, [snapshot, tasksSnap]);
 

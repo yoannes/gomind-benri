@@ -8,9 +8,9 @@ worktrees created outside Benri.
 - Select any workspace in the sidebar to open its **Overview** tab: working tree
   status, branch commits (with **Older** / **Newer** pagination), linked GoMind
   task details, parent/subtask links, recent comments, and linked containers.
-- Click **Create workspace** on an eligible task card (or ask **Project chat**
-  to create one) to create a worktree using the `benri.yaml` branch and folder
-  patterns.
+- Click **Create workspace** on a task card in any status, or ask **Project chat**
+  to create one. For completed tasks, select **View all** and search by task ID.
+  Benri uses the `benri.yaml` branch and folder patterns.
 - Click the trash icon on a non-root workspace to remove it safely. Benri
   protects the root worktree and asks before force-removing uncommitted files or
   deleting the local branch.
@@ -123,7 +123,8 @@ the server.
 - Choose the skill, agent (`claude`, `codex`, or `agy`), account, and arguments,
   then review the prompt before launching.
 - Set `workspaceCreate.skill.default` and `autoRun: true` in `benri.yaml` to
-  make a default skill one click from a task card.
+  launch a default skill on creation for mapped open statuses in
+  `workspaceCreate.allowedStatuses`.
 
 ## Steering a running agent
 

@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from 'react';
+import { canCreateTaskWorkspace } from '../../shared/workflow';
 import type { Dashboard } from '../use-dashboard';
 import { agentChoiceKey, rememberSkillChoice, skillChoiceKey } from '../workspace-preferences';
 import { ConfirmCloseSessionModal } from './ConfirmCloseSessionModal';
@@ -12,7 +14,11 @@ function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLau
   const config = tasksSnap?.config;
   if (!target || selectedProject?.id !== target.projectId || !config?.workspaceCreate.skill.enabled)
     return null;
-  const { task, workspace } = target;
+  const { workspace } = target;
+  const task = workspace
+    ? target.task
+    : dashboard.unlinkedTasks.tasks.find((item) => item.subject === target.task.subject);
+  if (!task || (!workspace && !canCreateTaskWorkspace(task, config))) return null;
   if (workspace && dashboard.workspaceRemoval.isRemoving(workspace.id)) return null;
   const choiceKey = skillChoiceKey(
     selectedProject,
@@ -20,7 +26,8 @@ function skillLaunch(dashboard: Dashboard, target: SkillTarget | null): SkillLau
     selectedGomindUser?.id
   );
   return {
-    target,
+    target: { ...target, task },
+    tasks: dashboard.unlinkedTasks.allTasks,
     choiceKey,
     project: selectedProject,
     config,
@@ -47,6 +54,50 @@ function launcherSkill(dashboard: Dashboard) {
   });
 }
 
+function useSkillSession({
+  sessionTabs,
+  launchTarget,
+  selectedGomindUser,
+  providerOwner,
+  canLaunchSessions,
+}: Dashboard) {
+  const { view, openSession } = sessionTabs;
+  const scope = JSON.stringify([sessionTabs.scope, selectedGomindUser?.id, providerOwner]);
+  const pending = useRef<{ scope: string; view: typeof view; follow: AbortController } | null>(
+    null
+  );
+  useLayoutEffect(() => {
+    const active = pending.current;
+    if (active && (!canLaunchSessions || active.view !== view || active.scope !== scope)) {
+      active.follow.abort();
+    }
+  }, [scope, view, canLaunchSessions]);
+  useLayoutEffect(() => () => pending.current?.follow.abort(), []);
+
+  // Only follow a launch from the session bar while the user is waiting.
+  // Cancelling the tab switch leaves the request and its notices running.
+  return async (launch: ReturnType<SkillLaunch['start']>) => {
+    const workspace = launchTarget?.workspace;
+    if (!workspace || view?.workspaceId !== workspace.id) return;
+    pending.current?.follow.abort();
+    const follow = new AbortController();
+    pending.current = { scope, view, follow };
+    const options = { capture: true, signal: follow.signal };
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'blur']) {
+      window.addEventListener(event, () => follow.abort(), options);
+    }
+    try {
+      const result = await launch;
+      if (follow.signal.aborted) return;
+      const run = result?.ok ? result.skill : undefined;
+      if (run?.ok && run.session) openSession(run.session, workspace.name, workspace.id);
+    } finally {
+      follow.abort();
+      if (pending.current?.follow === follow) pending.current = null;
+    }
+  };
+}
+
 export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
   const {
     historyOpen,
@@ -69,6 +120,7 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
   } = dashboard;
   const pendingRemoveWorkspace = workspaceRemoval.pending;
   const skill = skillLaunch(dashboard, dashboard.skillRun);
+  const onSkillLaunch = useSkillSession(dashboard);
 
   return (
     <>
@@ -139,6 +191,7 @@ export function SessionDialogs({ dashboard }: { dashboard: Dashboard }) {
           agentChoiceKey={agentChoiceKey(selectedProject, dashboard.selectedGomindUser?.id)}
           relayConnected={snapshot?.relay?.state === 'connected'}
           onClose={() => setLaunchTarget(null)}
+          onSkillLaunch={onSkillLaunch}
           onOpened={(session) => {
             setLaunchTarget(null);
             const { id, name } = launchTarget.workspace;

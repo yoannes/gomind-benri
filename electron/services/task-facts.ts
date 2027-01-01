@@ -83,7 +83,8 @@ export function extractDependencyIds(
   const out: string[] = [];
   for (const token of tokens) {
     const id = extractTaskIdFromSubject(token, config) ?? token;
-    if (id.toLowerCase() !== taskId.toLowerCase()) out.push(id);
+    const lowerId = id.toLowerCase();
+    if (lowerId !== 'none' && lowerId !== taskId.toLowerCase()) out.push(id);
   }
   return out;
 }

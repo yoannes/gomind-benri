@@ -1,11 +1,13 @@
-import { ChevronDown, ChevronRight, CornerDownRight, Link2, ListTree, User } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerDownRight, ListTree, User } from 'lucide-react';
 import { type ReactNode, type Ref, useState } from 'react';
 import { taskStatusLabel } from '../../shared/task-status';
 import type { GomindTaskInfo, WorkflowConfig } from '../../shared/types';
 import { canCreateTaskWorkspace, findParentTask } from '../../shared/workflow';
 import { CreateTaskWorkspace } from './CreateTaskWorkspace';
 import { TaskPriorityBadge } from './StatusBadge';
+import { TaskDependencyBadges } from './TaskDependencies';
 import { TaskFieldLabel, TaskLabels } from './TaskFields';
+import { TaskStatusSelect } from './TaskStatusSelect';
 import type { WorkspaceCreation } from './use-workspace-creation';
 import './tasks-without-workspace.css';
 
@@ -14,10 +16,12 @@ interface Props {
   task: GomindTaskInfo | string;
   heading?: 'h3' | 'h5';
   reference?: boolean;
-  previewTasks?: readonly GomindTaskInfo[];
+  allTasks: readonly GomindTaskInfo[];
+  preview?: boolean;
   isMine: boolean;
   group?: { collapsed: boolean; onToggle: () => void };
   config: WorkflowConfig;
+  statusEdit?: { projectId: string; fetchedAt: string | null; disabled: boolean };
   creation?: WorkspaceCreation;
   openRef?: Ref<HTMLButtonElement>;
   onOpenTask: (task: GomindTaskInfo, button: HTMLButtonElement) => void;
@@ -46,12 +50,21 @@ function PreviewParent({
   );
 }
 
+const statusTone = {
+  queued: 'gray',
+  active: 'blue',
+  review: 'green',
+  done: 'green',
+  unknown: 'gray',
+} as const;
+
 function TaskHeading({
   task,
   config,
+  statusEdit,
   heading: Heading = 'h3',
   children,
-}: Pick<Props, 'config' | 'heading'> & {
+}: Pick<Props, 'config' | 'heading' | 'statusEdit'> & {
   task: GomindTaskInfo | undefined;
   children: ReactNode;
 }) {
@@ -66,14 +79,21 @@ function TaskHeading({
         </Heading>
       )}
       <TaskPriorityBadge priority={task?.priority ?? null} label={fields.priority?.label} />
-      {task?.status && (
-        <span className={`task-state ${task.lifecycle}`}>
+      {task && statusEdit ? (
+        <TaskStatusSelect
+          {...statusEdit}
+          task={task}
+          config={config}
+          badge={statusTone[task.lifecycle]}
+        />
+      ) : task?.status ? (
+        <span className={`task-state ${statusTone[task.lifecycle]}`}>
           <span>
             <TaskFieldLabel label={fields.status.label} />
             {taskStatusLabel(task.status, config)}
           </span>
         </span>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -99,12 +119,7 @@ function TaskMetadata({
         </span>
         {isMine && expanded && <span className="badge badge-blue">You</span>}
       </span>
-      {task.dependsOn.length > 0 && (
-        <span className="task-dependencies">
-          <Link2 size={12} />
-          {fields.dependsOn?.label ?? 'Depends on'} {task.dependsOn.join(', ')}
-        </span>
-      )}
+      <TaskDependencyBadges ids={task.dependsOn} label={fields.dependsOn?.label} />
       {expanded && <TaskLabels label={fields.labels?.label} labels={task.labels} />}
     </>
   );
@@ -169,17 +184,19 @@ export function TaskCard({
   task: source,
   heading,
   reference,
-  previewTasks,
+  allTasks,
+  preview,
   isMine,
   group,
   config,
+  statusEdit,
   creation,
   openRef,
   onOpenTask,
   onChooseSkill,
 }: Props) {
   const [id, task] = typeof source === 'string' ? [source, undefined] : [source.id, source];
-  const expanded = !previewTasks;
+  const expanded = !preview;
   const Card = task ? 'article' : 'div';
   const toggleLabel = `${group?.collapsed ? 'Expand' : 'Collapse'} subtasks for ${id}`;
   return (
@@ -188,7 +205,7 @@ export function TaskCard({
       aria-label={task ? `Task ${id}` : undefined}
       aria-description={expanded && task?.parentId ? `Subtask of ${task.parentId}` : undefined}
     >
-      <TaskHeading task={task} config={config} heading={heading}>
+      <TaskHeading task={task} config={config} heading={heading} statusEdit={statusEdit}>
         {group && (
           <button
             type="button"
@@ -222,18 +239,15 @@ export function TaskCard({
         )}
         {!task && <span>Details unavailable</span>}
       </TaskHeading>
-      {previewTasks && task && (
-        <PreviewParent
-          task={task}
-          allTasks={previewTasks}
-          label={config.gomind.fields.parent?.label}
-        />
+      {preview && task && (
+        <PreviewParent task={task} allTasks={allTasks} label={config.gomind.fields.parent?.label} />
       )}
       {task && (
         <TaskBody task={task} config={config} isMine={isMine} expanded={expanded}>
           {creation && canCreateTaskWorkspace(task, config) && (
             <CreateTaskWorkspace
               task={task}
+              tasks={allTasks}
               config={config}
               creation={creation}
               onChooseSkill={onChooseSkill}

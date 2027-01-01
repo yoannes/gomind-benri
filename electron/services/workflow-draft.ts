@@ -192,9 +192,9 @@ Workspace naming and creation
 Use the repository's naming convention for both creation and matching. Supported placeholders are {id} for the ticket ID, {id_lower} for lowercase and {id_upper} for uppercase. Quote patterns in YAML.
 - workspaceLink.branchPattern generates the Git branch. Include a branch prefix only if documented.
 - workspaceLink.namePattern generates the workspace name. Use a single directory name without slashes.
-- workspaceCreate.enabled controls whether eligible tasks offer workspace creation.
+- workspaceCreate.enabled controls whether synced tasks without a workspace offer creation in any status.
 - workspaceCreate.worktreeRoot is the parent directory for Git worktrees, absolute or relative to the checkout. Keep ../worktrees unless documented.
-- workspaceCreate.allowedStatuses lists the mapped open statuses in which this project starts or resumes work in a workspace (such as queued and active statuses). Follow repository rules and the lifecycle. Use [] and flag uncertainty if no start state is evident.
+- workspaceCreate.allowedStatuses lists the mapped open statuses where automatic status changes and skill launches may run on creation. Manual creation works in any status. Use [] and flag uncertainty if no start state is evident.
 - workspaceCreate.baseBranch overrides the starting branch. Keep null for Git HEAD.
 - workspaceCreate.statusAfterCreate must stay null so Benri preserves the current status. A configured status from gomind.statuses would be applied after successful creation and before any skill runs. A skill can manage its own transitions.
 
@@ -208,7 +208,7 @@ Optional agent launch
 Dashboard
 - attention.idleAfterMinutes sets the inactivity threshold in minutes, from 1 to 1440. Keep 15 unless documented.
 - attention.staleStackStatuses lists task statuses that mark a workspace stale when no agent or Autopilot is working. Include values from gomind.statuses.done even for projects without containers. Other listed statuses require a running container.
-- attention.hideUnlinkedStatuses hides additional statuses from No workspace. Keep [] unless the project specifies exclusions. Benri excludes mapped terminal statuses and shows unmapped GoMind statuses without assuming their lifecycle.
+- attention.hideUnlinkedStatuses hides additional statuses from the default No workspace list. Keep [] unless the project specifies exclusions. Search can find hidden and terminal tasks for workspace creation.
 - attention.defaultGroupBy chooses the initial grouping by attention, assignee or status. Use none for a flat list.`;
 
 export function buildDraftPrompt(

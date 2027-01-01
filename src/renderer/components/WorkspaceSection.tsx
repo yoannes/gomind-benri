@@ -291,11 +291,18 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
   const overview = activeTab === 'overview';
   const expanded = expandedTab === activeTab;
   const showTasks =
-    tasksSnap?.configured && unlinkedTasks.tasks.length > 0 && (overview || expanded);
+    tasksSnap?.configured &&
+    (expanded ? unlinkedTasks.tasks.length > 0 : overview && unlinkedTasks.openSubjects.size > 0);
   const taskList = showTasks &&
     tasksSnap.config && {
       ...unlinkedTasks,
       config: tasksSnap.config,
+      fetchedAt: tasksSnap.fetchedAt,
+      statusDisabled:
+        !dashboard.gomindStatuses[selectedProject.id]?.connected ||
+        tasksSnap.syncing ||
+        !!tasksSnap.stale ||
+        !!tasksSnap.error,
       statusFilterKey: taskStatusFilterKey(
         selectedProject,
         tasksSnap.config.gomind.collection,
@@ -306,7 +313,8 @@ export function WorkspaceSection({ dashboard, selectedProject }: ProjectViewProp
     <TaskActions
       toggleRef={taskToggle}
       tasksSnap={tasksSnap}
-      count={unlinkedTasks.tasks.length}
+      count={unlinkedTasks.openSubjects.size}
+      canSearch={unlinkedTasks.tasks.length > 0}
       pending={workspaceCreation.requests.some((request) => !request.result)}
       overview={overview}
       expanded={expanded}

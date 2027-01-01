@@ -343,8 +343,8 @@ test('links parent and child tasks across no-workspace list, workspace cards, si
     await expect(overview).toContainText('Child task two');
 
     await childRow.tap();
-    await expect(overview).toContainText('Parent feature');
-    await expect(overview).toContainText('in_progress');
+    await expect(electron.locator('.overview-relations dt')).toHaveText('Parent');
+    await expect(electron.locator('.overview-relations dd')).toHaveText('E2E-10');
     await expect(overview.getByRole('heading', /^Subtasks/)).toHaveCount(0);
   } finally {
     await gomind.close();

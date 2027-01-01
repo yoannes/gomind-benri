@@ -17,7 +17,6 @@ import {
   GitBranch,
   GitPullRequest,
   Globe,
-  Link2,
   ListTree,
   Loader,
   Loader2,
@@ -51,6 +50,7 @@ import { sessionTitle, standaloneAgents } from '../workspace-sessions';
 import { PullRequestChip } from './PullRequestChip';
 import { SharedActivityButton } from './SharedActivity';
 import { ContainerHealthBadge, TaskPriorityBadge } from './StatusBadge';
+import { TaskDependencyBadges } from './TaskDependencies';
 import { TaskFieldLabel } from './TaskFields';
 import { TaskStatusSelect } from './TaskStatusSelect';
 import { workspaceRemovalTitle } from './use-workspace-removal';
@@ -770,7 +770,6 @@ export function WorkspaceCard({
   }
 
   function renderWorkspaceLinks() {
-    const dependsOn = fields?.dependsOn?.label ?? 'Depends on';
     return (
       <>
         {(workspace.repoName || workspace.branch) && (
@@ -790,12 +789,7 @@ export function WorkspaceCard({
           </span>
         )}
         {workspace.issueRef && workspace.issueRef !== issueKey && <span>{workspace.issueRef}</span>}
-        {task && task.dependsOn.length > 0 && (
-          <span className="badge badge-gray" title={`${dependsOn} ${task.dependsOn.join(', ')}`}>
-            <Link2 size={11} />
-            {dependsOn} {task.dependsOn.join(', ')}
-          </span>
-        )}
+        {task && <TaskDependencyBadges ids={task.dependsOn} label={fields?.dependsOn?.label} />}
         <SubtasksBadge subtasks={subtasks} workflowConfig={workflowConfig} />
         {workspace.ports.length > 0 && (
           <span>

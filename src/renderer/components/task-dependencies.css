@@ -1,0 +1,61 @@
+.task-dependencies,
+.task-dependency-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.task-dependencies {
+  flex-wrap: wrap;
+}
+
+.task-dependencies .badge,
+.task-dependency-list .badge {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.task-dependency-list {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.task-dependency-list .task-dependency-label {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.task-dependency-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.task-dependency-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-top: 8px;
+}
+
+.skill-picker .task-dependency-list ul {
+  max-height: 36vh;
+  overflow-y: auto;
+}
+
+.skill-picker .task-dependency-list li {
+  padding: 9px 0;
+}
+
+.skill-picker .task-dependency-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.skill-picker .task-dependency-title {
+  flex: 1 1 150px;
+  color: var(--text-primary);
+}

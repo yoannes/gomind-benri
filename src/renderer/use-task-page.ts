@@ -13,7 +13,7 @@ interface Selection {
 
 export function useTaskPage(
   project: ProjectConfig | null,
-  { tasks, allTasks }: ReturnType<typeof unlinkedTaskData>,
+  { tasks, allTasks, openSubjects }: ReturnType<typeof unlinkedTaskData>,
   collection: string | null | undefined,
   auth: GomindAuthStatus | null,
   sharedOwner?: string | null
@@ -32,7 +32,7 @@ export function useTaskPage(
     return {
       task,
       scope: taskChatScope(project, null, task, collection, auth, sharedOwner),
-      readOnly: !unlinkedSubjects.has(subject),
+      readOnly: !openSubjects.has(subject),
     };
   }
 

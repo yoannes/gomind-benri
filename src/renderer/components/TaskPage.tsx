@@ -18,6 +18,7 @@ export function TaskPage({
 }: ProjectViewProps & { task: GomindTaskInfo; scope: string; readOnly: boolean }) {
   const { tasksSnap, taskPage, selectedGomindUser, workspaceCreation, setSkillRun } = dashboard;
   const config = tasksSnap?.config;
+  const { allTasks } = dashboard.unlinkedTasks;
   const back = useRef<HTMLButtonElement>(null);
   const returningCard = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -41,6 +42,7 @@ export function TaskPage({
           <li key={child.subject} className="task-list-child">
             <TaskCard
               task={child}
+              allTasks={allTasks}
               heading="h5"
               isMine={matchesGomindUserAssignee(child.assignee, selectedGomindUser)}
               config={config}
@@ -74,19 +76,22 @@ export function TaskPage({
             <button type="button" className="btn" ref={back} onClick={taskPage.back}>
               <ArrowLeft size={15} /> Back to {taskPage.parentId ?? 'tasks'}
             </button>
-            {!readOnly && config && canCreateTaskWorkspace(task, config) && (
-              <CreateTaskWorkspace
-                task={task}
-                config={config}
-                creation={workspaceCreation}
-                onChooseSkill={chooseSkill}
-              />
-            )}
+            {config &&
+              taskPage.unlinkedSubjects.has(task.subject) &&
+              canCreateTaskWorkspace(task, config) && (
+                <CreateTaskWorkspace
+                  task={task}
+                  tasks={allTasks}
+                  config={config}
+                  creation={workspaceCreation}
+                  onChooseSkill={chooseSkill}
+                />
+              )}
           </header>
           <TaskPanel
             task={task}
             readOnly={readOnly}
-            relatedTasks={dashboard.unlinkedTasks.allTasks}
+            relatedTasks={allTasks}
             renderSubtasks={renderSubtasks}
             isMine={matchesGomindUserAssignee(task.assignee, selectedGomindUser)}
             projectId={selectedProject.id}

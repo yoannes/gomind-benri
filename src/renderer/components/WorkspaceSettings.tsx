@@ -33,7 +33,8 @@ export function WorkspaceSettings({ settings }: SettingsProps) {
         <div className="field">
           <span>Each task workspace gets its own Git branch and worktree.</span>
           <span className="field-hint">
-            Choose eligible tasks, the worktree directory and branch names in your task workflow.
+            Create workspaces in any task status. Set the worktree directory and branch names in
+            your task workflow.
           </span>
         </div>
         <button type="button" className="settings-link" onClick={() => setSection('workflow')}>

@@ -1,4 +1,5 @@
 import type { GomindTaskInfo, ProjectTasksSnapshot } from '../shared/types';
+import type { tasksWithoutWorkspace } from '../shared/workflow';
 
 type Entry =
   | { kind: 'task'; id: string; task: GomindTaskInfo }
@@ -8,9 +9,14 @@ export type UnlinkedTaskRow = Entry & { children: UnlinkedTaskRow[] };
 
 const subtaskOrder = new Intl.Collator(undefined, { numeric: true });
 
-export function unlinkedTaskData(tasks: GomindTaskInfo[], snapshot: ProjectTasksSnapshot) {
+export function unlinkedTaskData(
+  { open, searchable }: ReturnType<typeof tasksWithoutWorkspace>,
+  snapshot: ProjectTasksSnapshot
+) {
+  const openSubjects = new Set(open.map((task) => task.subject));
   const { parentReferences } = snapshot;
-  if (!parentReferences?.length) return { tasks, allTasks: snapshot.tasks };
+  if (!parentReferences?.length)
+    return { tasks: searchable, openSubjects, allTasks: snapshot.tasks };
   const bySubject = new Map(snapshot.tasks.map((task) => [task.subject, task]));
   for (const parent of parentReferences) {
     const current = bySubject.get(parent.subject);
@@ -28,7 +34,8 @@ export function unlinkedTaskData(tasks: GomindTaskInfo[], snapshot: ProjectTasks
     );
   }
   return {
-    tasks: tasks.map((task) => bySubject.get(task.subject) ?? task),
+    tasks: searchable.map((task) => bySubject.get(task.subject) ?? task),
+    openSubjects,
     allTasks: [...bySubject.values()],
   };
 }

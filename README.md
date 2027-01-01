@@ -232,9 +232,9 @@ Add an optional `label` to any enabled field in `gomind.fields` to choose its di
 
 Use `gomind.statusLabels` to give individual status values display names. Here Benri shows **In Progress** wherever the task status is `Building`. Keys match without regard to case, including statuses found only on synced GoMind tasks. Missing or blank labels keep the original spelling. Search accepts both the display name and the original value. Workflow rules, saved filters and GoMind updates keep using the original values.
 
-- Map your collection's status names under `gomind.statuses`. Missing groups are empty, including when the whole mapping is absent. Benri uses the mapped queued and active values for `workspaceCreate.allowedStatuses` and the mapped terminal values for `attention.staleStackStatuses` unless you supply explicit lists. An empty list disables that behavior.
+- Map your collection's status names under `gomind.statuses`. Missing groups are empty, including when the whole mapping is absent. By default, queued and active statuses allow automatic actions on creation, and terminal statuses populate `attention.staleStackStatuses`. An explicit empty list disables the corresponding behavior.
 - **Stale workspaces** groups workspaces whose task status appears in `attention.staleStackStatuses`. Statuses mapped to `gomind.statuses.done` qualify even without running containers. Other listed statuses require a running container. Active agents, Autopilot runs and requests for input take priority.
-- **Tasks without a workspace** shows synced tasks with a status and no matching checkout. It excludes statuses in `gomind.statuses.done` and `attention.hideUnlinkedStatuses`. New GoMind statuses appear automatically. Map them to a lifecycle group to enable workflow actions such as workspace creation. If your workflow previously relied on built-in names, add those names to the appropriate groups.
+- **Tasks without a workspace** shows synced tasks with a status and no matching checkout. The default list omits statuses in `gomind.statuses.done` and `attention.hideUnlinkedStatuses`. New GoMind statuses appear automatically. To find a completed or hidden task for workspace creation, choose **View all**, clear filters and search by ID or title.
 - With explicit `gomind.fields`, include the optional fields your project uses. Omitted or disabled optional mappings are skipped. Set `gomind.writes.changeStatusPredicate` only for compatible JSON history and map `updatedAt` only for a writable date.
 - Set `gomind.fields.comments` to `false` to disable comments. For linked records, set `comments.subjectPattern` to `null` for read-only access or a pattern such as `"thread:{id}/{index}"` to generate numbered subjects. The legacy pattern is `"comment:{id}-{index}"`. Set unsupported author, creation or backlink predicates to `false`.
 
@@ -248,7 +248,7 @@ Click a card to open the task page. You can read the full description and recent
 
 On the task page, **Task chat** replaces **Project chat** and shows the task ID. The agent receives the task details and recent comments without a Git summary. Benri runs the agent in the verified project checkout and asks it to stay focused on the task. This conversation history is separate from project chat and from chat in a workspace created later.
 
-Click **Create workspace** on an eligible card or task page. Once Benri finds the matching checkout, the task moves to the worktree list.
+Click **Create workspace** on the card or task page in any status. Once Benri finds the matching checkout, the task moves to the worktree list.
 
 Benri reads `benri.yaml` at the repository root when present. Otherwise it uses the fallback workflow saved in **Settings → Task workflow**. The following example uses a workflow with lowercase branch names.
 
@@ -281,11 +281,13 @@ Task `EX-110` creates branch `ex-110` at `/srv/git/worktrees/EX-110` for the exa
 
 Benri uses `workspaceLink` to name the workspace and branch and to link the checkout back to its task after refresh.
 
-Use `allowedStatuses` to choose which open tasks offer the button, or set `enabled: false` to hide it. By default Benri keeps the current status. To change it after a confirmed creation, set `statusAfterCreate` to a value from `gomind.statuses`.
+Set `workspaceCreate.enabled: false` to disable task workspace creation. The `allowedStatuses` list controls automatic status changes and skill launches only. It defaults to the mapped queued and active statuses. Use `[]` to disable both automatic actions. Completed tasks, unmapped statuses and statuses outside the list keep their current status and require an explicit choice to run a skill. To change the status automatically after a confirmed creation, set `statusAfterCreate` to a value from `gomind.statuses`.
 
 ## Run a skill in a task workspace
 
-Open the arrow next to **Create workspace** and choose **Create & run skill…**. Pick a skill, agent and account, edit the arguments and review the prompt before starting. For an existing task workspace, choose **+ → Run skill** in the session bar or **Run skill** on its dashboard card. Both skip workspace creation and any configured status transition. Launching from **+** opens the new chat or terminal in a tab.
+Open the arrow next to **Create workspace** and choose **Create & run skill…**. Pick a skill, agent and account, edit the arguments and review the prompt before starting. For an existing task workspace, choose **+ → Run skill** in the session bar or **Run skill** on its dashboard card. Both skip workspace creation and any configured status transition.
+
+The picker closes immediately and a notice shows the launch progress. If you launch from **+** and wait, Benri selects the new session tab when it's ready. If you keep working, the session opens in the background.
 
 After a confirmed launch, the picker remembers the skill, agent and account locally for this project, GoMind user and collection. Each new task gets fresh arguments from the workflow. Canceling or failing to start leaves the saved choices unchanged. Changing the project server or repository clears them. Automatic launches always use the workflow settings.
 
@@ -293,7 +295,7 @@ Benri reads `.agents/skills/<name>/SKILL.md` in the selected repository on the p
 
 Set `workspaceCreate.skill.default` to the skill directory name to preselect it when no saved choice is available. For example, `default: start-task` with `arguments: "{id_lower}"` produces `start-task ex-110` for EX-110. The arguments also support `{id}` and `{id_upper}`. Leave `statusAfterCreate: null` when the skill handles its own status changes or waits for setup. An explicit status transition runs before the agent starts.
 
-- With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true` and a default skill, it shows **Create & run** with the configured skill name. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
+- With `autoRun: false`, the primary button only creates a workspace. With `autoRun: true` and a default skill, it shows **Create & run** for mapped open statuses in `workspaceCreate.allowedStatuses`. **Create workspace only** remains in the menu. Set `skill.enabled: false` to hide all skill entry points.
 - In **shared mode**, select your account under **AI providers** for each agent you use. Choose **Create & run skill…** to launch with your account through the shared relay. Server defaults are available only in personal mode.
 - **Server default** uses the server's configuration for Claude, Codex or Antigravity. Choosing a Benri account uses that account's provider configuration. Linux launches require the relay. For a direct SSH launch on macOS, keep the desktop connected for the duration of the run.
 
@@ -376,7 +378,9 @@ The first skill handles coverage and local repairs. The last skill tests the exa
 
 If you rebase after Code review, choose **Retry from Step … (Code review)** on the failed verification step. When the previous round’s commit is no longer an ancestor of the branch, Benri reviews the branch again from its configured base. Verification then runs on the new reviewed commit.
 
-Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. A manual step retry keeps the current round number, and rechecking a failed verification step does not start another automatic repair round if it fails again. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
+Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. If the verifier and judge confirm a branch failure on the last round, **Repair & retry review** starts one more repair with the diagnosis and review history. Benri reviews the new diff and verifies the resulting commit. Another confirmed failure stops for your decision again.
+
+**Rerun checks only** tests the same commit again. A manual retry keeps the automatic round limit in place. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
 
 ## Remove a workspace
 

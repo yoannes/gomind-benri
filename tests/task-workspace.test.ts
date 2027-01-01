@@ -20,6 +20,7 @@ import {
   matchTaskToWorkspace,
   parseWorkflowYaml,
   taskWorkspaceNames,
+  workspaceCreationDefaults,
 } from '../src/shared/workflow';
 import { parseWorkspaceScriptsFromYaml } from '../src/shared/workspace-scripts';
 
@@ -284,24 +285,31 @@ describe('create a workspace from a task', () => {
     expect(custom.workspaceCreate.allowedStatuses).toEqual(['Ready', 'Doing']);
   });
 
-  it('denies non-allowed open statuses by default and honors explicit allowedStatuses', async () => {
-    const review = await fixture({}, 'in_review');
-    assert(review.snap.config);
-    expect(canCreateTaskWorkspace(review.snap.tasks[0], review.snap.config)).toBe(false);
-    expect((await review.service.create(request)).ok).toBe(false);
-    expect(review.creates()).toHaveLength(0);
-
-    const explicit = await fixture(
-      { workflowYaml: `${mapped}workspaceCreate:\n  allowedStatuses: [todo]` },
-      'in_progress'
-    );
-    assert(explicit.snap.config);
-    expect(canCreateTaskWorkspace(explicit.snap.tasks[0], explicit.snap.config)).toBe(false);
-    expect((await explicit.service.create(request)).ok).toBe(false);
-    expect(explicit.creates()).toHaveLength(0);
+  it.each([
+    ['in_review', ''],
+    ['done', '  allowedStatuses: [done]'],
+    ['Needs_Design', '  allowedStatuses: [Needs_Design]'],
+    ['in_progress', '  allowedStatuses: [todo]'],
+    ['todo', '  allowedStatuses: []'],
+  ])('creates a plain workspace for %s outside automatic start states', async (status, allowed) => {
+    const workflowYaml = `${mapped}workspaceCreate:
+  statusAfterCreate: in_progress
+  skill: {default: start, autoRun: true}
+${allowed}`;
+    const f = await fixture({ workflowYaml }, status);
+    const { config, tasks } = f.snap;
+    assert(config);
+    expect(canCreateTaskWorkspace(tasks[0], config)).toBe(true);
+    expect(workspaceCreationDefaults(tasks[0], config)).toEqual({
+      autoRun: false,
+      statusAfterCreate: null,
+    });
+    expect(await f.service.create(request)).toEqual({ ok: true });
+    expect(f.creates()).toHaveLength(1);
+    expect(f.writes()).toHaveLength(0);
   });
 
-  it('requires an eligible live task and the configured repository', async () => {
+  it('requires a verified, unchanged task and the configured repository', async () => {
     const f = await fixture();
     for (const change of [{ repoId: '' }, { repoId: 'wrong' }, { taskId: 'EX-111' }]) {
       expect((await f.service.create({ ...request, ...change })).ok).toBe(false);

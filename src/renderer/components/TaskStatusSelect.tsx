@@ -9,7 +9,7 @@ interface Props {
   projectId: string;
   task: GomindTaskInfo;
   config?: WorkflowConfig | null;
-  badge?: boolean;
+  badge?: 'gray' | 'blue' | 'green';
   disabled?: boolean;
   fetchedAt?: string | null;
 }
@@ -61,7 +61,6 @@ export function TaskStatusSelect({ projectId, task, config, badge, disabled, fet
     setSave(result?.ok ? null : { failedAt: Date.now(), status: task.status });
   }
 
-  const tone = task.lifecycle === 'done' ? 'green' : 'blue';
   const label = config?.gomind.fields.status.label;
   const text = statusControlText(label, task.id, canChange);
   return (
@@ -69,7 +68,7 @@ export function TaskStatusSelect({ projectId, task, config, badge, disabled, fet
       <label className="task-status-control">
         <TaskFieldLabel label={label} />
         <span
-          className={badge ? `overview-task-status badge badge-${tone}` : 'task-status-wrap'}
+          className={badge ? `overview-task-status badge badge-${badge}` : 'task-status-wrap'}
           title={text.title}
         >
           {saving ? <Loader2 size={12} className="spin" /> : <CircleDot size={badge ? 11 : 12} />}

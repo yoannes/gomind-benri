@@ -16,7 +16,11 @@ import type {
   WorkspaceSetupResult,
   WorkspaceSkillRequest,
 } from '../../src/shared/types';
-import { canCreateTaskWorkspace, matchTaskToWorkspace } from '../../src/shared/workflow';
+import {
+  canCreateTaskWorkspace,
+  matchTaskToWorkspace,
+  workspaceCreationDefaults,
+} from '../../src/shared/workflow';
 import { isWorkspaceFilePath, isWorkspaceTreeEdit } from '../../src/shared/workspace-files';
 import { createGitWorktree, inspectGitRepository } from './git-worktrees';
 import type { GomindTasksService } from './gomind-tasks';
@@ -495,9 +499,9 @@ export class TaskWorkspaceService {
     project: ProjectConfig,
     taskId: string,
     task: GomindTaskInfo,
-    config: WorkflowConfig
+    config: WorkflowConfig,
+    newStatus: string | null
   ): Promise<string | null> {
-    const newStatus = config.workspaceCreate.statusAfterCreate;
     if (!newStatus || newStatus === task.status) return null;
     if (this.getProject(project.id)?.updatedAt !== project.updatedAt) {
       return 'Settings changed. The task status was left unchanged.';
@@ -544,7 +548,14 @@ export class TaskWorkspaceService {
     linked: WorkspaceInfo,
     skill?: SkillSelection
   ): Promise<TaskWorkspaceResult> {
-    const statusWarning = await this.applyStatusAfterCreate(project, taskId, task, config);
+    const { statusAfterCreate } = workspaceCreationDefaults(task, config);
+    const statusWarning = await this.applyStatusAfterCreate(
+      project,
+      taskId,
+      task,
+      config,
+      statusAfterCreate
+    );
     if (statusWarning) return { ok: true, warning: statusWarning };
 
     const setup = await this.maybeRunSetup(project, target.root, linked, config);
@@ -558,7 +569,7 @@ export class TaskWorkspaceService {
     }
     // Creation has committed. A failed launch is retried on the existing card,
     // never by repeating the checkout or a configured status transition.
-    const expectedStatus = config.workspaceCreate.statusAfterCreate || task.status;
+    const expectedStatus = statusAfterCreate || task.status;
     const skillResult = await this.launchCreatedSkill(
       project,
       taskId,

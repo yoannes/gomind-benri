@@ -92,7 +92,7 @@
   min-width: 0;
 }
 
-.task-preview li {
+.task-preview > li {
   display: grid;
 }
 
@@ -162,7 +162,8 @@
   border-radius: 10px;
 }
 
-.task-card :is(.workspace-details-toggle, .task-create-actions, .task-card-details) {
+.task-card
+  :is(.workspace-details-toggle, .task-create-actions, .task-card-details, .task-status-control) {
   position: relative;
 }
 
@@ -194,6 +195,7 @@
 }
 
 .task-card .badge {
+  max-width: 100%;
   white-space: normal;
 }
 
@@ -221,12 +223,6 @@
 .task-card-footer {
   gap: 6px 12px;
   margin-top: auto;
-}
-
-.task-dependencies {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .task-details-panel {
@@ -411,7 +407,7 @@
 }
 
 @container (width < 890px) {
-  .task-preview li:nth-child(n + 3) {
+  .task-preview > li:nth-child(n + 3) {
     display: none;
   }
 }
@@ -430,7 +426,7 @@
 }
 
 @container (width < 590px) {
-  .task-preview li:nth-child(n + 2) {
+  .task-preview > li:nth-child(n + 2) {
     display: none;
   }
 }
@@ -454,6 +450,10 @@
 .task-workspace-create span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.btn.task-create-confirm {
+  white-space: normal;
 }
 
 .task-workspace-create:not(:only-child):first-child {
@@ -522,6 +522,12 @@
   overflow: auto;
 }
 
+/* Keep the workspace actions clear while a launch is in progress. */
+.main-pane:has(.terminal-canvas > .overview-page) .workspace-notices {
+  top: auto;
+  bottom: calc(anchor(--terminal-canvas bottom) + 80px);
+}
+
 .workspace-notice {
   display: flex;
   align-items: flex-start;
@@ -553,11 +559,11 @@
   cursor: pointer;
 }
 
-.task-card button {
+.task-card :is(button, select) {
   scroll-margin-top: 100px;
 }
 
-.task-card button:focus-visible {
+.task-card :is(button, select):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -578,7 +584,7 @@
   flex-wrap: nowrap;
 }
 
-.task-preview .task-state {
+.task-preview :is(.task-state, .task-status-control) {
   margin-left: auto;
 }
 
@@ -595,12 +601,11 @@
   background: var(--text-muted);
 }
 
-.task-state.active::before {
+.task-state.blue::before {
   background: var(--accent);
 }
 
-.task-state.review::before,
-.task-state.done::before {
+.task-state.green::before {
   background: var(--green);
 }
 

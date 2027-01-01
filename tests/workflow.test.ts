@@ -24,6 +24,7 @@ import {
   matchesGomindUserAssignee,
   matchTaskToWorkspace,
   parseWorkflowYaml,
+  tasksWithoutWorkspace,
 } from '../src/shared/workflow';
 
 const mappedWorkflow = `gomind:
@@ -160,7 +161,7 @@ describe('benri.yaml workflow parser & task matcher', () => {
     );
     expect(task).toMatchObject({ status: 'needs_design', lifecycle: 'unknown' });
     expect(taskStatusLabel(task.status, config)).toBe('デザイン待ち');
-    expect(canCreateTaskWorkspace(task, config)).toBe(false);
+    expect(canCreateTaskWorkspace(task, config)).toBe(true);
   });
 
   it('preserves original status spelling for missing, empty and blank labels', () => {
@@ -246,7 +247,7 @@ describe('benri.yaml workflow parser & task matcher', () => {
     ).toBe(false);
   });
 
-  it('shows unmapped GoMind names and excludes hidden, terminal, blank and linked tasks', () => {
+  it('keeps hidden and terminal tasks searchable for creation and excludes blank and linked tasks', () => {
     const parsed = parseWorkflowYaml(mappedWorkflow);
     if (!parsed.ok) throw new Error('expected valid config');
     const config = parsed.config;
@@ -283,10 +284,24 @@ describe('benri.yaml workflow parser & task matcher', () => {
     const visible = getOpenTasksWithoutWorkspace(tasks, [], config);
     expect(visible.map((task) => task.id)).toEqual(['EX-8', 'EX-5', 'EX-4', 'EX-2', 'EX-1']);
     expect(visible[0]).toMatchObject({ status: 'Needs_Design', lifecycle: 'unknown' });
-    expect(canCreateTaskWorkspace(visible[0], config)).toBe(false);
+    expect(canCreateTaskWorkspace(visible[0], config)).toBe(true);
     expect(getOpenTasksWithoutWorkspace(tasks, [workspace], config).map((task) => task.id)).toEqual(
       ['EX-8', 'EX-2', 'EX-1']
     );
+    const { searchable } = tasksWithoutWorkspace(tasks, [workspace], config);
+    expect(searchable.map((task) => task.id)).toEqual([
+      'EX-10',
+      'EX-9',
+      'EX-8',
+      'EX-7',
+      'EX-6',
+      'EX-3',
+      'EX-2',
+      'EX-1',
+    ]);
+    config.workspaceCreate.enabled = false;
+    const disabled = tasksWithoutWorkspace(tasks, [workspace], config);
+    expect(disabled.searchable).toEqual(disabled.open);
   });
 
   it('classifies workspace attention buckets (needs_input, in_review, idle_forgotten, stale_stack, working)', () => {
@@ -604,11 +619,19 @@ gomind:
         { ref: 'r3', subject: 'task:GO-89', predicate: 'depends_on', object: 'task:GO-86' },
         { ref: 'r4', subject: 'task:GO-89', predicate: 'blocked_by', object: 'task:GO-85' },
         { ref: 'r5', subject: 'task:GO-89', predicate: 'depends_on', object: 'task:GO-89' },
+        { ref: 'r6', subject: 'task:GO-89', predicate: 'blocked_by', object: 'none' },
+        { ref: 'r7', subject: 'task:GO-89', predicate: 'depends_on', object: ' None , task:GO-84' },
+        {
+          ref: 'r8',
+          subject: 'task:GO-89',
+          predicate: 'blocked_by',
+          object: '["task:NONE","None-1"]',
+        },
       ],
       defaultParsed.config
     );
     expect(tasks).toHaveLength(1);
-    expect(tasks[0].dependsOn).toEqual(['GO-86', 'GO-85']);
+    expect(tasks[0].dependsOn).toEqual(['GO-86', 'GO-85', 'GO-84', 'None-1']);
   });
 
   it('extracts fenced YAML and summary from agent draft output', () => {

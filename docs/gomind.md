@@ -60,8 +60,11 @@ saved in project settings.
 
 ## Working with tasks
 
-- **Tasks without a workspace:** Shows open synced tasks that have no matching
-  worktree yet. Filter by **Mine** or status, click a card to open its task
-  page, or click **Create workspace** to spin up its Git worktree.
+- **Tasks without a workspace** shows open synced tasks that have no matching
+  worktree yet. Click **Create workspace** on the card or task page in any
+  status. To find a completed or hidden task, select **View all**, clear
+  filters and search by ID. `workspaceCreate.allowedStatuses` limits automatic
+  status changes and skill launches. Use `workspaceCreate.enabled: false` to
+  disable task workspace creation.
 - **Updating tasks:** Change status from workspace cards or the task page, and
   use **Comments** to read or post handoffs.

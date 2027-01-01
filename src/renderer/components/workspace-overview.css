@@ -59,7 +59,7 @@
   gap: 16px;
 }
 
-.overview-header h2 {
+.overview-header > * > h2 {
   font-size: 21px;
   font-weight: 600;
   letter-spacing: -0.025em;
@@ -72,7 +72,7 @@
   color: var(--accent-hover);
 }
 
-.overview-header .mono {
+.overview-header > * > .mono {
   margin-top: 4px;
   font-size: 12px;
   color: var(--text-secondary);
@@ -87,24 +87,33 @@
 .overview-column,
 .overview-panel,
 .overview-comments,
-.overview-subtasks,
-.overview-dependencies {
+.overview-subtasks {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
 }
 
-.overview-parent {
+.overview-relations {
+  display: grid;
+  grid-template-columns: fit-content(45%) 1fr;
+  align-items: start;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.overview-relations dt {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
-.overview-parent .mono {
+.overview-relations dd {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1ch;
+  margin: 0;
   color: var(--accent-hover);
   font-weight: 600;
 }
@@ -213,7 +222,7 @@
 }
 
 .overview-comments,
-.overview-dependencies {
+.overview-panel > .task-dependency-list {
   border-top: 1px solid var(--border);
   padding-top: 14px;
 }

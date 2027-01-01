@@ -99,7 +99,7 @@ workspaceLink:
 workspaceCreate:
   enabled: true
   worktreeRoot: ../worktrees
-  allowedStatuses: [] # Omit this line to allow all mapped queued and active statuses.
+  allowedStatuses: [] # Automatic status changes and skill launches only. Omit for queued and active.
   baseBranch: null
   statusAfterCreate: null
   skill:
@@ -377,10 +377,23 @@ export function matchTaskToWorkspace(
 }
 
 export function canCreateTaskWorkspace(task: GomindTaskInfo, config: WorkflowConfig): boolean {
-  if (!config.workspaceCreate?.enabled || task.lifecycle === 'done' || task.lifecycle === 'unknown')
-    return false;
+  // The service verifies the synced status against GoMind before creating the worktree.
+  return config.workspaceCreate?.enabled === true && !!task.status?.trim();
+}
+
+/** A manual checkout outside the workflow's start states must not reopen a task or start an agent. */
+export function workspaceCreationDefaults(task: GomindTaskInfo, config: WorkflowConfig) {
+  const { allowedStatuses, statusAfterCreate, skill } = config.workspaceCreate;
   const current = task.status?.trim().toLowerCase();
-  return config.workspaceCreate.allowedStatuses.some((status) => status.toLowerCase() === current);
+  const automate =
+    canCreateTaskWorkspace(task, config) &&
+    task.lifecycle !== 'done' &&
+    task.lifecycle !== 'unknown' &&
+    allowedStatuses.some((status) => status.toLowerCase() === current);
+  return {
+    statusAfterCreate: automate ? statusAfterCreate : null,
+    autoRun: automate && skill.autoRun,
+  };
 }
 
 export function hiddenUnlinkedStatuses(config: WorkflowConfig) {
@@ -388,18 +401,32 @@ export function hiddenUnlinkedStatuses(config: WorkflowConfig) {
   return new Set(hidden.map((status) => status.toLowerCase()));
 }
 
+export function tasksWithoutWorkspace(
+  tasks: GomindTaskInfo[],
+  workspaces: WorkspaceLinkFields[],
+  config: WorkflowConfig
+) {
+  const hidden = hiddenUnlinkedStatuses(config);
+  const open: GomindTaskInfo[] = [];
+  const searchable: GomindTaskInfo[] = [];
+  for (const task of tasks) {
+    const status = task.status?.trim().toLowerCase();
+    if (!status) continue;
+    const visible = !hidden.has(status) && task.lifecycle !== 'done';
+    if (!visible && !canCreateTaskWorkspace(task, config)) continue;
+    if (workspaces.some((workspace) => matchTaskToWorkspace(task, workspace, config))) continue;
+    if (visible) open.push(task);
+    searchable.push(task);
+  }
+  return { open, searchable };
+}
+
 export function getOpenTasksWithoutWorkspace(
   tasks: GomindTaskInfo[],
   workspaces: WorkspaceLinkFields[],
   config: WorkflowConfig
 ): GomindTaskInfo[] {
-  const hidden = hiddenUnlinkedStatuses(config);
-  return tasks.filter((task) => {
-    // A synced status can be displayed before the workflow assigns it a lifecycle.
-    const status = task.status?.trim().toLowerCase();
-    if (!status || hidden.has(status) || task.lifecycle === 'done') return false;
-    return !workspaces.some((workspace) => matchTaskToWorkspace(task, workspace, config));
-  });
+  return tasksWithoutWorkspace(tasks, workspaces, config).open;
 }
 
 const numericOrder = new Intl.Collator(undefined, { numeric: true });

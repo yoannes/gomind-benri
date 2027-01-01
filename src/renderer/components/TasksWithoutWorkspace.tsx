@@ -55,6 +55,7 @@ export function TaskActions({
   toggleRef,
   tasksSnap,
   count,
+  canSearch,
   pending,
   overview,
   expanded,
@@ -63,6 +64,7 @@ export function TaskActions({
   toggleRef: Ref<HTMLButtonElement>;
   tasksSnap: ProjectTasksSnapshot;
   count: number;
+  canSearch: boolean;
   pending: boolean;
   overview: boolean;
   expanded: boolean;
@@ -72,7 +74,7 @@ export function TaskActions({
   return (
     <div className="task-actions">
       <TaskSync tasksSnap={tasksSnap} />
-      {count > 0 && (
+      {canSearch && (
         <button
           ref={toggleRef}
           type="button"
@@ -83,7 +85,7 @@ export function TaskActions({
         >
           {pending && <Loader2 size={12} className="spin" />}
           {label}
-          {!overview && <span className="pill-count">{count}</span>}
+          {!overview && count > 0 && <span className="pill-count">{count}</span>}
           <ChevronDown size={12} />
         </button>
       )}
@@ -93,9 +95,12 @@ export function TaskActions({
 
 interface Props {
   tasks: GomindTaskInfo[];
+  openSubjects: ReadonlySet<string>;
   allTasks: GomindTaskInfo[];
   user: GomindUserInfo | null;
   projectId: string;
+  fetchedAt: string | null;
+  statusDisabled: boolean;
   statusFilterKey: string;
   config: WorkflowConfig;
   creation: WorkspaceCreation;
@@ -208,11 +213,13 @@ function TaskRows({
 function TaskSearch({
   search,
   fields,
+  includesHidden,
   onSearch,
   count,
 }: {
   search: string;
   fields: WorkflowConfig['gomind']['fields'];
+  includesHidden: boolean;
   onSearch: (query: string) => void;
   count: number;
 }) {
@@ -228,7 +235,11 @@ function TaskSearch({
           ref={searchInput}
           type="search"
           aria-label="Search tasks without a workspace"
-          placeholder={`Search tasks, ${fields.labels?.label ?? 'labels'} or ${fields.assignee?.label ?? 'assignees'}…`}
+          placeholder={
+            includesHidden
+              ? 'Search all tasks, including completed and hidden tasks…'
+              : `Search tasks, ${fields.labels?.label ?? 'labels'} or ${fields.assignee?.label ?? 'assignees'}…`
+          }
           value={search}
           onChange={(event) => onSearch(event.target.value)}
         />
@@ -242,9 +253,12 @@ function TaskSearch({
 
 export function TasksWithoutWorkspace({
   tasks,
+  openSubjects,
   allTasks,
   user,
   projectId,
+  fetchedAt,
+  statusDisabled,
   statusFilterKey,
   config,
   creation,
@@ -271,7 +285,8 @@ export function TasksWithoutWorkspace({
   const [search, setSearch] = useState('');
   const [statuses, setStatuses] = useState(() => readTaskStatusFilter(statusFilterKey));
   const [mineOnly, setMineOnly] = useState(() => readSavedNoWorkspaceMine(projectId));
-  const options = taskStatusOptions(config, tasks, 'unlinked').map(({ status, count }) => ({
+  const open = tasks.filter((task) => openSubjects.has(task.subject));
+  const options = taskStatusOptions(config, open, 'unlinked').map(({ status, count }) => ({
     value: status.toLowerCase(),
     label: taskStatusLabel(status, config),
     count,
@@ -279,11 +294,13 @@ export function TasksWithoutWorkspace({
   const selected = new Set(
     options.map(({ value }) => value).filter((value) => statuses.includes(value))
   );
-  const matching = selected.size
-    ? tasks.filter((task) => task.status && selected.has(task.status.trim().toLowerCase()))
-    : tasks;
-  const mine = new Set(matching.filter((task) => matchesGomindUserAssignee(task.assignee, user)));
   const query = expanded ? search.trim().toLowerCase() : '';
+  const matching = selected.size
+    ? open.filter((task) => task.status && selected.has(task.status.trim().toLowerCase()))
+    : query
+      ? tasks
+      : open;
+  const mine = new Set(matching.filter((task) => matchesGomindUserAssignee(task.assignee, user)));
   const visible = matching.filter(
     (task) => (!mineOnly || !user || mine.has(task)) && matchesSearch(task, allTasks, query, config)
   );
@@ -292,6 +309,7 @@ export function TasksWithoutWorkspace({
     (a, b) => Number(mine.has(b)) - Number(mine.has(a)) || priorityRank(a) - priorityRank(b)
   );
   const listed = listUnlinkedTasks(visible, allTasks, expanded);
+  const statusEdit = { projectId, fetchedAt, disabled: statusDisabled };
 
   return (
     <section className="section task-section" aria-labelledby={heading}>
@@ -335,6 +353,7 @@ export function TasksWithoutWorkspace({
         {expanded && (
           <TaskSearch
             fields={config.gomind.fields}
+            includesHidden={!selected.size && tasks.length > open.length}
             search={search}
             onSearch={(value) => {
               revealResults();
@@ -346,7 +365,9 @@ export function TasksWithoutWorkspace({
       </div>
       {listed.length === 0 ? (
         <div className="empty-state-box" role="status">
-          No tasks match these filters.
+          {!open.length && !query && !selected.size
+            ? 'Search for a completed or hidden task to create a workspace.'
+            : 'No tasks match these filters.'}
         </div>
       ) : (
         <ul
@@ -361,7 +382,8 @@ export function TasksWithoutWorkspace({
               <TaskCard
                 task={item.task ?? item.id}
                 reference={item.kind === 'reference'}
-                previewTasks={expanded ? undefined : allTasks}
+                allTasks={allTasks}
+                preview={!expanded}
                 isMine={matchesGomindUserAssignee(item.task?.assignee, user)}
                 group={
                   item.children.length
@@ -369,6 +391,11 @@ export function TasksWithoutWorkspace({
                     : undefined
                 }
                 config={config}
+                statusEdit={
+                  item.kind === 'task' && openSubjects.has(item.task.subject)
+                    ? statusEdit
+                    : undefined
+                }
                 creation={item.kind === 'task' ? creation : undefined}
                 onOpenTask={onOpenTask}
                 onChooseSkill={onChooseSkill}
