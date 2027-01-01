@@ -1,5 +1,6 @@
 //! The relay and detached worker are separate processes. Lock the stable session
 //! directory across queue changes and the decision to finish or start another turn.
+use super::chat::Effort;
 use super::images::Images;
 use super::{
     append_jsonl, is_pid_alive, is_session_read_only_for, random_hex, read_meta, unix_ts_secs,
@@ -20,8 +21,8 @@ pub(super) struct QueuedPrompt {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Images>,
-    #[serde(rename = "reasoningEffort", skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
+    #[serde(flatten, skip_serializing_if = "Effort::is_empty")]
+    pub effort: Effort,
     ts: f64,
 }
 
@@ -69,7 +70,7 @@ impl<'a> Queue<'a> {
         &self,
         text: String,
         images: Option<Images>,
-        reasoning_effort: Option<String>,
+        effort: Effort,
         meta: &SessionMeta,
     ) -> Result<String, String> {
         if let Some(batch) = &images {
@@ -89,7 +90,7 @@ impl<'a> Queue<'a> {
         let item = QueuedPrompt {
             id: Some(id.clone()),
             images,
-            reasoning_effort,
+            effort,
             text,
             ts: unix_ts_secs(),
         };

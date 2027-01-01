@@ -13,8 +13,8 @@ import {
 } from '../../src/shared/autopilot';
 import {
   type AutopilotModelSettings,
-  type CodexModelChoice,
   isReasoningEffort,
+  type ProviderModelChoice,
   type ReasoningEffort,
   validModelId,
 } from '../../src/shared/autopilot-model';
@@ -324,9 +324,12 @@ function reviewRound(step: Message): AutopilotStepRun['reviewRound'] {
   }
 }
 
-export function relayCodexModels(raw: unknown): CodexModelChoice[] | null {
+export function relayProviderModels(
+  provider: ProviderKind,
+  raw: unknown
+): ProviderModelChoice[] | null {
   if (!Array.isArray(raw) || raw.length > 100) return null;
-  const choices = new Map<string, CodexModelChoice>();
+  const choices = new Map<string, ProviderModelChoice>();
   for (const item of raw) {
     if (
       !item ||
@@ -337,13 +340,14 @@ export function relayCodexModels(raw: unknown): CodexModelChoice[] | null {
       continue;
     const efforts = new Set<ReasoningEffort>();
     for (const level of item.efforts) {
-      if (isReasoningEffort('codex', level)) efforts.add(level);
+      if (isReasoningEffort(provider, level)) efforts.add(level);
     }
     choices.set(item.model, {
       model: item.model,
+      ...(validModelId(item.resolvedModel) && { resolvedModel: item.resolvedModel }),
       efforts: [...efforts],
       ...(item.isDefault === true && { isDefault: true }),
-      ...(isReasoningEffort('codex', item.defaultEffort) &&
+      ...(isReasoningEffort(provider, item.defaultEffort) &&
         efforts.has(item.defaultEffort) && { defaultEffort: item.defaultEffort }),
     });
   }
@@ -554,6 +558,7 @@ function chatStats({ chat, provider, readOnly }: Message): AgentChatStats | null
   const fields = chat as Message;
   return {
     ...relayModelSettings(fields, provider),
+    ...(fields.effortFromDefault === true && { effortFromDefault: true }),
     usedTokens: tokenCount(fields.usedTokens),
     windowTokens: tokenCount(fields.windowTokens) || undefined,
     estimated: fields.estimated === true,

@@ -1169,7 +1169,7 @@ fn agent_command(
         .with_effort(
             meta.chat
                 .as_ref()
-                .and_then(|turn| turn.reasoning_effort.as_deref()),
+                .and_then(|turn| turn.effort.reasoning_effort.as_deref()),
         );
     // Codex accepts these options on the exec or exec resume subcommand.
     if spec.provider != "codex" {
@@ -1404,7 +1404,7 @@ fn finish_turn(
             meta.last_prompt = Some(next.text.clone());
             spec.prompt = next.text;
             spec.images = next.images;
-            chat::ChatTurn::start(meta, next.reasoning_effort, true);
+            chat::ChatTurn::start(meta, next.effort, true);
             spec.resume_session_id.clone_from(&meta.provider_session_id);
             meta.turn_id = Some(random_hex(16));
             meta.updated_at = unix_ts_secs();
@@ -2352,6 +2352,7 @@ pub(crate) fn list_agent_metas_for_worktree(worktree_path: &str) -> Vec<SessionM
 }
 
 pub struct AgentStart {
+    pub reasoning_effort: Option<Value>,
     pub owner_user_id: String,
     pub owner_user_name: Option<String>,
     pub account_id: String,
@@ -2386,6 +2387,14 @@ pub(crate) struct InternalAgentStart {
 pub(crate) fn spawn_agent_session(
     accounts: &AccountManager,
     params: InternalAgentStart,
+) -> Result<(String, SessionMeta), String> {
+    spawn_agent_with_effort(accounts, params, chat::Effort::default())
+}
+
+fn spawn_agent_with_effort(
+    accounts: &AccountManager,
+    params: InternalAgentStart,
+    effort: chat::Effort,
 ) -> Result<(String, SessionMeta), String> {
     let InternalAgentStart {
         owner_user_id,
@@ -2458,7 +2467,10 @@ pub(crate) fn spawn_agent_session(
         exit_code: None,
         last_prompt: has_prompt.then(|| prompt.clone()),
         last_reply: None,
-        chat: Some(chat::ChatTurn::default()),
+        chat: Some(chat::ChatTurn {
+            effort,
+            ..Default::default()
+        }),
         rate_limit: None,
         autopilot,
         project_chat,
@@ -2519,7 +2531,8 @@ pub(crate) fn spawn_agent_session(
 pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request: AgentStart) {
     thread::spawn(move || {
         let run = || -> Result<Value, String> {
-            let (session_id, meta) = spawn_agent_session(
+            let effort = chat::Effort::parse(&request.provider, request.reasoning_effort, true)?;
+            let (session_id, meta) = spawn_agent_with_effort(
                 &accounts,
                 InternalAgentStart {
                     owner_user_id: request.owner_user_id,
@@ -2538,6 +2551,7 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                     gomind_mcp_url: request.gomind_mcp_url,
                     autopilot_env_repo: None,
                 },
+                effort,
             )?;
             Ok(json!({ "sessionId": session_id, "meta": meta }))
         };
@@ -2760,6 +2774,7 @@ fn try_missing_resume_handoff(
 
 pub struct AgentSend {
     pub reasoning_effort: Option<Value>,
+    pub effort_from_default: Option<Value>,
     pub images: Option<Value>,
     pub owner_user_id: String,
     pub session_id: String,
@@ -2862,7 +2877,11 @@ pub(crate) fn continue_agent_session(
         gomind_mcp_url: meta.gomind_mcp_url.clone(),
         autopilot_env_repo: meta.autopilot_env_repo.clone(),
     };
-    chat::ChatTurn::start(&mut meta, None, spec.resume_session_id.is_some());
+    chat::ChatTurn::start(
+        &mut meta,
+        chat::Effort::default(),
+        spec.resume_session_id.is_some(),
+    );
     clear_auto_recheck(&dir);
     launch_agent_turn(&dir, &mut meta, &spec, text, None)
 }
@@ -2870,6 +2889,7 @@ pub(crate) fn continue_agent_session(
 pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request: AgentSend) {
     let AgentSend {
         reasoning_effort,
+        effort_from_default,
         images,
         owner_user_id,
         session_id,
@@ -2906,7 +2926,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
 
             crate::shared::check_workspace(Path::new(&meta.worktree_path))?;
             crate::sandbox::check()?;
-            let effort = chat::parse_effort(reasoning_effort, &meta)?;
+            let effort = chat::parse_effort(reasoning_effort, effort_from_default, &meta)?;
             let resolved_gomind_url = gomind_mcp_url
                 .or_else(|| gomind_mcp.as_ref().map(|m| m.url.clone()))
                 .and_then(|u| crate::gomind::normalize_mcp_url(&u));

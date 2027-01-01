@@ -114,6 +114,7 @@ fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned);
     let request = sessions::AgentStart {
+        reasoning_effort: msg.get("reasoningEffort").cloned(),
         owner_user_id: str_field(msg, "ownerUserId"),
         owner_user_name: sessions::sanitize_user_name(
             msg.get("ownerUserName").and_then(Value::as_str),
@@ -171,6 +172,7 @@ fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
         req_id,
         sessions::AgentSend {
             reasoning_effort: msg.get("reasoningEffort").cloned(),
+            effort_from_default: msg.get("effortFromDefault").cloned(),
             images: msg.get("images").cloned(),
             owner_user_id: str_field(msg, "ownerUserId"),
             session_id: str_field(msg, "sessionId"),
@@ -211,12 +213,19 @@ fn dispatch_autopilot_command(
     subs: &mut HashMap<String, SubHandle>,
 ) {
     match cmd_type {
-        "autopilot_codex_models" => {
-            autopilot::model::list_codex_models(
+        "autopilot_codex_models" | "provider_models" => {
+            let provider = if cmd_type == "autopilot_codex_models" {
+                "codex".to_owned()
+            } else {
+                str_field(msg, "provider")
+            };
+            autopilot::catalog::list_models(
                 Arc::clone(accounts),
                 str_field(msg, "reqId"),
                 str_field(msg, "ownerUserId"),
                 str_field(msg, "accountId"),
+                provider,
+                msg.get("model").cloned(),
             );
         }
         "autopilot_env_get" => {
@@ -422,7 +431,9 @@ fn run(mcp_only: bool) {
         "detachedPrompts": true,
         "chatImages": true,
         "chatEffort": true,
+        "chatEffortDefaults": true,
         "autopilotModels": true,
+        "providerModels": true,
         "projectChat": host_bridge.is_some(),
         "agentSandbox": cfg!(target_os = "linux").then_some("bubblewrap"),
         "arch": std::env::consts::ARCH,

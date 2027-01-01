@@ -1,11 +1,6 @@
-use super::{send_rpc, AutopilotPlanStep};
-use crate::accounts::{codex_request, AccountManager};
-use crate::protocol::which;
+use super::AutopilotPlanStep;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::process::Command;
-use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -103,69 +98,10 @@ pub(super) fn validate(step: &AutopilotPlanStep) -> Result<(), String> {
         .validate(&step.evaluator_harness)
 }
 
-fn codex_choice(raw: &Value) -> Option<Value> {
-    let model = raw["model"].as_str()?;
-    if !valid_model(model) || raw["hidden"] == true {
-        return None;
-    }
-    let efforts: Vec<_> = raw["supportedReasoningEfforts"]
-        .as_array()?
-        .iter()
-        .filter_map(|item| item["reasoningEffort"].as_str())
-        .filter(|level| valid_effort("codex", level))
-        .take(16)
-        .collect();
-    let mut choice = json!({ "model": model, "efforts": efforts });
-    if raw["isDefault"] == true {
-        choice["isDefault"] = json!(true);
-    }
-    if let Some(level) = raw["defaultReasoningEffort"]
-        .as_str()
-        .filter(|e| efforts.contains(e))
-    {
-        choice["defaultEffort"] = json!(level);
-    }
-    Some(choice)
-}
-
-pub(crate) fn list_codex_models(
-    accounts: Arc<AccountManager>,
-    req_id: String,
-    owner: String,
-    account_id: String,
-) {
-    std::thread::spawn(move || {
-        crate::shell_env::wait();
-        let list = || -> Option<Value> {
-            let bin = which("codex")?;
-            let env = accounts
-                .resolve_account_env(&owner, "codex", &account_id)
-                .ok()?;
-            let response = codex_request(
-                &bin,
-                &env,
-                "model/list",
-                Some(json!({"limit": 100, "includeHidden": false})),
-                Duration::from_secs(5),
-            )?;
-            let choices: Vec<_> = response["data"]
-                .as_array()?
-                .iter()
-                .take(100)
-                .filter_map(codex_choice)
-                .collect();
-            Some(json!(choices))
-        };
-        send_rpc(
-            &req_id,
-            list().ok_or_else(|| "Could not list Codex models.".to_owned()),
-        );
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn validates_model_arguments_from_plans_and_saved_sessions() {
@@ -206,21 +142,5 @@ mod tests {
             let invalid: AutopilotPlanStep = serde_json::from_value(raw).unwrap();
             assert!(validate(&invalid).is_err());
         }
-    }
-
-    #[test]
-    fn limits_catalog_entries_to_visible_model_ids_and_known_levels() {
-        let mut raw = json!({
-            "model":"test-a", "other":"private", "isDefault":true, "defaultReasoningEffort":"high",
-            "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"other"}],
-        });
-        assert_eq!(
-            codex_choice(&raw),
-            Some(
-                json!({"model":"test-a","efforts":["high"],"isDefault":true,"defaultEffort":"high"})
-            )
-        );
-        raw["hidden"] = json!(true);
-        assert!(codex_choice(&raw).is_none());
     }
 }

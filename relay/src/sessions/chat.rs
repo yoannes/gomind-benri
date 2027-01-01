@@ -6,8 +6,42 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ChatTurn {
+pub(super) struct Effort {
+    // Session snapshots compare byte for byte, including the original null field.
     pub(super) reasoning_effort: Option<String>,
+    // Remember the actual level for retries without pinning the next message to it.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    effort_from_default: bool,
+}
+
+impl Effort {
+    pub(super) fn is_empty(&self) -> bool {
+        self.reasoning_effort.is_none()
+    }
+
+    pub(super) fn parse(
+        provider: &str,
+        raw: Option<Value>,
+        from_default: bool,
+    ) -> Result<Self, &'static str> {
+        let Some(raw) = raw else {
+            return Ok(Self::default());
+        };
+        let level = raw
+            .as_str()
+            .filter(|level| valid_effort(provider, level))
+            .ok_or("Invalid reasoning effort for this agent.")?;
+        Ok(Self {
+            reasoning_effort: Some(level.to_owned()),
+            effort_from_default: from_default,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ChatTurn {
+    #[serde(flatten)]
+    pub(super) effort: Effort,
     #[serde(flatten)]
     pub(super) context: Context,
 }
@@ -22,9 +56,9 @@ impl ChatTurn {
     }
 
     // Keep the latest reading while the next request on this conversation runs.
-    pub(super) fn start(meta: &mut SessionMeta, reasoning_effort: Option<String>, resume: bool) {
+    pub(super) fn start(meta: &mut SessionMeta, effort: Effort, resume: bool) {
         let mut chat = meta.chat.take().filter(|_| resume).unwrap_or_default();
-        chat.reasoning_effort = reasoning_effort;
+        chat.effort = effort;
         chat.context.turn_input_tokens = None;
         meta.chat = Some(chat);
     }
@@ -32,9 +66,17 @@ impl ChatTurn {
 
 pub(super) fn parse_effort(
     raw: Option<Value>,
+    from_default: Option<Value>,
     meta: &SessionMeta,
-) -> Result<Option<String>, &'static str> {
-    let Some(raw) = raw else { return Ok(None) };
+) -> Result<Effort, &'static str> {
+    let inherited = match from_default {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) if raw.is_some() && meta.autopilot.is_none() => true,
+        _ => return Err("Invalid default effort for this chat."),
+    };
+    if raw.is_none() {
+        return Ok(Effort::default());
+    }
     if meta.archived
         || meta
             .autopilot
@@ -48,11 +90,7 @@ pub(super) fn parse_effort(
         return Err("Wait for this turn to finish before changing reasoning effort.");
     }
     let provider = meta.provider.as_deref().unwrap_or_default();
-    let level = raw
-        .as_str()
-        .filter(|level| valid_effort(provider, level))
-        .ok_or("Invalid reasoning effort for this agent.")?;
-    Ok(Some(level.to_owned()))
+    Effort::parse(provider, raw, inherited)
 }
 
 // Only the latest model request represents context. In particular, a whole
@@ -196,6 +234,36 @@ impl Context {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn effort_keeps_the_level_and_origin_across_saved_turns_and_old_queues() {
+        assert!(Effort::parse("claude", Some(json!("minimal")), true).is_err());
+        assert!(Effort::parse("codex", Some(json!(false)), true).is_err());
+        let turn = ChatTurn {
+            effort: Effort::parse("codex", Some(json!("xhigh")), true).unwrap(),
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(turn).unwrap();
+        assert_eq!(saved["reasoningEffort"], "xhigh");
+        assert_eq!(saved["effortFromDefault"], true);
+        let restored: ChatTurn = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.effort.reasoning_effort.as_deref(), Some("xhigh"));
+        assert!(restored.effort.effort_from_default);
+
+        let old: ChatTurn =
+            serde_json::from_value(json!({"reasoningEffort":"low","model":"m"})).unwrap();
+        assert!(!old.effort.effort_from_default);
+        assert_eq!(old.effort.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(old.context.model.as_deref(), Some("m"));
+        let queued: super::super::queue::QueuedPrompt =
+            serde_json::from_value(json!({"text":"next","ts":1})).unwrap();
+        assert!(queued.effort.reasoning_effort.is_none());
+        let saved = serde_json::to_value(queued).unwrap();
+        assert!(saved.get("reasoningEffort").is_none());
+        let saved = serde_json::to_value(ChatTurn::default()).unwrap();
+        assert_eq!(saved.get("reasoningEffort"), Some(&Value::Null));
+        assert!(saved.get("effortFromDefault").is_none());
+    }
 
     #[test]
     fn claude_tracks_the_last_request_including_cache_and_ignores_subagents() {

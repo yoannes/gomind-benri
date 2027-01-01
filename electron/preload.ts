@@ -98,7 +98,15 @@ const api: BenriApi = {
   subscribeInspector: (req: InspectorSubscribeRequest) =>
     ipcRenderer.invoke('inspector:subscribe', req),
   unsubscribeInspector: (subId: string) => ipcRenderer.invoke('inspector:unsubscribe', subId),
-  sendAgentMessage: ({ projectId, sessionId, text, autoRecheck, images, reasoningEffort }) =>
+  sendAgentMessage: ({
+    projectId,
+    sessionId,
+    text,
+    autoRecheck,
+    images,
+    reasoningEffort,
+    effortFromDefault,
+  }) =>
     ipcRenderer.invoke('benri:agent-send', {
       projectId,
       sessionId,
@@ -106,6 +114,7 @@ const api: BenriApi = {
       autoRecheck,
       images,
       reasoningEffort,
+      effortFromDefault,
     }),
   startMcpLogin: (request) => ipcRenderer.invoke('benri:mcp-login', request),
   cancelMcpLogin: (projectId, attemptId) =>
@@ -263,7 +272,8 @@ const api: BenriApi = {
   getAutopilotEnv: (projectId) => ipcRenderer.invoke('autopilot:get-env', projectId),
   saveAutopilotEnv: (request) => ipcRenderer.invoke('autopilot:save-env', request),
   listAutopilotCatalog: (projectId) => ipcRenderer.invoke('autopilot:list-catalog', projectId),
-  listAutopilotCodexModels: (projectId) => ipcRenderer.invoke('autopilot:codex-models', projectId),
+  listProviderModels: (projectId, provider, model, sessionId) =>
+    ipcRenderer.invoke('provider:models', projectId, provider, model, sessionId),
   listAutopilotRuns: (projectId) => ipcRenderer.invoke('autopilot:list-runs', projectId),
   resolveAutopilotDependencies: (projectId, workspaceId) =>
     ipcRenderer.invoke('autopilot:resolve-dependencies', projectId, workspaceId),

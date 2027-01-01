@@ -259,7 +259,7 @@ export function AutopilotFlowDialog({
   const hasEvaluatorTarget = steps.some(runsAgent);
   const currentIndex = steps.findIndex((step) => step.key === selected);
   const current = steps[currentIndex];
-  const { catalog, codexModels } = useAutopilotCatalog(
+  const { catalog, models } = useAutopilotCatalog(
     projectId,
     current,
     selected === 'evaluator' ? effectiveEvaluator : undefined
@@ -477,7 +477,7 @@ export function AutopilotFlowDialog({
                 index={currentIndex}
                 flowSteps={flowSteps}
                 catalog={catalog}
-                codexModels={codexModels}
+                models={models}
                 disabled={busy}
                 issue={selectedIssue}
                 onChange={updateStep}
@@ -498,7 +498,7 @@ export function AutopilotFlowDialog({
                   projectDefault={existingConfig?.evaluator.harness}
                   inherited={!evaluator}
                   catalog={catalog}
-                  codexModels={codexModels}
+                  models={models}
                   disabled={busy}
                   error={selectedIssue?.message}
                   onChange={(next) => {

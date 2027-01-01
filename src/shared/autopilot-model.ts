@@ -1,5 +1,6 @@
 import type { ProviderKind } from './types';
 
+// Validate saved settings and untrusted input. Only the harness supplies picker options.
 const EFFORTS = {
   codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -14,30 +15,32 @@ export interface AutopilotModelSettings {
   reasoningEffort?: ReasoningEffort;
 }
 
-export interface CodexModelChoice {
+export interface ProviderModelChoice {
   model: string;
+  resolvedModel?: string;
   efforts: ReasoningEffort[];
   isDefault?: boolean;
   defaultEffort?: ReasoningEffort;
 }
 
 export function providerEfforts(
-  provider: ProviderKind,
-  model?: string,
-  choices?: readonly CodexModelChoice[] | null
-): readonly ReasoningEffort[] {
-  const levels: readonly ReasoningEffort[] = EFFORTS[provider];
-  if (provider !== 'codex' || !choices?.length) return levels;
-  if (model === undefined)
-    return levels.filter((level) => choices.some((item) => item.efforts.includes(level)));
-  return choices.find((item) => item.model === model)?.efforts ?? levels;
+  choices: readonly ProviderModelChoice[] | null | undefined,
+  model?: string
+) {
+  if (!choices) return choices;
+  const choice =
+    model === undefined
+      ? choices.find((item) => item.isDefault)
+      : (choices.find((item) => item.model === model) ??
+        choices.find((item) => item.resolvedModel === model));
+  return choice?.efforts ?? null;
 }
 
 export function isReasoningEffort(
   provider: ProviderKind,
   value: unknown
 ): value is ReasoningEffort {
-  return providerEfforts(provider).some((item) => item === value);
+  return EFFORTS[provider].some((item) => item === value);
 }
 
 export function validModelId(value: unknown): value is string {

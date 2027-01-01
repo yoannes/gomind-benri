@@ -38,6 +38,24 @@ teammates on a shared server do not share provider logins.
   - **Code Rules assistant** (Claude or Codex)
   - **Draft with AI** for `benri.yaml`
 
+## Default reasoning effort
+
+Open **AI usage** in the bottom bar and choose a default for Claude, Codex
+or Antigravity. Each choice saves immediately on this device for your user
+and project. It applies across that provider's accounts. Choose **Provider
+default** to clear it.
+
+Benri asks the CLI on the project host which levels its default model supports.
+Reopen **AI usage** to refresh the choices after changing models. If the CLI
+cannot report levels or the model no longer supports your saved choice,
+Benri keeps that preference inactive and lets the CLI choose the effort.
+Update the relay to enable Claude and Antigravity discovery.
+
+The default applies to the first prompt and follow-ups in Project chat and
+workspace agent chats, including skills launched through the relay. Choose
+a level beside **Send** to override it in one chat, or **Default** to follow
+the project again. Autopilot steps keep their own settings.
+
 ## Usage footer & Claude rate limits
 
 - The bottom **AI usage** bar displays provider quota status when accounts are

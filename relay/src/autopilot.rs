@@ -1,3 +1,4 @@
+pub(crate) mod catalog;
 mod depend;
 pub(crate) mod env;
 pub(crate) mod model;

@@ -8,7 +8,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import type { AutopilotConfigSnapshot, AutopilotRunInfo } from '../../shared/autopilot';
 import {
   type AgentInfo,
@@ -22,6 +22,7 @@ import {
   type WorkspaceAgentCatalogResult,
   type WorkspaceInfo,
 } from '../../shared/types';
+import { AgentEfforts } from '../use-agent-efforts';
 import { readAgentChoice, rememberAgentChoice } from '../workspace-preferences';
 import { AutopilotLaunchForm } from './AutopilotLaunchForm';
 import { ProviderIcon } from './ProviderIcon';
@@ -52,6 +53,7 @@ interface Props {
   agentChoiceKey: string;
   relayConnected: boolean;
   onClose: () => void;
+  onSkillLaunch: (launch: ReturnType<SkillLaunch['start']>) => void;
   onOpened: (session: TerminalInfo | AgentInfo) => void;
   onOpenedAutopilot: (run: AutopilotRunInfo) => void;
   onManageAutopilot: () => void;
@@ -102,6 +104,7 @@ export function WorkspaceLauncher({
   agentChoiceKey: choiceKey,
   relayConnected,
   onClose,
+  onSkillLaunch,
   onOpened,
   onOpenedAutopilot,
   onManageAutopilot,
@@ -111,6 +114,7 @@ export function WorkspaceLauncher({
   const { workspace } = target;
   const task = skill?.target.task ?? target.task;
   const [savedChoice] = useState(() => readAgentChoice(choiceKey));
+  const efforts = useContext(AgentEfforts);
 
   const [kind, setKind] = useState<LaunchKind>(target.kind);
   const [skillVisited, setSkillVisited] = useState(false);
@@ -194,14 +198,12 @@ export function WorkspaceLauncher({
         (!project.sharedRelay || Boolean(accountId)) &&
         accountValid));
 
-  async function startSkill(selection: SkillSelection) {
-    if (kind !== 'skill' || !skill || skill.pending || submitting) return;
-    setSubmitting(true);
-    const result = await skill.start(selection);
-    if (!dialog.current?.open) return;
-    const run = result?.ok ? result.skill : undefined;
-    if (run?.ok && run.session) onOpened(run.session);
-    else onClose(); // Workspace notices keep failures and unconfirmed launches visible.
+  function startSkill(selection: SkillSelection) {
+    if (kind !== 'skill' || !skill || skill.pending || submitting || !dialog.current?.open) return;
+    const launch = skill.start(selection);
+    dialog.current.close();
+    onClose();
+    onSkillLaunch(launch);
   }
 
   function renderSkill() {
@@ -217,7 +219,7 @@ export function WorkspaceLauncher({
         key={JSON.stringify([skill.choiceKey, skill.target.task.id])}
         launch={skill}
         onClose={onClose}
-        onStart={(selection) => void startSkill(selection)}
+        onStart={startSkill}
       />
     );
   }
@@ -228,6 +230,7 @@ export function WorkspaceLauncher({
       workspaceId: workspace.id,
       runtime: 'benri',
       agent,
+      reasoningEffort: provider && prompt.trim() ? efforts[provider] : undefined,
       prompt: prompt.trim() || undefined,
       title: agentTitle.trim() || undefined,
       accountId: accountId || undefined,

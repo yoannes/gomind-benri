@@ -9,7 +9,11 @@ import type {
   AutopilotResumeRequest,
   AutopilotRunInfo,
 } from '../../src/shared/autopilot';
-import { type CodexModelChoice, hasModelSettings } from '../../src/shared/autopilot-model';
+import {
+  hasModelSettings,
+  type ProviderModelChoice,
+  type ReasoningEffort,
+} from '../../src/shared/autopilot-model';
 import type { StopJobResult } from '../../src/shared/jobs';
 import { type SharedEvent, sharedActivity } from '../../src/shared/shared-relay';
 import type {
@@ -50,8 +54,8 @@ import {
   isRelayMessageId,
   relayAgent,
   relayAutopilotRun,
-  relayCodexModels,
   relayLoginEvent,
+  relayProviderModels,
   relayStreamEvent,
   relayTerminal,
 } from './relay-events';
@@ -259,9 +263,11 @@ class ProjectRelayConnection {
   private supportsMcpLogin = false;
   private supportsChatImages = false;
   private supportsChatEffort = false;
+  private supportsEffortDefaults = false;
   private supportsMcpTerminal = false;
   private detachedPrompts = false;
   private autopilotModels = false;
+  private providerModels = false;
   private agentRuntime: 'bubblewrap' | 'darwin' | null = null;
   private binary: RelayBinaryInfo | null = null;
   private sharedArtifact: string | null = null;
@@ -311,6 +317,13 @@ class ProjectRelayConnection {
 
   hasAutopilotModels(): boolean {
     return this.status.state === 'connected' && this.autopilotModels;
+  }
+
+  canListModels(provider: ProviderKind): boolean {
+    return (
+      this.status.state === 'connected' &&
+      (this.providerModels || (provider === 'codex' && this.autopilotModels))
+    );
   }
 
   getProject(): ProjectConfig {
@@ -400,6 +413,7 @@ class ProjectRelayConnection {
     this.supportsMcpLogin = false;
     this.supportsChatImages = false;
     this.supportsChatEffort = false;
+    this.supportsEffortDefaults = false;
     this.agentRuntime = null;
     this.binary = null;
     this.sharedArtifact = null;
@@ -457,6 +471,15 @@ class ProjectRelayConnection {
     if (this.status.state !== 'connected') {
       return Promise.reject(
         new Error(`Server relay is ${this.status.state} (wait for Relay to connect first).`)
+      );
+    }
+    if (
+      cmd.reasoningEffort &&
+      (cmd.type === 'benri_agent_start' || cmd.effortFromDefault) &&
+      !this.supportsEffortDefaults
+    ) {
+      return Promise.reject(
+        new Error('Update the project relay or choose Provider default in AI usage.')
       );
     }
     if (cmd.type === 'benri_agent_send' && cmd.reasoningEffort && !this.supportsChatEffort) {
@@ -686,6 +709,7 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
   private async openConnection(generation: number) {
     this.detachedPrompts = false;
     this.autopilotModels = false;
+    this.providerModels = false;
     const retrying = this.reconnectAttempt > 0 && !!this.project.sharedRelay;
     this.setStatus({
       sharedOwner: undefined,
@@ -898,9 +922,11 @@ printf '%s\\n' ${shellQuote(binary.sha256)} > "${REMOTE_RELAY_SHA}"
     this.supportsMcpLogin = msg.mcpLogin === true;
     this.supportsChatImages = msg.chatImages === true;
     this.supportsChatEffort = msg.chatEffort === true;
+    this.supportsEffortDefaults = msg.chatEffortDefaults === true;
     this.supportsMcpTerminal = msg.mcpLoginTerminal === true;
     this.detachedPrompts = msg.detachedPrompts === true;
     this.autopilotModels = msg.autopilotModels === true;
+    this.providerModels = msg.providerModels === true;
     const sharedOwner =
       this.project.sharedRelay &&
       typeof msg.sharedOwner === 'string' &&
@@ -1938,6 +1964,7 @@ export class RelayManager {
   async startBenriAgent(params: {
     projectId: string;
     provider: ProviderKind;
+    reasoningEffort?: ReasoningEffort;
     worktreePath: string;
     title: string;
     prompt: string;
@@ -1967,6 +1994,7 @@ export class RelayManager {
       const res = await relay.callRpc<{ sessionId: string }>(
         {
           type: 'benri_agent_start',
+          reasoningEffort: params.reasoningEffort,
           ownerUserId,
           ownerUserName,
           accountId: params.accountId ?? '',
@@ -2053,7 +2081,14 @@ export class RelayManager {
 
   async sendBenriAgentMessage(
     project: ProjectConfig,
-    { sessionId, text, images, autoRecheck, reasoningEffort }: AgentMessageRequest,
+    {
+      sessionId,
+      text,
+      images,
+      autoRecheck,
+      reasoningEffort,
+      effortFromDefault,
+    }: AgentMessageRequest,
     gomindMcp: { url: string; token: string } | null | undefined,
     current: () => boolean
   ): Promise<AgentMessageResult> {
@@ -2081,6 +2116,7 @@ export class RelayManager {
           text,
           images,
           reasoningEffort,
+          effortFromDefault,
           gomindMcp: gomindMcp ?? undefined,
           gomindMcpUrl: gomindMcp?.url,
           selectedAccounts: Object.keys(selectedAccounts).length ? selectedAccounts : undefined,
@@ -2361,29 +2397,36 @@ export class RelayManager {
     }
   }
 
-  async listAutopilotCodexModels(project: ProjectConfig): Promise<CodexModelChoice[] | null> {
+  async listProviderModels(
+    project: ProjectConfig,
+    provider: ProviderKind,
+    model?: string,
+    chatAccountId?: string | null
+  ): Promise<ProviderModelChoice[] | null> {
     const relay = this.relays.get(project.id);
-    if (!relay?.hasAutopilotModels()) return null;
-    const accountId = project.codexAccountId?.trim() ?? '';
+    if (!relay?.canListModels(provider)) return null;
+    const accountId = selectedProjectAccounts(project)[provider] ?? chatAccountId?.trim() ?? '';
     if (project.sharedRelay && !accountId) return null;
     try {
       const ownerUserId = accountId ? await this.callbacks.resolveOwnerUserId?.(project.id) : '';
       if (accountId && !ownerUserId) return null;
       const current = () =>
         this.relays.get(project.id) === relay &&
-        relay.hasAutopilotModels() &&
+        relay.canListModels(provider) &&
         relay.getProject().updatedAt === project.updatedAt &&
         (!accountId || this.callbacks.getOwnerUserIdSync?.(project.id) === ownerUserId);
       if (!current()) return null;
       const result = await relay.callRpc<unknown>(
         {
-          type: 'autopilot_codex_models',
+          type: provider === 'codex' ? 'autopilot_codex_models' : 'provider_models',
+          provider,
+          model,
           ownerUserId,
           accountId,
         },
         12000
       );
-      return current() ? relayCodexModels(result) : null;
+      return current() ? relayProviderModels(provider, result) : null;
     } catch {
       // The editor can still use provider defaults or an explicit model ID.
       return null;

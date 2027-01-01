@@ -99,8 +99,11 @@ In a workspace agent chat or an open Project chat, click the provider or
 model name beside **Send** to choose a reasoning effort. The choice applies
 to your next message in that chat. You can change it while the agent is
 working. Queued messages keep the effort selected when you sent them, even
-if you use **Steer**. Choose **Default** to follow the provider or Autopilot
-step settings. Changing chat effort leaves the flow and account settings intact.
+if you use **Steer**. Choose **Default** to follow the
+[project's default effort](ai-providers.md#default-reasoning-effort) or the
+provider's settings if you haven't set one. In an Autopilot chat, **Default**
+follows the step settings. Changing chat effort leaves the flow and account
+settings intact.
 
 Click the ring beside the effort menu to see the latest context usage and
 window size. Benri shows a percentage when the provider reports both values.

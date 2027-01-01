@@ -18,7 +18,7 @@ import type {
   AutopilotSaveRequest,
   AutopilotStartRequest,
 } from '../src/shared/autopilot';
-import { isReasoningEffort } from '../src/shared/autopilot-model';
+import { isReasoningEffort, validModelId } from '../src/shared/autopilot-model';
 import { validChatImages } from '../src/shared/chat-images';
 import { hasControlCharacters } from '../src/shared/control-characters';
 import { type StopJobRequest, validJobId } from '../src/shared/jobs';
@@ -376,6 +376,9 @@ async function startBenriWorkspaceAgent(
   if (!isCliAgent(agent)) {
     return { ok: false, error: 'Benri chat mode supports Claude, Codex, and Antigravity.' };
   }
+  if (request.reasoningEffort !== undefined && !isReasoningEffort(agent, request.reasoningEffort)) {
+    return { ok: false, error: 'Invalid reasoning effort for this agent.' };
+  }
   if (request.accountId || project.sharedRelay) {
     try {
       await accountEnvironment(
@@ -394,6 +397,7 @@ async function startBenriWorkspaceAgent(
   const started = await relayManager.startBenriAgent({
     projectId: project.id,
     provider: agent,
+    reasoningEffort: request.reasoningEffort,
     worktreePath: workspace.path,
     title,
     prompt,
@@ -444,7 +448,34 @@ function projectChat(projectId: string, sessionId: string) {
   }
 }
 
-function chatOptionsError({ projectId, sessionId, images, reasoningEffort }: AgentMessageRequest) {
+function modelQuery(kind: unknown, model: unknown) {
+  const provider = PROVIDER_KINDS.find((item) => item === kind);
+  if (!provider || (model !== undefined && (provider !== 'antigravity' || !validModelId(model)))) {
+    return null;
+  }
+  return { provider, model };
+}
+
+function modelAccount(projectId: string, provider: ProviderKind, sessionId: unknown) {
+  if (sessionId === undefined) return '';
+  if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256) return null;
+  const chat = projectChat(projectId, sessionId);
+  if (chat?.source !== 'benri' || chat.agentType !== provider) return null;
+  return chat.accountId ?? '';
+}
+
+function chatOptionsError({
+  projectId,
+  sessionId,
+  images,
+  reasoningEffort,
+  effortFromDefault,
+}: AgentMessageRequest) {
+  if (
+    (effortFromDefault !== undefined && typeof effortFromDefault !== 'boolean') ||
+    (effortFromDefault && !reasoningEffort)
+  )
+    return 'Invalid default effort for this chat.';
   if (!images && reasoningEffort === undefined) return null;
   const chat = projectChat(projectId, sessionId);
   if (chat?.source !== 'benri') return 'Reopen this chat before sending.';
@@ -452,7 +483,7 @@ function chatOptionsError({ projectId, sessionId, images, reasoningEffort }: Age
   const provider = PROVIDER_KINDS.find((kind) => kind === chat.agentType);
   if (
     !provider ||
-    (chat.autopilot && chat.autopilot.role !== 'step') ||
+    (chat.autopilot && (effortFromDefault || chat.autopilot.role !== 'step')) ||
     !isReasoningEffort(provider, reasoningEffort)
   ) {
     return 'Invalid reasoning effort for this chat.';
@@ -537,13 +568,25 @@ function registerAutopilotIpcHandlers(): void {
     return autopilot.listCatalog(projectId);
   });
 
-  ipcMain.handle('autopilot:codex-models', async (event, projectId: string) => {
-    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') return null;
-    const project = store.get(projectId);
-    if (!project) return null;
-    const models = await relayManager.listAutopilotCodexModels(project);
-    return store.get(projectId) === project && isAuthorizedFrame(event) ? models : null;
-  });
+  ipcMain.handle(
+    'provider:models',
+    async (event, projectId: unknown, kind: unknown, model: unknown, sessionId: unknown) => {
+      if (!isAuthorizedFrame(event) || typeof projectId !== 'string') return null;
+      const query = modelQuery(kind, model);
+      const project = store.get(projectId);
+      if (!project || !query) return null;
+      const account = modelAccount(projectId, query.provider, sessionId);
+      if (account === null) return null;
+      const models = await relayManager.listProviderModels(
+        project,
+        query.provider,
+        query.model,
+        account
+      );
+      if (store.get(projectId) !== project || !isAuthorizedFrame(event)) return null;
+      return modelAccount(projectId, query.provider, sessionId) === account ? models : null;
+    }
+  );
 
   ipcMain.handle('autopilot:list-runs', (event, projectId: string) => {
     if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
@@ -1382,8 +1425,10 @@ function registerIpcHandlers(history: TaskChatStore): void {
     if (isAuthorizedFrame(event)) taskChat.end(id);
   });
   registerWorkspaceOperations(taskWorkspaces);
-  ipcMain.handle('workspaces:create-for-task', (_event, request: TaskWorkspaceRequest) =>
-    taskWorkspaces.create(request)
+  ipcMain.handle('workspaces:create-for-task', (event, request: TaskWorkspaceRequest) =>
+    isAuthorizedFrame(event)
+      ? taskWorkspaces.create(request)
+      : { ok: false, error: 'Request not allowed.' }
   );
   const workspaceRemovals = new WorkspaceRemoveService(
     (id) => store.get(id),
@@ -1679,22 +1724,20 @@ function registerIpcHandlers(history: TaskChatStore): void {
     }
   );
 
-  ipcMain.handle(
-    'workspaces:create-agent',
-    async (_event, request: WorkspaceAgentCreateRequest) => {
-      const target = resolveWorkspace(request.projectId, request.workspaceId);
-      if (!target) {
-        return { ok: false, error: 'Workspace not found in the selected project.' };
-      }
-      const agent = request.agent?.trim();
-      if (!agent || !isSkillName(agent)) {
-        return { ok: false, error: 'Select a valid agent.' };
-      }
-      const prompt = request.prompt?.trim() ?? '';
-      if (request.runtime !== 'benri') return { ok: false, error: 'Unsupported agent runtime.' };
-      return startBenriWorkspaceAgent(target, agent, prompt, request);
+  ipcMain.handle('workspaces:create-agent', async (event, request: WorkspaceAgentCreateRequest) => {
+    if (!isAuthorizedFrame(event)) return { ok: false, error: 'Request not allowed.' };
+    const target = resolveWorkspace(request.projectId, request.workspaceId);
+    if (!target) {
+      return { ok: false, error: 'Workspace not found in the selected project.' };
     }
-  );
+    const agent = request.agent?.trim();
+    if (!agent || !isSkillName(agent)) {
+      return { ok: false, error: 'Select a valid agent.' };
+    }
+    const prompt = request.prompt?.trim() ?? '';
+    if (request.runtime !== 'benri') return { ok: false, error: 'Unsupported agent runtime.' };
+    return startBenriWorkspaceAgent(target, agent, prompt, request);
+  });
 
   ipcMain.handle('benri:terminal-input', (event, request: TerminalInputRequest) => {
     if (!isAuthorizedFrame(event) || !isBenriTerminalHandle(request?.handle))
@@ -1940,8 +1983,10 @@ function registerIpcHandlers(history: TaskChatStore): void {
   ipcMain.handle('skills:list', (_event, projectId: string) =>
     taskWorkspaces.listSkills(projectId)
   );
-  ipcMain.handle('skills:run', (_event, request: WorkspaceSkillRequest) =>
-    taskWorkspaces.runSkill(request)
+  ipcMain.handle('skills:run', (event, request: WorkspaceSkillRequest) =>
+    isAuthorizedFrame(event)
+      ? taskWorkspaces.runSkill(request)
+      : { ok: false, error: 'Request not allowed.' }
   );
   registerAutopilotIpcHandlers();
   registerVoiceIpcHandlers();

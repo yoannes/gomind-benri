@@ -3,8 +3,10 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { type ProjectConfig, type ProviderKind, providerLabel } from '../../shared/types';
 import type { AccountUsage, UsageSnapshot, UsageWindow } from '../../shared/usage';
 import { needsAccountSignIn } from '../account-auth';
+import type { useAgentEfforts } from '../use-agent-efforts';
 import type { AccountLoginTarget } from './AccountLoginForm';
 import { AccountLoginModal } from './AccountLoginModal';
+import { DefaultEffortFields } from './DefaultEffortFields';
 import { ProviderIcon } from './ProviderIcon';
 import './usage-footer.css';
 
@@ -219,6 +221,7 @@ interface Props {
   project: ProjectConfig;
   relayConnected: boolean;
   ownerUserId: string | null;
+  efforts: ReturnType<typeof useAgentEfforts>;
   visible: boolean;
   autoRefresh: boolean;
   nowMs: number;
@@ -234,6 +237,7 @@ export function UsageFooter({
   project,
   relayConnected,
   ownerUserId,
+  efforts,
   visible,
   autoRefresh,
   nowMs,
@@ -242,6 +246,10 @@ export function UsageFooter({
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const refreshEfforts = efforts.refresh;
+  useEffect(() => {
+    if (open && visible && relayConnected) refreshEfforts();
+  }, [open, visible, relayConnected, refreshEfforts]);
   const [loginTarget, setLoginTarget] = useState<{
     projectId: string;
     provider: ProviderKind;
@@ -315,7 +323,10 @@ export function UsageFooter({
           <button
             type="button"
             className="usage-icon-button"
-            onClick={reload}
+            onClick={() => {
+              reload();
+              efforts.refresh();
+            }}
             disabled={busy || Boolean(unavailable)}
             aria-label="Refresh usage"
             title="Refresh usage"
@@ -332,6 +343,7 @@ export function UsageFooter({
             <X size={16} />
           </button>
         </header>
+        <DefaultEffortFields efforts={efforts} />
         {current?.error && (
           <p className="usage-message usage-error" role="status">
             {current.error}

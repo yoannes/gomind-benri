@@ -1,10 +1,6 @@
 import { Check, ChevronDown } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
-import {
-  type CodexModelChoice,
-  providerEfforts,
-  type ReasoningEffort,
-} from '../../shared/autopilot-model';
+import { useId, useMemo } from 'react';
+import type { ReasoningEffort } from '../../shared/autopilot-model';
 import {
   type AgentChatStats,
   type AgentTranscriptEntry,
@@ -16,42 +12,26 @@ import { ProviderIcon } from './ProviderIcon';
 import './chat-reasoning.css';
 
 interface Props {
-  projectId: string;
+  levels: readonly ReasoningEffort[] | null | undefined;
+  onOpenChange: (open: boolean) => void;
   provider: ProviderKind;
   chat?: AgentChatStats | null;
   entries: AgentTranscriptEntry[];
   effort: ReasoningEffort | null;
+  defaultEffort?: ReasoningEffort;
   disabled: boolean;
   onChange: (level: ReasoningEffort | null) => void;
 }
 
-function useEfforts({ projectId, provider, chat }: Props, open: boolean) {
-  const [choices, setChoices] = useState<CodexModelChoice[] | null>();
-  useEffect(() => {
-    if (!open || provider !== 'codex' || choices !== undefined) return;
-    let cancelled = false;
-    void window.benri
-      .listAutopilotCodexModels(projectId)
-      .catch(() => null)
-      .then((items) => {
-        if (!cancelled) setChoices(items);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, provider, projectId, choices]);
-
-  if (provider === 'codex' && choices === undefined) return null;
-  return providerEfforts(provider, chat?.model, choices);
-}
-
 function EffortPicker(props: Props) {
   const id = useId();
-  const [open, setOpen] = useState(false);
-  const { provider, chat, effort, disabled, onChange } = props;
-  const levels = useEfforts(props, open);
+  const { provider, chat, effort, disabled, onChange, levels, onOpenChange } = props;
   const model = chat?.model ?? providerLabel(provider);
-  const label = effort ? effortLabel(effort) : 'Default';
+  const effective = effort ?? props.defaultEffort;
+  const label = effective ? effortLabel(effective) : 'Default';
+  const defaultLabel = props.defaultEffort
+    ? `Default · ${effortLabel(props.defaultEffort)}`
+    : 'Default';
   return (
     <>
       <button
@@ -72,7 +52,7 @@ function EffortPicker(props: Props) {
         popover="auto"
         aria-label="Reasoning effort"
         className="chat-settings-popover chat-efforts"
-        onToggle={(event) => setOpen(event.newState === 'open')}
+        onToggle={(event) => onOpenChange(event.newState === 'open')}
       >
         <strong>Reasoning effort</strong>
         <small>{model} · Applies from the next message</small>
@@ -86,11 +66,13 @@ function EffortPicker(props: Props) {
             popoverTargetAction="hide"
             onClick={() => onChange(level)}
           >
-            {level ? effortLabel(level) : 'Default'}
+            {level ? effortLabel(level) : defaultLabel}
             {effort === level && <Check size={15} />}
           </button>
         ))}
-        {!levels && <small role="status">Loading Codex effort levels…</small>}
+        {levels === undefined && <small role="status">Loading effort levels…</small>}
+        {levels === null && <small role="status">Effort levels unavailable for this model.</small>}
+        {levels?.length === 0 && <small role="status">This model has no adjustable effort.</small>}
       </section>
     </>
   );

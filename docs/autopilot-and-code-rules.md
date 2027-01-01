@@ -29,12 +29,11 @@ For example, choose **High** effort and leave the model at its default.
 Switching providers resets both choices. You can also set a separate model
 and effort for the flow's output evaluator.
 
-Codex lists models for the project's selected account. When Codex reports a
-default, the editor shows it as a hint. Account or project settings can
-override it. Selecting a listed model shows its supported effort levels.
-Claude offers model aliases.
-Use **Custom ID** for Antigravity or any model missing from the menu. Check
-that the CLI and account you launch with support the chosen settings.
+The editor asks the project's CLI for the effort levels of the selected model.
+Codex and Claude return model lists. For Antigravity, enter a **Custom ID**
+to check that model or leave it blank to check the default. If the CLI cannot
+report levels, you can still use **Provider default**. Existing overrides
+remain visible as **unlisted** so you can review or clear them before saving.
 
 In `benri.yaml`, explicit choices use the optional `model` and
 `reasoningEffort` fields on a step or evaluator. Omit either field to use its

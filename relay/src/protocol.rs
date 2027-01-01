@@ -222,6 +222,42 @@ pub fn detect_container_runtime() -> Option<String> {
     None
 }
 
+/// Exchange control messages with a CLI over bounded pipes. These servers
+/// can keep stdin open after replying, so always stop and reap the child.
+pub(crate) fn cli_json_request(
+    cmd: &mut Command,
+    env: &HashMap<String, Option<String>>,
+    timeout: Duration,
+    exchange: impl FnOnce(&mut dyn Write, &mut dyn io::BufRead) -> Option<Value> + Send + 'static,
+) -> Option<Value> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    apply_env(cmd, env);
+    let mut child = cmd.spawn().ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) {
+        thread::spawn(move || {
+            let mut output = io::BufReader::new(output.take(4 * 1024 * 1024));
+            let _ = tx.send(exchange(&mut input, &mut output));
+        });
+    }
+    let result = rx.recv_timeout(timeout).ok().flatten();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+fn apply_env(cmd: &mut Command, env: &HashMap<String, Option<String>>) {
+    for (key, value) in env {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        } else {
+            cmd.env_remove(key);
+        }
+    }
+}
+
 pub fn run_cmd(
     bin: &str,
     args: &[&str],
@@ -246,16 +282,7 @@ pub(crate) fn run_cmd_limited(
         .stderr(Stdio::piped());
 
     if let Some(envs) = extra_env {
-        for (k, v) in envs {
-            match v {
-                Some(val) => {
-                    cmd.env(k, val);
-                }
-                None => {
-                    cmd.env_remove(k);
-                }
-            }
-        }
+        apply_env(&mut cmd, envs);
     }
 
     let mut child = match cmd.spawn() {

@@ -19,6 +19,7 @@ import { TaskPage } from './components/TaskPage';
 import { UsageFooter } from './components/UsageFooter';
 import { WorkspaceNotices } from './components/WorkspaceCreation';
 import { WorkspaceSection } from './components/WorkspaceSection';
+import { AgentEfforts } from './use-agent-efforts';
 import { type ProjectViewProps, useDashboard } from './use-dashboard';
 
 const ProjectSettings = lazy(() =>
@@ -102,7 +103,8 @@ export function App() {
     setSettings,
     selectedProject,
     snapshot,
-    selectedGomindUser,
+    agentEfforts,
+    providerOwner,
     autoRefresh,
     nowMs,
     refreshGomindStatuses,
@@ -174,11 +176,8 @@ export function App() {
           <UsageFooter
             project={selectedProject}
             relayConnected={snapshot?.relay?.state === 'connected'}
-            ownerUserId={
-              selectedProject.sharedRelay
-                ? (snapshot?.relay?.sharedOwner ?? null)
-                : (selectedGomindUser?.id ?? null)
-            }
+            ownerUserId={providerOwner}
+            efforts={agentEfforts}
             visible={!settings}
             autoRefresh={autoRefresh}
             nowMs={nowMs}
@@ -193,7 +192,7 @@ export function App() {
 
   return (
     <>
-      {shell}
+      <AgentEfforts value={agentEfforts.defaults}>{shell}</AgentEfforts>
       {settings && (
         <Suspense fallback={<output className="empty-state">Loading project settings…</output>}>
           <ProjectSettings

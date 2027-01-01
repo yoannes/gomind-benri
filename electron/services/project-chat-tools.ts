@@ -1,3 +1,4 @@
+import { isReasoningEffort, type ReasoningEffort } from '../../src/shared/autopilot-model';
 import type {
   AgentInfo,
   GomindTaskInfo,
@@ -204,6 +205,7 @@ function parseStartRequest(raw: ProjectChatStartRequest):
       ok: true;
       projectId: string;
       provider: ProviderKind;
+      reasoningEffort?: ReasoningEffort;
       prompt: string;
       title: string;
       accountId?: string;
@@ -220,7 +222,10 @@ function parseStartRequest(raw: ProjectChatStartRequest):
   if (!prompt || prompt.length > MAX_PROMPT_CHARS || prompt.includes('\0')) {
     return { ok: false, error: 'Enter a message to start the project chat.' };
   }
-  return { ok: true, projectId, provider, prompt, title, accountId };
+  const { reasoningEffort } = raw;
+  if (reasoningEffort !== undefined && !isReasoningEffort(provider, reasoningEffort))
+    return { ok: false, error: 'Invalid reasoning effort for this agent.' };
+  return { ok: true, projectId, provider, prompt, title, accountId, reasoningEffort };
 }
 
 function buildStartedAgent(
@@ -334,6 +339,7 @@ export class ProjectChatService {
       projectId,
       provider,
       worktreePath: rootPath,
+      reasoningEffort: parsed.reasoningEffort,
       title: chatTitle,
       prompt,
       accountId,

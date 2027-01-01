@@ -25,7 +25,7 @@ import type {
   AutopilotStartRequest,
   AutopilotStartResult,
 } from './autopilot';
-import type { CodexModelChoice, ReasoningEffort } from './autopilot-model';
+import type { ProviderModelChoice, ReasoningEffort } from './autopilot-model';
 import type { CodeRule, RuleLibrary, RuleMatches, RuleQuestion, RuleResult } from './code-rules';
 import type { GitHubPublish, GitHubResult, GitHubStatus } from './github';
 import type { BenriJob, StopJobRequest, StopJobResult } from './jobs';
@@ -74,6 +74,7 @@ export interface SkillSelection {
   name: string;
   arguments: string;
   agent: string;
+  reasoningEffort?: ReasoningEffort;
   /** Omitted for the default account on the execution host. */
   accountId?: string;
   /** Explicit relay launches require a connected relay. */
@@ -117,6 +118,7 @@ type WorkspaceTerminalCreateResult =
 export interface ProjectChatStartRequest {
   projectId: string;
   agent: ProviderKind;
+  reasoningEffort?: ReasoningEffort;
   prompt: string;
   title?: string;
   accountId?: string;
@@ -127,6 +129,7 @@ export interface WorkspaceAgentCreateRequest {
   workspaceId: string;
   runtime: SessionRuntime;
   agent: string;
+  reasoningEffort?: ReasoningEffort;
   prompt?: string;
   title?: string;
   accountId?: string;
@@ -870,6 +873,7 @@ export interface AgentQuestion {
 export interface AgentChatStats {
   model?: string;
   reasoningEffort?: ReasoningEffort;
+  effortFromDefault?: boolean;
   usedTokens?: number;
   windowTokens?: number;
   estimated?: boolean;
@@ -880,6 +884,8 @@ export interface AgentChatStats {
 export interface AgentMessageRequest {
   /** Omit to follow the flow or provider default for this message. */
   reasoningEffort?: ReasoningEffort;
+  /** True when the applied level follows the current project preference. */
+  effortFromDefault?: boolean;
   /** Normalized PNG/JPEG data URLs in the order of the inline image references. */
   images?: string[];
   projectId: string;
@@ -1246,7 +1252,12 @@ export interface BenriApi {
   getAutopilotEnv: (projectId: string) => Promise<AutopilotEnvSnapshot>;
   saveAutopilotEnv: (request: AutopilotEnvSaveRequest) => Promise<AutopilotEnvSnapshot>;
   listAutopilotCatalog: (projectId: string) => Promise<AutopilotCatalogResult>;
-  listAutopilotCodexModels: (projectId: string) => Promise<CodexModelChoice[] | null>;
+  listProviderModels: (
+    projectId: string,
+    provider: ProviderKind,
+    model?: string,
+    sessionId?: string
+  ) => Promise<ProviderModelChoice[] | null>;
   listAutopilotRuns: (projectId: string) => Promise<{
     ok: boolean;
     runs: AutopilotRunInfo[];

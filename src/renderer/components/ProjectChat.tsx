@@ -17,6 +17,7 @@ import {
 import {
   lazy,
   Suspense,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -37,6 +38,7 @@ import {
   type ProviderKind,
   providerLabel,
 } from '../../shared/types';
+import { AgentEfforts } from '../use-agent-efforts';
 import { readAgentChoice, rememberAgentChoice } from '../workspace-preferences';
 import { type ChatAction, type ChatDraft, emptyDraft, updateDraft } from './chat-draft';
 import { DictationButton } from './DictationButton';
@@ -343,6 +345,7 @@ function NewProjectChatComposer({
   onManageRelay: () => void;
 }) {
   const choiceKey = `project-chat:${project.id}`;
+  const efforts = useContext(AgentEfforts);
   const [savedChoice] = useState(() => readAgentChoice(choiceKey));
   const [provider, setProvider] = useState<ProviderKind>(savedChoice?.agent ?? 'claude');
   const [selectedAccount, setSelectedAccount] = useState(savedChoice?.accountId ?? '');
@@ -386,6 +389,7 @@ function NewProjectChatComposer({
       const launch = window.benri.startProjectChat({
         projectId: project.id,
         agent: provider,
+        reasoningEffort: efforts[provider],
         prompt: prompt.trim(),
         accountId: accountId || undefined,
       });

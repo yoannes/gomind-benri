@@ -8,13 +8,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -244,29 +244,12 @@ pub(crate) fn codex_request(
     params: Option<Value>,
     timeout: Duration,
 ) -> Option<Value> {
-    let mut cmd = Command::new(bin);
-    cmd.arg("app-server")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    for (key, value) in env {
-        if let Some(value) = value {
-            cmd.env(key, value);
-        } else {
-            cmd.env_remove(key);
-        }
-    }
-    let mut child = cmd.spawn().ok()?;
-    let input = child.stdin.take()?;
-    let output = BufReader::new(child.stdout.take()?.take(4 * 1024 * 1024));
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(read_codex_request(input, output, method, params));
-    });
-    let result = rx.recv_timeout(timeout).ok().flatten();
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    crate::protocol::cli_json_request(
+        Command::new(bin).arg("app-server"),
+        env,
+        timeout,
+        move |input, output| read_codex_request(input, output, method, params),
+    )
 }
 
 fn read_codex_request(

@@ -147,7 +147,7 @@
   color: var(--text-primary);
 }
 
-.usage-footer button:focus-visible {
+.usage-footer :is(button, select):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -215,21 +215,70 @@
   font-weight: 650;
 }
 
-.usage-provider {
+.usage-provider,
+.usage-efforts {
   padding: 11px 14px;
+}
+
+.usage-efforts {
+  border-bottom: 1px solid var(--border);
+}
+
+.usage-effort-heading span {
+  color: var(--text-secondary);
+}
+
+.usage-effort-heading,
+.usage-effort-fields label > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-effort-heading {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.usage-effort-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  gap: 9px;
+}
+
+.usage-effort-fields select {
+  margin-top: 5px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-input);
+  cursor: pointer;
+}
+
+.usage-effort-fields select:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.usage-effort-fields select:enabled:hover {
+  border-color: var(--border-hover);
 }
 
 .usage-provider + .usage-provider {
   border-top: 1px solid var(--border-subtle);
 }
 
-.usage-provider-heading h3 {
+.usage-provider-heading h3,
+.usage-effort-heading h3 {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
 }
 
-.usage-provider-heading svg {
+.usage-provider-heading svg,
+.usage-effort-fields svg {
   width: 15px;
   height: 15px;
 }

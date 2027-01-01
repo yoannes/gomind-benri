@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Link2, Loader2, Trash2 } from 'lucide-react';
 import { useId } from 'react';
 import type { AutopilotCatalogResult, AutopilotStep } from '../../shared/autopilot';
-import type { CodexModelChoice } from '../../shared/autopilot-model';
+import type { ProviderModelChoice } from '../../shared/autopilot-model';
 import { AutopilotAgentFields } from './AutopilotAgentFields';
 import { type FlowIssue, runsAgent, type StepDraft } from './autopilot-flow-draft';
 import { ReviewRoundField } from './ReviewRoundField';
@@ -16,7 +16,7 @@ interface Fields {
 interface Props extends Fields {
   flowSteps: AutopilotStep[];
   catalog: AutopilotCatalogResult | null;
-  codexModels: CodexModelChoice[] | null | undefined;
+  models: ProviderModelChoice[] | null | undefined;
   onMove: (delta: -1 | 1) => void;
   onRemove: () => void;
 }
@@ -277,18 +277,8 @@ function DependencyFields({ step, index, disabled, onChange, issue }: Fields) {
 }
 
 export function AutopilotStepEditor(props: Props) {
-  const {
-    step,
-    index,
-    flowSteps,
-    catalog,
-    codexModels,
-    disabled,
-    issue,
-    onChange,
-    onMove,
-    onRemove,
-  } = props;
+  const { step, index, flowSteps, catalog, models, disabled, issue, onChange, onMove, onRemove } =
+    props;
   const id = useId();
   const label = `Step ${index + 1}`;
   return (
@@ -360,7 +350,7 @@ export function AutopilotStepEditor(props: Props) {
             label={label}
             agent={step}
             catalog={catalog}
-            codexModels={codexModels}
+            models={models}
             disabled={disabled}
             onChange={onChange}
             error={issue?.field === 'model' ? issue.message : undefined}

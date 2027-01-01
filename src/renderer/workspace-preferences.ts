@@ -23,6 +23,7 @@ const choiceKinds = [
   'workspaceRemoval',
   'autopilotChoice',
   'agentChoice',
+  'agentEffort',
   'noWorkspaceStatuses',
 ] as const;
 
@@ -56,6 +57,10 @@ export function autopilotChoiceKey(project: ProjectConfig, userId?: string) {
 
 export function agentChoiceKey(project: ProjectConfig, userId?: string) {
   return projectPrefix('agentChoice', project.id) + JSON.stringify([project.createdAt, userId]);
+}
+
+export function agentEffortKey(project: ProjectConfig, owner: string | null) {
+  return projectPrefix('agentEffort', project.id) + JSON.stringify([project.createdAt, owner]);
 }
 
 // Compare targets in memory to avoid copying host and path details into local storage.

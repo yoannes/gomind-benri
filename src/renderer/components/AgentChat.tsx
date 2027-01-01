@@ -40,6 +40,7 @@ import { MCP_COMMAND, splitMcpHistory } from './chat-mcp';
 import { DictationButton } from './DictationButton';
 import { McpPanel, type McpPanelHandle } from './McpPanel';
 import { useAgentTurn } from './use-agent-turn';
+import { useChatReasoning } from './use-chat-reasoning';
 import { useChatScroll } from './use-chat-scroll';
 import './agent-chat.css';
 
@@ -122,17 +123,6 @@ function canCustomizeTurn(agent: AgentInfo, writable: boolean) {
     !agent.archived &&
     (!agent.autopilot || agent.autopilot.role === 'step')
   );
-}
-
-function chatReasoning(
-  enabled: boolean,
-  provider: ProviderKind | undefined,
-  draft: ChatDraft,
-  chat: Props['chat']
-) {
-  if (!enabled || !provider) return { effortProvider: undefined, effort: null };
-  const effort = draft.effort === undefined ? (chat?.reasoningEffort ?? null) : draft.effort;
-  return { effortProvider: provider, effort };
 }
 
 function providerName(provider: string | undefined) {
@@ -269,7 +259,18 @@ export function AgentChat({
   const connected = active && writable && !error && live && !loading;
   const images = useMemo(() => draftImages(draft.doc), [draft.doc]);
   const customizable = canCustomizeTurn(agent, writable);
-  const { effortProvider, effort } = chatReasoning(customizable, providerKind, draft, chat);
+  const reasoning = useChatReasoning({
+    projectId,
+    sessionId,
+    connected,
+    accountId,
+    active,
+    customizable,
+    provider: providerKind,
+    chat,
+    autopilot: !!agent.autopilot,
+    draft: draft.effort,
+  });
   const attachments = useChatImages(input, images, customizable, active, !!draft.sending);
   const ready =
     connected && !draft.sending && !turn.busy && attachments.ready && !!draft.text.trim();
@@ -305,7 +306,7 @@ export function AgentChat({
         sessionId,
         text,
         ...(images.length ? { images: images.map((image) => image.src) } : {}),
-        reasoningEffort: effort ?? undefined,
+        ...reasoning.options,
         ...(requestAutoRecheck ? { autoRecheck: true } : {}),
       });
       if (requestAutoRecheck && result.ok && result.autoRecheck === false) {
@@ -421,7 +422,7 @@ export function AgentChat({
   function renderDelivery() {
     return (
       <span className="chat-state">
-        {[!effortProvider && name, waitingForRetry ? 'Waiting to retry' : stateLabels[state]]
+        {[!reasoning.provider && name, waitingForRetry ? 'Waiting to retry' : stateLabels[state]]
           .filter(Boolean)
           .join(' · ')}
         <span className="chat-state-extra">{workingSuffix(working, autoRecheckArmed)}</span>
@@ -450,14 +451,16 @@ export function AgentChat({
         )}
         {renderMcpPanel()}
         <div className="chat-send-controls">
-          {active && effortProvider && (
+          {reasoning.provider && (
             <ChatReasoning
-              key={JSON.stringify([projectId, sessionId, accountId, effortProvider])}
-              projectId={projectId}
-              provider={effortProvider}
+              key={JSON.stringify([projectId, sessionId, accountId, reasoning.provider])}
+              provider={reasoning.provider}
+              levels={reasoning.levels}
+              onOpenChange={reasoning.onOpenChange}
               chat={chat}
               entries={history}
-              effort={effort}
+              effort={reasoning.effort}
+              defaultEffort={reasoning.defaultEffort}
               disabled={sending || !connected}
               onChange={(level) => {
                 onDraft({ type: 'effort', effort: level });

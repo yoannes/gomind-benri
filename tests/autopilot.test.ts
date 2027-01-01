@@ -5,7 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { AutopilotService } from '../electron/services/autopilot';
 import { resolveAutopilotAccounts } from '../electron/services/autopilot-accounts';
-import { relayAgent, relayAutopilotRun, relayStreamEvent } from '../electron/services/relay-events';
+import {
+  relayAgent,
+  relayAutopilotRun,
+  relayProviderModels,
+  relayStreamEvent,
+} from '../electron/services/relay-events';
 import * as ssh from '../electron/services/ssh';
 import { ProjectStore } from '../electron/services/store';
 import {
@@ -45,6 +50,7 @@ import {
   validAutopilotEnvName,
   validateAutopilotEnvEntries,
 } from '../src/shared/autopilot';
+import { providerEfforts } from '../src/shared/autopilot-model';
 import type { AgentInfo, ProjectConfig, RelayAccountsListResult } from '../src/shared/types';
 import { parseWorkflowYaml } from '../src/shared/workflow';
 
@@ -186,6 +192,36 @@ describe('Autopilot account isolation', () => {
         resolveAutopilotAccounts(project, ['claude', 'codex'], relay, invalid)
       ).rejects.toThrow('Invalid Autopilot account selection');
     }
+  });
+});
+
+describe('Provider model replies', () => {
+  it('isolates default, alias and resolved model efforts without merging other choices', () => {
+    const models = relayProviderModels('claude', [
+      { model: 'default', isDefault: true, efforts: ['medium', 'medium', 'none'] },
+      { model: 'alias', resolvedModel: 'model-a', efforts: ['high', 'max'] },
+      { model: 'fixed', efforts: [] },
+    ]);
+    expect(providerEfforts(models)).toEqual(['medium']);
+    expect(providerEfforts(models, 'alias')).toEqual(['high', 'max']);
+    expect(providerEfforts(models, 'model-a')).toEqual(['high', 'max']);
+    expect(providerEfforts(models, 'fixed')).toEqual([]);
+    expect(providerEfforts(models, 'missing')).toBeNull();
+  });
+
+  it('does not invent levels when a catalog is unavailable or malformed', () => {
+    const models = relayProviderModels('antigravity', [
+      { model: 'default', isDefault: true, efforts: ['low', 'xhigh', 'ultra', '--bad'] },
+      { model: '--bad', efforts: ['high'] },
+      { model: 'large', efforts: new Array(17).fill('high') },
+    ]);
+    expect(providerEfforts(models)).toEqual(['low', 'xhigh']);
+    expect(models).toHaveLength(1);
+    expect(providerEfforts(null)).toBeNull();
+    expect(providerEfforts(undefined)).toBeUndefined();
+    expect(
+      providerEfforts(relayProviderModels('codex', [{ model: 'other', efforts: ['high'] }]))
+    ).toBeNull();
   });
 });
 

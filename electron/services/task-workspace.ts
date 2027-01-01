@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isReasoningEffort } from '../../src/shared/autopilot-model';
 import { isSkillName, skillPrompt, validSkillArguments } from '../../src/shared/skills';
 import type {
   AgentInfo,
@@ -51,6 +52,11 @@ function validateSkill(config: WorkflowConfig, skill: SkillSelection) {
   ) {
     throw new Error('Check the skill name, agent and arguments.');
   }
+  if (
+    skill.reasoningEffort !== undefined &&
+    (!isCliAgent(skill.agent) || !isReasoningEffort(skill.agent, skill.reasoningEffort))
+  )
+    throw new Error('Invalid reasoning effort for this agent.');
 }
 
 async function prepareWorkspace(project: ProjectConfig) {
@@ -298,6 +304,7 @@ export class TaskWorkspaceService {
       const started = await this.relay.startBenriAgent({
         projectId: project.id,
         provider: skill.agent,
+        reasoningEffort: skill.reasoningEffort,
         worktreePath: ws.path,
         title: skill.name,
         prompt,

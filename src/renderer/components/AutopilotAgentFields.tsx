@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { AutopilotAgentConfig, AutopilotCatalogResult } from '../../shared/autopilot';
 import {
-  type CodexModelChoice,
   isReasoningEffort,
+  type ProviderModelChoice,
   providerEfforts,
 } from '../../shared/autopilot-model';
 import { PROVIDER_KINDS, type ProviderKind, providerLabel } from '../../shared/types';
@@ -15,27 +15,24 @@ interface Props {
   projectDefault?: ProviderKind;
   inherited?: boolean;
   catalog: AutopilotCatalogResult | null;
-  codexModels: CodexModelChoice[] | null | undefined;
+  models: ProviderModelChoice[] | null | undefined;
   disabled: boolean;
   error?: string;
   onChange: (agent: AutopilotAgentConfig) => void;
   onInherit?: () => void;
 }
 
-function modelOptions(provider: ProviderKind, codex: Props['codexModels']): string[] {
-  if (provider === 'codex') return codex?.map((choice) => choice.model) ?? [];
-  if (provider === 'claude') return ['sonnet', 'opus', 'haiku', 'fable'];
-  return [];
+function modelOptions(provider: ProviderKind, models: Props['models']): string[] {
+  if (provider === 'antigravity') return [];
+  if (provider === 'claude' && !models?.length) return ['sonnet', 'opus', 'haiku', 'fable'];
+  return models?.map((choice) => choice.model).filter((id) => id !== 'default') ?? [];
 }
 
 function codexHint(
   { model, reasoningEffort }: AutopilotAgentConfig,
-  codex: Props['codexModels']
+  codex: Props['models']
 ): string | undefined {
-  if (codex === undefined) return 'Loading Codex models…';
-  if (!codex?.length)
-    return 'Codex models unavailable. Use the provider default or enter a model ID.';
-  const choice = codex.find((item) =>
+  const choice = codex?.find((item) =>
     model === undefined ? item.isDefault : item.model === model
   );
   if (!choice) return;
@@ -48,10 +45,14 @@ function codexHint(
     return `Codex lists ${effort} effort for this model. Account or project settings can override it.`;
 }
 
-function modelHint(agent: AutopilotAgentConfig, codex: Props['codexModels']): string {
+function modelHint(agent: AutopilotAgentConfig, models: Props['models']): string {
+  if (models === undefined) return 'Loading effort levels…';
+  const levels = providerEfforts(models, agent.model);
+  if (!levels) return 'Effort levels unavailable. Use the provider default or check the model ID.';
+  if (!levels.length) return 'This model has no adjustable effort.';
   if (agent.harness === 'antigravity')
     return 'Use the default or enter an ID from agy models on the project server.';
-  const hint = agent.harness === 'codex' ? codexHint(agent, codex) : undefined;
+  const hint = agent.harness === 'codex' ? codexHint(agent, models) : undefined;
   return (
     hint ??
     (agent.model && agent.reasoningEffort ? '' : 'Defaults follow the account selected at launch.')
@@ -109,7 +110,7 @@ export function AutopilotAgentFields({
   projectDefault,
   inherited,
   catalog,
-  codexModels,
+  models,
   disabled,
   error,
   onChange,
@@ -119,11 +120,10 @@ export function AutopilotAgentFields({
   const { harness, model, reasoningEffort } = agent;
   const [manual, setManual] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const options = modelOptions(harness, codexModels);
+  const options = modelOptions(harness, models);
   const custom = manual || (model !== undefined && !options.includes(model));
-  const choices = harness === 'codex' ? codexModels : null;
-  const levels = providerEfforts(harness, model, choices);
-  const unavailable = reasoningEffort && !levels.includes(reasoningEffort);
+  const levels = providerEfforts(models, model);
+  const unavailable = reasoningEffort && !levels?.includes(reasoningEffort);
 
   useEffect(() => {
     if (manual) input.current?.focus();
@@ -131,13 +131,13 @@ export function AutopilotAgentFields({
 
   function selectModel(value: string) {
     const next = value === ':manual' ? '' : value || undefined;
-    const supported = providerEfforts(harness, next, choices);
+    const supported = providerEfforts(models, next);
     setManual(value === ':manual');
     onChange({
       harness,
       model: next,
       reasoningEffort:
-        reasoningEffort && !supported.includes(reasoningEffort) ? undefined : reasoningEffort,
+        reasoningEffort && !supported?.includes(reasoningEffort) ? undefined : reasoningEffort,
     });
   }
 
@@ -184,21 +184,25 @@ export function AutopilotAgentFields({
             id={`${id}-effort`}
             aria-label={`${label} reasoning effort`}
             value={reasoningEffort ?? ''}
-            disabled={disabled}
+            disabled={disabled || levels === undefined || (!levels?.length && !reasoningEffort)}
             onChange={(event) => {
               const level = event.target.value;
               onChange({
                 harness,
                 model,
-                reasoningEffort: isReasoningEffort(harness, level) ? level : undefined,
+                reasoningEffort:
+                  isReasoningEffort(harness, level) && levels?.includes(level) ? level : undefined,
               });
             }}
           >
-            <option value="">Provider default</option>
+            <option value="">{levels === undefined ? 'Loading…' : 'Provider default'}</option>
             {unavailable && (
-              <option value={reasoningEffort}>{effortLabel(reasoningEffort)} (unlisted)</option>
+              <option disabled value={reasoningEffort}>
+                {effortLabel(reasoningEffort)}
+                {levels !== undefined && ' (unlisted)'}
+              </option>
             )}
-            {levels.map((level) => (
+            {levels?.map((level) => (
               <option key={level} value={level}>
                 {effortLabel(level)}
               </option>
@@ -225,7 +229,7 @@ export function AutopilotAgentFields({
             placeholder="Enter an exact model ID"
             onChange={(event) => {
               setManual(true);
-              onChange({ harness, reasoningEffort, model: event.target.value });
+              onChange({ harness, model: event.target.value, reasoningEffort: undefined });
             }}
           />
           {error && (
@@ -236,7 +240,7 @@ export function AutopilotAgentFields({
         </div>
       )}
       <span className="field-hint" role="status">
-        {modelHint(agent, codexModels)}
+        {modelHint(agent, models)}
       </span>
     </div>
   );

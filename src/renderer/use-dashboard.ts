@@ -20,6 +20,7 @@ import {
   useWorkspaceRemoval,
 } from './components/use-workspace-removal';
 import type { WorkspaceLaunchTarget } from './components/WorkspaceLauncher';
+import { useAgentEfforts } from './use-agent-efforts';
 import { useAutopilotConfig } from './use-autopilot-config';
 import { useProjectNavigation } from './use-project-navigation';
 import { useProjectSessions } from './use-project-sessions';
@@ -194,7 +195,15 @@ export function useDashboard() {
       setActiveTab('overview');
   }, [showTerminals, activeTab, showContainers, setActiveTab]);
   const selectedGomindUser = selectedGomindStatus?.user ?? null;
-  const workspaceCreation = useWorkspaceCreation(selectedProject?.id);
+  const providerOwner = selectedProject?.sharedRelay
+    ? (snapshot?.relay?.sharedOwner ?? null)
+    : (selectedGomindUser?.id ?? null);
+  const agentEfforts = useAgentEfforts(
+    selectedProject,
+    providerOwner,
+    snapshot?.relay?.state === 'connected'
+  );
+  const workspaceCreation = useWorkspaceCreation(selectedProject?.id, agentEfforts.defaults);
   const clearRemovedWorkspaceUi = (target: PendingRemoveWorkspace) => {
     const { workspace } = target;
     setInspector((prev) => (inspectorMatchesWorkspace(prev, target) ? null : prev));
@@ -467,6 +476,8 @@ export function useDashboard() {
     showWorkspaceCard,
     handleToggleAutoRefresh,
     autoRefresh,
+    providerOwner,
+    agentEfforts,
     workspaceCreation,
     taskPage,
     snapshot,
