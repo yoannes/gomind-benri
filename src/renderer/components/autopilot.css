@@ -586,6 +586,13 @@
   color: var(--text-secondary);
 }
 
+.autopilot-repair-hint {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 4px;
+}
+
 .autopilot-recovery-bar {
   display: flex;
   align-items: center;

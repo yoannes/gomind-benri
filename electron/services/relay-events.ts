@@ -305,15 +305,23 @@ function reviewReport(raw: unknown): CodeReviewReport | undefined {
 function reviewRound(step: Message): AutopilotStepRun['reviewRound'] {
   const raw = step.reviewRound;
   if (step.stepType !== 'code_review' || !raw || typeof raw !== 'object') return;
-  const { number, limit } = raw as Message;
+  const { number, limit, manualAttempt } = raw as Message;
   if (
     typeof number === 'number' &&
     Number.isInteger(number) &&
     (limit === 2 || limit === 3) &&
     number >= 1 &&
     number <= limit
-  )
+  ) {
+    if (
+      number === limit &&
+      typeof manualAttempt === 'number' &&
+      Number.isSafeInteger(manualAttempt) &&
+      manualAttempt > 0
+    )
+      return { number, limit, manualAttempt };
     return { number, limit };
+  }
 }
 
 export function relayCodexModels(raw: unknown): CodexModelChoice[] | null {
@@ -358,6 +366,16 @@ function optionalNumber(value: unknown): number | undefined {
 function relayEvaluatorSettings(obj: Message, provider: ProviderKind) {
   if (!obj.evaluatorSettings) return undefined;
   return relayModelSettings(obj.evaluatorSettings, provider);
+}
+
+function repairReviewAvailable(step: Message, index: number): boolean {
+  return (
+    step.repairReviewAvailable === true &&
+    step.stepType === 'skill' &&
+    step.state === 'failed' &&
+    step.index === index &&
+    index >= 2
+  );
 }
 
 function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepRun | null {
@@ -408,6 +426,7 @@ function parseAutopilotStep(raw: unknown, fallbackIndex: number): AutopilotStepR
     jobs: obj.jobs === undefined ? undefined : relayJobs(obj.jobs, obj.stepSessionId),
     progress: obj.progress === undefined ? undefined : relayProgress(obj.progress),
     recheckAvailable: obj.recheckAvailable === true,
+    repairReviewAvailable: repairReviewAvailable(obj, fallbackIndex),
   };
 }
 

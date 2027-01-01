@@ -19,7 +19,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import type {
   AutopilotResumeRequest,
   AutopilotRunInfo,
@@ -32,11 +32,13 @@ import {
   type WorkspaceInfo,
 } from '../../shared/types';
 import { formatTime } from '../format-time';
+import { AgentEfforts } from '../use-agent-efforts';
 import type { AutopilotRow } from '../workspace-sessions';
 import { agentLabel, modelSummary } from './autopilot-agent-label';
 import { JobList } from './JobList';
 import { ProviderIcon } from './ProviderIcon';
 import { ReviewDetails } from './ReviewDetails';
+import { ReviewRepairActions } from './ReviewRepairActions';
 import { StepProgress } from './StepProgress';
 import {
   followupReplyPreview,
@@ -655,6 +657,15 @@ function followupChatButtonLabel(step: AutopilotStepRun, followup: StepFollowupS
   return name ? `Open editor · ${name} (Working…)` : 'Open editor chat (Working…)';
 }
 
+function showRepairActions(
+  step: AutopilotStepRun,
+  staleReviewStep: AutopilotStepRun | null,
+  dirtyReview: DirtyReviewState | null,
+  followup: StepFollowupState | null
+) {
+  return step.repairReviewAvailable && !staleReviewStep && !dirtyReview && !followup;
+}
+
 function StepRecovery({
   step,
   hasNextStep,
@@ -678,6 +689,16 @@ function StepRecovery({
   onOpenCommitChat?: (agent: AgentInfo) => void;
   onOpenStepChat?: () => void;
 }) {
+  if (showRepairActions(step, staleReviewStep, dirtyReview, followup)) {
+    return (
+      <ReviewRepairActions
+        verificationStep={step.index + 1}
+        hasNextStep={hasNextStep}
+        busy={busy}
+        onResume={(mode) => onResume(mode, step)}
+      />
+    );
+  }
   const recheck = step.recheckAvailable === true && !staleReviewStep;
   const needsCommit = dirtyReview?.kind === 'dirty' && Boolean(onCommitAndPush);
   const commitRunning = dirtyReview?.kind === 'running';
@@ -771,7 +792,9 @@ function StepTitle({ step }: { step: AutopilotStepRun }) {
         <span className="badge badge-gray">TypeSafe Jev</span>
         {step.reviewRound && (
           <span className="badge badge-blue">
-            Round {step.reviewRound.number} of {step.reviewRound.limit}
+            {step.reviewRound.manualAttempt
+              ? `Manual retry ${step.reviewRound.manualAttempt}`
+              : `Round ${step.reviewRound.number} of ${step.reviewRound.limit}`}
           </span>
         )}
         <span>{[step.arguments, modelSummary(step)].filter(Boolean).join(' · ')}</span>
@@ -1029,6 +1052,18 @@ function StepCard({
   );
 }
 
+function resumeRequest(
+  projectId: string,
+  runId: string,
+  mode: AutopilotResumeRequest['mode'],
+  step: AutopilotStepRun
+): AutopilotResumeRequest {
+  const target = { projectId, runId, stepIndex: step.index };
+  return mode === 'recheck' || mode === 'repair_review'
+    ? { ...target, mode, expectedAttempt: step.attempts.length + 1 }
+    : { ...target, mode };
+}
+
 export function AutopilotRunView({
   row,
   projectId,
@@ -1043,6 +1078,7 @@ export function AutopilotRunView({
   const [liveRun, setLiveRun] = useState<AutopilotRunInfo | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const efforts = useContext(AgentEfforts);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const {
@@ -1114,11 +1150,7 @@ export function AutopilotRunView({
 
   const handleResume = async (mode: AutopilotResumeRequest['mode'], step: AutopilotStepRun) => {
     if (actionBusy || run.readOnly) return;
-    const target = { projectId, runId, stepIndex: step.index };
-    const request: AutopilotResumeRequest =
-      mode === 'recheck'
-        ? { ...target, mode, expectedAttempt: step.attempts.length + 1 }
-        : { ...target, mode };
+    const request = resumeRequest(projectId, runId, mode, step);
     setActionBusy(true);
     setActionError(null);
     try {
@@ -1147,6 +1179,7 @@ export function AutopilotRunView({
         workspaceId,
         runtime: 'benri',
         agent: step.harness,
+        reasoningEffort: efforts[step.harness],
         title: COMMIT_AND_PUSH_TITLE,
         prompt: COMMIT_AND_PUSH_PROMPT,
         accountId,

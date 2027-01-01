@@ -1,5 +1,7 @@
 //! A repeating review owns exactly three steps: repair, native review and
 //! verification. Everything outside that window executes once.
+pub(super) mod manual;
+
 use super::verdict::ParsedVerdict;
 use super::worker::{is_cancelled_or_stale, WorkerCtx};
 use super::{
@@ -20,6 +22,8 @@ pub(crate) struct Round {
     number: u8,
     limit: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual_attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reviewed_head: Option<String>,
@@ -31,13 +35,25 @@ fn limit(step: &AutopilotPlanStep) -> u8 {
 
 impl Round {
     pub(super) fn progress(&self) -> serde_json::Value {
-        serde_json::json!({ "number": self.number, "limit": self.limit })
+        let mut progress = serde_json::json!({ "number": self.number, "limit": self.limit });
+        if let Some(attempt) = self.manual_attempt {
+            progress["manualAttempt"] = attempt.into();
+        }
+        progress
+    }
+
+    fn label(&self) -> String {
+        match self.manual_attempt {
+            Some(attempt) => format!("manual review retry {attempt}"),
+            None => format!("review round {} of {}", self.number, self.limit),
+        }
     }
 
     pub(super) fn first(step: &AutopilotPlanStep) -> Option<Self> {
         (limit(step) > 1).then(|| Self {
             number: 1,
             limit: limit(step),
+            manual_attempt: None,
             since: None,
             reviewed_head: None,
         })
@@ -107,13 +123,13 @@ pub(super) fn instructions(ctx: &WorkerCtx<'_>, index: usize) -> Result<String, 
         let meta = read_run_meta(ctx.dir).ok_or(STALE)?;
         let current = round(&meta, index - 1)?;
         let head = verified_head(&meta, index, current)?;
-        review::verify_head(ctx, head)?;
+        review::verify_head(ctx.plan, head)?;
         return Ok(format!(
-            "\n\nVerification for review round {} of {}. Test the clean reviewed commit {head} without editing or publishing. \
+            "\n\nVerification for {}. Test the clean reviewed commit {head} without editing or publishing. \
              Report failed checks, expected and actual behavior, evidence and diagnosis. \
              Only for a confirmed, repairable failure caused by this branch, finish your report with this exact line, without Markdown:\n{MARKER}{head}\n\
              Omit that line on success, infrastructure or pre-existing failures, missing evidence, uncertainty, or any need for user input.",
-            current.number, current.limit
+            current.label()
         ));
     }
     if !repeating(steps, index + 1) {
@@ -121,9 +137,9 @@ pub(super) fn instructions(ctx: &WorkerCtx<'_>, index: usize) -> Result<String, 
     }
     let meta = read_run_meta(ctx.dir).ok_or(STALE)?;
     let current = round(&meta, index + 1)?;
-    let mut prompt = format!("\n\nReview round {} of {}.", current.number, current.limit);
+    let mut prompt = format!("\n\nStarting {}.", current.label());
     if let Some(head) = &current.since {
-        review::verify_head(ctx, head)?;
+        review::verify_head(ctx.plan, head)?;
         let diagnosis = meta
             .steps
             .get(index + 2)
@@ -151,10 +167,14 @@ pub(super) fn failure_head<'a>(
     if !is_verification(steps, index) {
         return None;
     }
+    reported_head(output)
+}
+
+fn reported_head(output: &str) -> Option<&str> {
     output
         .trim_end()
         .lines()
-        .last()?
+        .next_back()?
         .trim()
         .strip_prefix(MARKER)
 }
@@ -166,7 +186,7 @@ pub(super) fn verify_before_recheck(ctx: &WorkerCtx<'_>, index: usize) -> Result
     let meta = read_run_meta(ctx.dir).ok_or(STALE)?;
     let current = round(&meta, index - 1)?;
     let head = verified_head(&meta, index, current)?;
-    review::verify_head(ctx, head)
+    review::verify_head(ctx.plan, head)
 }
 
 pub(super) fn decide(
@@ -182,7 +202,7 @@ pub(super) fn decide(
     let meta = read_run_meta(ctx.dir).ok_or(STALE)?;
     let current = round(&meta, index - 1)?;
     let head = verified_head(&meta, index, current)?;
-    review::verify_head(ctx, head)?;
+    review::verify_head(ctx.plan, head)?;
     let Some(reported) = failure_head else {
         return Ok(None);
     };
@@ -261,6 +281,7 @@ fn apply_review_loop_back(
         Some(Round {
             number: current.number + 1,
             limit: current.limit,
+            manual_attempt: None,
             since: Some(head_before.to_owned()),
             reviewed_head: None,
         })
@@ -311,27 +332,41 @@ fn restart(
         return Err(STALE.into());
     }
     if current.number >= limit {
+        if let Some(attempt) = current.manual_attempt {
+            return Err(format!("Manual review retry {attempt} failed. {reason}"));
+        }
         return Err(format!("Review stopped after {limit} rounds. {reason}"));
     }
     let next = Round {
         number: current.number + 1,
         limit,
+        manual_attempt: None,
         since: Some(head.to_owned()),
         reviewed_head: None,
     };
+    begin_repair(meta, start, index, reason, next);
+    Ok(start)
+}
+
+fn begin_repair(
+    meta: &mut AutopilotRunMeta,
+    start: usize,
+    index: usize,
+    reason: &str,
+    next: Round,
+) {
     let now = unix_ts_secs();
     let window = &mut meta.steps[start..=index];
     for step in &mut window[..2] {
         archive_current_attempt(step, "passed");
     }
     window[2].verdict_reason = Some(reason[..reason.floor_char_boundary(4096)].to_owned());
-    window[2].finished_at = Some(now);
+    window[2].finished_at.get_or_insert(now);
     archive_current_attempt(&mut window[2], "failed");
     reset_steps(window);
     window[1].review_round = Some(next);
     meta.current_step_index = Some(start);
     meta.updated_at = now;
-    Ok(start)
 }
 
 #[cfg(test)]

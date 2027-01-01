@@ -281,6 +281,26 @@ describe('Autopilot benri.yaml parsing and AST updates', () => {
     expect(read('1', 2)).toBeUndefined();
   });
 
+  it('parses manual review retries only at the round limit and on failed verification', () => {
+    const read = (number: number, manualAttempt: unknown, available: unknown, state = 'failed') =>
+      relayAutopilotRun({
+        steps: [
+          { stepType: 'skill', index: 0 },
+          { stepType: 'code_review', index: 1, reviewRound: { number, limit: 3, manualAttempt } },
+          { stepType: 'skill', index: 2, state, repairReviewAvailable: available },
+        ],
+      }).steps;
+    const [, review, verification] = read(3, 1, true);
+    expect(review.reviewRound).toEqual({ number: 3, limit: 3, manualAttempt: 1 });
+    expect(verification.repairReviewAvailable).toBe(true);
+    expect(read(2, 1, false)[1].reviewRound?.manualAttempt).toBeUndefined();
+    for (const invalid of [undefined, 0, -1, 1.5, '1', true]) {
+      expect(read(3, invalid, false)[1].reviewRound?.manualAttempt).toBeUndefined();
+    }
+    expect(read(3, 1, 'true')[2].repairReviewAvailable).toBe(false);
+    expect(read(3, 1, true, 'cancelled')[2].repairReviewAvailable).toBe(false);
+  });
+
   it('parses legacy and status-enriched code review reports with strict bounds', () => {
     const hash = 'a'.repeat(40);
     const sid = 'benri-agent-0123456789abcdef';

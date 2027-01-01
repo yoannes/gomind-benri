@@ -76,10 +76,10 @@ pub(super) fn check_eligible(path: &str, directory: &str) -> Result<bool, String
     paths::eligible(path, directory)
 }
 
-pub(super) fn verify_head(ctx: &WorkerCtx<'_>, expected: &str) -> Result<(), String> {
-    let scope = ctx.plan.review.as_ref().ok_or(INVALID)?;
+pub(super) fn verify_head(plan: &AutopilotPlan, expected: &str) -> Result<(), String> {
+    let scope = plan.review.as_ref().ok_or(INVALID)?;
     let git = Git {
-        root: &ctx.plan.worktree_path,
+        root: &plan.worktree_path,
     };
     git.verify_head(&scope.branch, expected)
 }

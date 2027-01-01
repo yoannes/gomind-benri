@@ -2539,9 +2539,6 @@ export class RelayManager {
       (await this.callbacks.resolveOwnerUserId?.(params.projectId)) ??
       this.callbacks.getOwnerUserIdSync?.(params.projectId) ??
       '';
-    if (this.relays.get(params.projectId) !== relay || relay.getProject() !== project) {
-      return { ok: false, error: 'The project connection changed. Refresh the run and try again.' };
-    }
     const recovery = resumePlan?.recovery;
     if (recovery?.settings && hasModelSettings(recovery.settings) && !relay.hasAutopilotModels()) {
       return {
@@ -2550,6 +2547,9 @@ export class RelayManager {
       };
     }
     const ownerUserName = await this.resolveOwnerUserName(params.projectId);
+    if (this.relays.get(params.projectId) !== relay || relay.getProject() !== project) {
+      return { ok: false, error: 'The project connection changed. Refresh the run and try again.' };
+    }
     try {
       const res = await relay.callRpc<{ run?: Record<string, unknown> }>(
         {
@@ -2559,7 +2559,7 @@ export class RelayManager {
           runId: params.runId,
           mode: params.mode,
           stepIndex: params.stepIndex,
-          expectedAttempt: params.mode === 'recheck' ? params.expectedAttempt : undefined,
+          expectedAttempt: 'expectedAttempt' in params ? params.expectedAttempt : undefined,
           gomindMcpUrl: ownerUserId ? gomindMcpUrl : undefined,
           hasRecoveryUpdate: recovery !== undefined ? true : undefined,
           recovery,

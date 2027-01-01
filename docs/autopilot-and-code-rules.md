@@ -43,6 +43,13 @@ required before launching a flow with explicit choices.
 
 ### Handling blockers & rechecks
 
+- When verification confirms a branch failure on the last automatic review
+  round, click **Repair & retry review** on the failed step. Benri gives the
+  repair skill the diagnosis and review history, reviews the changes since
+  the failed commit, then verifies the result. Each click starts one cycle.
+  Keep the checkout clean and on the reviewed commit.
+- Choose **Rerun checks only** to test the same commit again. **Skip checks
+  & start Step …** bypasses verification and can start a shipping step.
 - When the evaluator flags a blocker, click **Open Agent Chat** to resolve it in
   that step's session.
 - Once done, click **Recheck & continue** (or **Recheck Step**) so the evaluator

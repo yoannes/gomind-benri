@@ -51,6 +51,7 @@ import {
 import type { GomindTasksService } from './gomind-tasks';
 import type { FactoryMonitor } from './monitor';
 import type { RelayManager } from './relay-manager';
+import { normPath } from './session-merge';
 import { installedCliAgents, isCliAgent } from './skill-agents';
 import { listProjectSkills } from './skills';
 import { hashWorkflowYaml, readRepoWorkflow, writeRepoWorkflow } from './workflow-file';
@@ -1002,7 +1003,7 @@ export class AutopilotService {
       snapshot.workspaces.map((ws) => ws.autopilot).find((item) => item?.runId === runId);
     if (!run) return null;
     const workspace = snapshot.workspaces.find(
-      (ws) => ws.autopilot?.runId === runId || ws.path === run.worktreePath
+      (ws) => normPath(ws.path) === normPath(run.worktreePath)
     );
     return { run, workspace };
   }
@@ -1042,27 +1043,41 @@ export class AutopilotService {
     }
   }
 
+  private repairTargetChanged(project: ProjectConfig, request: AutopilotResumeRequest): boolean {
+    if (request.mode !== 'repair_review') return false;
+    const cached = this.findCachedRun(project.id, request.runId);
+    return (
+      this.getProject(project.id)?.updatedAt !== project.updatedAt ||
+      !cached?.workspace?.path ||
+      cached.run.readOnly ||
+      cached.run.archived
+    );
+  }
+
   async resumeRun(request: AutopilotResumeRequest): Promise<AutopilotActionResult> {
     const project = this.getProject(request.projectId);
     if (!project) return { ok: false, error: 'Project not found.' };
-    if (!['retry', 'continue', 'skip_wait', 'recheck'].includes(request.mode)) {
+    if (!['retry', 'continue', 'skip_wait', 'recheck', 'repair_review'].includes(request.mode)) {
       return { ok: false, error: 'Invalid resume mode.' };
     }
     if (!Number.isSafeInteger(request.stepIndex) || request.stepIndex < 0) {
       return { ok: false, error: 'Invalid step index.' };
     }
     if (
-      request.mode === 'recheck' &&
+      (request.mode === 'recheck' || request.mode === 'repair_review') &&
       (!Number.isSafeInteger(request.expectedAttempt) || request.expectedAttempt < 1)
     ) {
       return { ok: false, error: 'Invalid Autopilot verdict. Refresh the run and try again.' };
     }
+    const refreshError = 'Refresh this workspace before retrying the review.';
+    if (this.repairTargetChanged(project, request)) return { ok: false, error: refreshError };
     const gomindMcpUrl =
       request.mode === 'skip_wait' ? undefined : await this.resolveGomindMcpUrl(project);
     const resumePlan =
       request.mode === 'skip_wait'
         ? undefined
         : await this.resolveResumePlanUpdate(project, request.runId);
+    if (this.repairTargetChanged(project, request)) return { ok: false, error: refreshError };
     const result = await this.relay.resumeAutopilot(request, gomindMcpUrl, resumePlan);
     if (result.ok) {
       if (result.run) this.monitor.applyWorkspaceAutopilot(project, result.run);

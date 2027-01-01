@@ -3,7 +3,7 @@ use crate::sessions::{read_meta, session_dir_for, with_completed_agent, SessionM
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const STALE_VERDICT: &str = "The step's verdict changed. Refresh the run before rechecking.";
+const STALE_VERDICT: &str = "The step's verdict changed. Refresh the run and try again.";
 const STALE_CHAT: &str = "The agent chat changed. Review the latest reply and recheck the step.";
 const CHANGED_WORKSPACE: &str = "The workspace changed before Autopilot could recheck the step.";
 
@@ -59,14 +59,32 @@ pub(super) fn schedulable_step(
     matches_step_identity(session, run, step).then_some((step.index, step.attempts.len() + 1))
 }
 
-pub(super) fn available_step(run: &AutopilotRunMeta) -> Option<usize> {
+pub(super) fn available_step(run: &AutopilotRunMeta) -> Option<(&AutopilotStepMeta, SessionMeta)> {
     if crate::shared::revoked() {
         return None;
     }
     let step = failed_step(run)?;
     let dir = session_dir_for(step.step_session_id.as_deref()?).ok()?;
     let session = read_meta(&dir)?;
-    matches_step(&session, run, step).then_some(step.index)
+    matches_step(&session, run, step).then_some((step, session))
+}
+
+pub(super) fn with_failed_step<T>(
+    run: &AutopilotRunMeta,
+    index: usize,
+    expected_attempt: usize,
+    inspect: impl FnOnce(&AutopilotStepMeta, &SessionMeta) -> Result<T, String>,
+) -> Result<T, String> {
+    let step = failed_step(run)
+        .filter(|s| s.index == index && s.attempts.len() + 1 == expected_attempt)
+        .ok_or(STALE_VERDICT)?;
+    let id = step.step_session_id.as_deref().ok_or(STALE_CHAT)?;
+    with_completed_agent(id, |_, session| {
+        if crate::shared::revoked() || !matches_step(session, run, step) {
+            return Err(STALE_CHAT.into());
+        }
+        inspect(step, session)
+    })
 }
 
 impl Recheck {
@@ -75,17 +93,10 @@ impl Recheck {
         index: usize,
         expected_attempt: usize,
     ) -> Result<Self, String> {
-        let step = failed_step(run)
-            .filter(|s| s.index == index && s.attempts.len() + 1 == expected_attempt)
-            .ok_or(STALE_VERDICT)?;
-        let id = step.step_session_id.as_deref().ok_or(STALE_CHAT)?;
         let workspace = workspace_identity(&run.worktree_path).ok_or(CHANGED_WORKSPACE)?;
-        with_completed_agent(id, |_, session| {
-            if !matches_step(session, run, step) {
-                return Err(STALE_CHAT.into());
-            }
+        with_failed_step(run, index, expected_attempt, |_, session| {
             Ok(Self {
-                session_id: id.to_owned(),
+                session_id: session.id.clone(),
                 chat_updated_at_bits: session.updated_at.to_bits(),
                 workspace,
             })

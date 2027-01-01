@@ -494,7 +494,10 @@ export function AutopilotSection({ dashboard, selectedProject }: ProjectViewProp
         <AutopilotFlowDialog
           key={JSON.stringify([
             choiceKey,
+            selectedProject.claudeAccountId,
             selectedProject.codexAccountId,
+            selectedProject.antigravityAccountId,
+            dashboard.snapshot?.relay?.sharedOwner,
             dialogState.flow?.id,
             configSnap?.benriHash,
             configSnap?.repoHash,

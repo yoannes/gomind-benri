@@ -117,10 +117,11 @@ export interface CodeReviewReport {
 export interface AutopilotStepRun extends AutopilotModelSettings {
   evaluatorSettings?: AutopilotModelSettings;
   review?: CodeReviewReport;
-  reviewRound?: { number: number; limit: number };
+  reviewRound?: { number: number; limit: number; manualAttempt?: number };
   progress?: StageProgress[] | null;
   jobs?: BenriJob[] | null;
   recheckAvailable?: boolean;
+  repairReviewAvailable?: boolean;
   index: number;
   stepType: AutopilotStep['type'];
   harness: ProviderKind;
@@ -253,7 +254,10 @@ export type AutopilotResumeRequest = {
   projectId: string;
   runId: string;
   stepIndex: number;
-} & ({ mode: 'retry' | 'continue' | 'skip_wait' } | { mode: 'recheck'; expectedAttempt: number });
+} & (
+  | { mode: 'retry' | 'continue' | 'skip_wait' }
+  | { mode: 'recheck' | 'repair_review'; expectedAttempt: number }
+);
 
 export type AutopilotActionResult =
   { ok: true; run?: AutopilotRunInfo } | { ok: false; error: string };
