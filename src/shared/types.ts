@@ -972,8 +972,19 @@ export interface RepoWorkflowFile {
   root: string | null;
   path: string | null;
   yaml: string | null;
+  hash: string | null;
   error: string | null;
 }
+
+export interface WriteRepoWorkflowRequest {
+  projectId: string;
+  yaml: string;
+  expectedHash: string | null;
+}
+
+export type WriteRepoWorkflowResult =
+  | { ok: true; root: string; path: string; hash: string }
+  | { ok: false; code: 'conflict' | 'invalid' | 'failed'; error: string };
 
 export type SetupTerminalState = {
   target: string;
@@ -1175,6 +1186,7 @@ export interface BenriApi {
   }) => Promise<WorkflowDraftResult>;
   getDefaultWorkflowYaml: (collection?: string) => Promise<string>;
   readRepoWorkflow: (projectId: string) => Promise<RepoWorkflowFile>;
+  writeRepoWorkflow: (request: WriteRepoWorkflowRequest) => Promise<WriteRepoWorkflowResult>;
   openCodeRules: (
     projectId: string,
     revision: string,

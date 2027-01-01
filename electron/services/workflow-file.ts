@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
-import type { ProjectConfig, RepoWorkflowFile } from '../../src/shared/types';
+import YAML from 'yaml';
+import type {
+  ProjectConfig,
+  RepoWorkflowFile,
+  WriteRepoWorkflowResult,
+} from '../../src/shared/types';
 import { execRemote, execRemoteWithStdin, shellQuote } from './ssh';
 
 const MAX_WORKFLOW_BYTES = 200_000;
-
-export type WriteRepoWorkflowResult =
-  | { ok: true; root: string; path: string; hash: string }
-  | { ok: false; code: 'conflict' | 'invalid' | 'failed'; error: string };
 
 export function hashWorkflowYaml(yaml: string | null | undefined): string | null {
   const trimmed = yaml?.trim() ?? '';
@@ -18,7 +19,7 @@ export function hashWorkflowYaml(yaml: string | null | undefined): string | null
 }
 
 function failed(root: string | null, filePath: string | null, error: string): RepoWorkflowFile {
-  return { ok: false, root, path: filePath, yaml: null, error };
+  return { ok: false, root, path: filePath, yaml: null, hash: null, error };
 }
 
 function yamlFromText(text: string): string | null {
@@ -66,7 +67,8 @@ export async function readHostWorkflow(
   if (!res.ok) {
     return failed(root, filePath, res.error ?? 'Could not read benri.yaml.');
   }
-  return { ok: true, root, path: filePath, yaml: yamlFromText(res.stdout), error: null };
+  const yaml = yamlFromText(res.stdout);
+  return { ok: true, root, path: filePath, yaml, hash: hashWorkflowYaml(yaml), error: null };
 }
 
 function remoteWriteScript(root: string, expectedHash: string | null, tmpName: string): string {
@@ -153,4 +155,35 @@ export async function writeRepoWorkflow(
     };
   }
   return { ok: true, root, path: filePath, hash: hashWorkflowYaml(yaml) ?? '' };
+}
+
+function validateWorkflowDocument(rawYaml: string): string | null {
+  if (rawYaml.includes('\0')) {
+    return 'Workflow YAML contains invalid null bytes.';
+  }
+  const trimmed = rawYaml.trim();
+  if (!trimmed) {
+    return 'Workflow YAML cannot be empty.';
+  }
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(trimmed);
+  } catch (err) {
+    return `Invalid YAML syntax: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'Workflow YAML must be a YAML object.';
+  }
+  return null;
+}
+
+export async function saveRepoWorkflow(
+  project: ProjectConfig,
+  yaml: string,
+  expectedHash: string | null
+): Promise<WriteRepoWorkflowResult> {
+  const error = validateWorkflowDocument(yaml);
+  if (error) return { ok: false, code: 'invalid', error };
+  const normalized = yaml.endsWith('\n') ? yaml : `${yaml}\n`;
+  return writeRepoWorkflow(project, normalized, expectedHash);
 }

@@ -82,6 +82,44 @@ function sshConnection({
   };
 }
 
+function sameRepoTarget(
+  initial: ProjectConfig,
+  connection: ReturnType<typeof sshConnection>,
+  sharedRelay: ProjectConfig['sharedRelay'],
+  repositoryPath: string
+): boolean {
+  return (
+    initial.connectionType === connection.connectionType &&
+    initial.serverAddress.trim() === connection.serverAddress &&
+    (initial.sshUser?.trim() ?? '') === (connection.sshUser ?? '') &&
+    (initial.sshPort ?? 22) === (connection.sshPort ?? 22) &&
+    (initial.sshIdentityFile?.trim() ?? '') === (connection.sshIdentityFile ?? '') &&
+    Boolean(initial.useTailscaleSsh) === connection.useTailscaleSsh &&
+    Boolean(initial.sharedRelay) === Boolean(sharedRelay) &&
+    (initial.repositoryPath?.trim().replace(/\/+$/, '') ?? '') ===
+      repositoryPath.trim().replace(/\/+$/, '')
+  );
+}
+
+function hasUnsavedProviders(
+  initial: ProjectConfig | null,
+  assigned: Record<ProviderKind, { id: string }>
+): boolean {
+  return PROVIDER_KINDS.some(
+    (provider) => assigned[provider].id !== (initial?.[`${provider}AccountId`] ?? '')
+  );
+}
+
+function hasProjectRecordChanges(
+  initial: ProjectConfig | null,
+  needsSetup: boolean,
+  promotedFallback: boolean,
+  workflowChanged: boolean,
+  otherSectionChanged: boolean
+): boolean {
+  return !initial || needsSetup || promotedFallback || workflowChanged || otherSectionChanged;
+}
+
 function didAccountScopeChange(
   initial: ProjectConfig | null,
   connection: ReturnType<typeof sshConnection>,
@@ -91,6 +129,35 @@ function didAccountScopeChange(
   return Boolean(
     initial && !sameRelayAccountScope(initial, { ...connection, sharedRelay, repositoryPath })
   );
+}
+
+function didRepoTargetChange(
+  initial: ProjectConfig | null,
+  connection: ReturnType<typeof sshConnection>,
+  sharedRelay: ProjectConfig['sharedRelay'],
+  repositoryPath: string
+): boolean {
+  return Boolean(initial && !sameRepoTarget(initial, connection, sharedRelay, repositoryPath));
+}
+
+function isGomindDirty(
+  url: string,
+  collection: string,
+  defaults: { url: string; collection: string }
+): boolean {
+  return url !== defaults.url || collection !== defaults.collection;
+}
+
+function isSectionDirty(
+  id: SettingsSection,
+  values: Record<Exclude<SettingsSection, 'codeRules' | 'gomind'>, string>,
+  original: Record<Exclude<SettingsSection, 'codeRules' | 'gomind'>, string>,
+  flags: { rules: boolean; gomind: boolean; repoWorkflow: boolean }
+): boolean {
+  if (id === 'codeRules') return flags.rules;
+  if (id === 'gomind') return flags.gomind;
+  if (id === 'workflow') return values.workflow !== original.workflow || flags.repoWorkflow;
+  return values[id] !== original[id];
 }
 
 export function useProjectSettings({
@@ -138,7 +205,15 @@ export function useProjectSettings({
     sharedRelay,
     repositoryPath
   );
-  const workflow = useWorkflowSettings(initial, gomindCollection, assigned);
+  const repoTargetChanged = didRepoTargetChange(initial, connection, sharedRelay, repositoryPath);
+  const relayAccountUnsaved = accountScopeChanged || hasUnsavedProviders(initial, assigned);
+  const workflow = useWorkflowSettings(
+    initial,
+    gomindCollection,
+    assigned,
+    relayAccountUnsaved,
+    repoTargetChanged
+  );
   const { workflowDrafting, workflowYaml } = workflow;
   const [section, selectSection] = useState<SettingsSection>(
     initialSection === 'relay' ? 'server' : initialSection
@@ -282,11 +357,11 @@ export function useProjectSettings({
   };
   const [original] = useState(values);
   const changed = (id: SettingsSection) =>
-    id === 'codeRules'
-      ? rules.dirty
-      : id === 'gomind'
-        ? gomindMcpUrl !== gomindDefaults.url || gomindCollection !== gomindDefaults.collection
-        : values[id] !== original[id];
+    isSectionDirty(id, values, original, {
+      rules: rules.dirty,
+      gomind: isGomindDirty(gomindMcpUrl, gomindCollection, gomindDefaults),
+      repoWorkflow: workflow.repoWorkflowDirty,
+    });
   const dirty = sections.some(({ id }) => changed(id));
   const needsSetup =
     !!sharedRelay &&
@@ -435,40 +510,81 @@ export function useProjectSettings({
     return true;
   }
 
+  function validateWorkflow() {
+    const error = workflow.repoWorkflowValidationError();
+    if (!error) return true;
+    setSection('workflow');
+    setFormError(error);
+    requestAnimationFrame(() =>
+      form.current?.querySelector<HTMLTextAreaElement>('#workflow-yaml')?.focus()
+    );
+    return false;
+  }
+
   function saveError(err: unknown) {
     if (needsSetup)
       return 'Could not finish saving this project. Refresh projects to check server access before retrying.';
     return err instanceof Error ? err.message : String(err);
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  function canSubmit() {
     if (rules.dirty) {
       setSection('codeRules');
       setFormError('Save or discard the rule draft before saving project settings.');
-      return;
+      return false;
     }
+    if (saving || pending || onboarding.searching || onboarding.noAccess) return false;
+    return validate() && validateWorkspace() && validateWorkflow();
+  }
+
+  async function commitRepoWorkflow(
+    input: ProjectInput
+  ): Promise<'failed' | 'unchanged' | 'saved'> {
+    if (!workflow.repoWorkflowDirty) return 'unchanged';
+    const promoted = !workflow.usingRepoWorkflow && workflow.hasSavedWorkflow;
+    const saved = await workflow.saveRepoWorkflowDraft();
+    if (!saved.ok) {
+      setSection('workflow');
+      return 'failed';
+    }
+    if (promoted) input.workflowYaml = undefined;
+    return 'saved';
+  }
+
+  async function saveSettings() {
+    const input = buildInput();
+    if (needsSetup) {
+      setSection('project');
+      const profile = await onboarding.prepare(input);
+      if (!profile) return;
+      input.sharedRelay = profile;
+    }
+    const promotedFallback =
+      workflow.repoWorkflowDirty && !workflow.usingRepoWorkflow && workflow.hasSavedWorkflow;
+    const repoResult = await commitRepoWorkflow(input);
+    if (repoResult === 'failed') return;
+    const otherSectionChanged = sections.some(({ id }) => id !== 'workflow' && changed(id));
     if (
-      saving ||
-      pending ||
-      onboarding.searching ||
-      onboarding.noAccess ||
-      !validate() ||
-      !validateWorkspace()
-    )
-      return;
+      hasProjectRecordChanges(
+        initial,
+        needsSetup,
+        promotedFallback,
+        workflowYaml !== original.workflow,
+        otherSectionChanged
+      )
+    ) {
+      await onSave(input, initial?.id, initial ? undefined : projectKeyId);
+    }
+    onClose();
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit()) return;
     setFormError(null);
     setSaving(true);
     try {
-      const input = buildInput();
-      if (needsSetup) {
-        setSection('project');
-        const profile = await onboarding.prepare(input);
-        if (!profile) return;
-        input.sharedRelay = profile;
-      }
-      await onSave(input, initial?.id, initial ? undefined : projectKeyId);
-      onClose();
+      await saveSettings();
     } catch (err) {
       setFormError(saveError(err));
     } finally {

@@ -57,6 +57,7 @@ import {
   type WorkspaceRemoveRequest,
   type WorkspaceSkillRequest,
   type WorkspaceTerminalCreateRequest,
+  type WriteRepoWorkflowRequest,
 } from '../src/shared/types';
 import type { VoiceStatus } from '../src/shared/voice';
 import { buildDefaultWorkflowYaml } from '../src/shared/workflow';
@@ -97,11 +98,25 @@ import { TaskChatStore } from './services/task-chat-store';
 import { TaskWorkspaceService } from './services/task-workspace';
 import { VoiceService } from './services/voice';
 import { draftProjectWorkflowYaml } from './services/workflow-draft';
-import { readRepoWorkflow } from './services/workflow-file';
+import { readRepoWorkflow, saveRepoWorkflow } from './services/workflow-file';
 import { isWorkspaceCommitPage } from './services/workspace-git';
 import { isFileTarget, WorkspaceOperations } from './services/workspace-operations';
 import { WorkspaceRemoveService } from './services/workspace-remove';
 import { setupTerminalWindow } from './setup-terminal-window';
+
+function isValidWriteWorkflowRequest(value: unknown): value is WriteRepoWorkflowRequest {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const req = value as Partial<WriteRepoWorkflowRequest>;
+  const validHash =
+    req.expectedHash === null ||
+    (typeof req.expectedHash === 'string' && /^[a-f0-9]{64}$/.test(req.expectedHash));
+  return (
+    typeof req.projectId === 'string' &&
+    req.projectId.trim().length > 0 &&
+    typeof req.yaml === 'string' &&
+    validHash
+  );
+}
 
 let mainWindow: BrowserWindow | null = null;
 let windowTheme: Theme = DEFAULT_THEME;
@@ -1814,7 +1829,17 @@ function registerIpcHandlers(history: TaskChatStore): void {
     buildDefaultWorkflowYaml(collection)
   );
 
-  ipcMain.handle('workflow:read', (_event, projectId: string) => {
+  ipcMain.handle('workflow:read', (event, projectId: string) => {
+    if (!isAuthorizedFrame(event) || typeof projectId !== 'string') {
+      return {
+        ok: false,
+        root: null,
+        path: null,
+        yaml: null,
+        hash: null,
+        error: 'Unauthorized request.',
+      };
+    }
     const project = store.get(projectId);
     if (!project) {
       return {
@@ -1822,10 +1847,31 @@ function registerIpcHandlers(history: TaskChatStore): void {
         root: null,
         path: null,
         yaml: null,
+        hash: null,
         error: 'Save the project before reading benri.yaml from the repository.',
       };
     }
     return readRepoWorkflow(project);
+  });
+
+  ipcMain.handle('workflow:write', async (event, request: WriteRepoWorkflowRequest) => {
+    if (!isAuthorizedFrame(event) || !isValidWriteWorkflowRequest(request)) {
+      return { ok: false, code: 'invalid', error: 'Invalid workflow save request.' } as const;
+    }
+    const project = store.get(request.projectId);
+    if (!project) {
+      return {
+        ok: false,
+        code: 'failed',
+        error: 'Save the project before updating benri.yaml in the repository.',
+      } as const;
+    }
+    const result = await saveRepoWorkflow(project, request.yaml, request.expectedHash);
+    if (result.ok) {
+      void monitor.pollProject(project, true);
+      void gomindTasks.syncProject(project);
+    }
+    return result;
   });
 
   ipcMain.handle('relay:accounts-list', (_event, projectId: string, force?: boolean) =>

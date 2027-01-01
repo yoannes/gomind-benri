@@ -170,6 +170,7 @@ const api: BenriApi = {
   getDefaultWorkflowYaml: (collection?: string) =>
     ipcRenderer.invoke('gomind:workflow-default', collection),
   readRepoWorkflow: (projectId: string) => ipcRenderer.invoke('workflow:read', projectId),
+  writeRepoWorkflow: (request) => ipcRenderer.invoke('workflow:write', request),
   openCodeRules: (id, revision, view) => ipcRenderer.invoke('code-rules:open', id, revision, view),
   closeCodeRules: (view) => ipcRenderer.invoke('code-rules:close', view),
   saveCodeRule: (view, file, original) =>

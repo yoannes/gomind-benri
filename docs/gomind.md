@@ -17,9 +17,11 @@ workspace, and lets you update task statuses and comments directly.
 ## Mapping a task workflow (`benri.yaml`)
 
 Different teams store tasks with different entity types, predicates, and status
-names. Benri reads `benri.yaml` from the **repository root** when present;
-otherwise it uses the fallback copy saved in **Project settings → Task
-workflow**.
+names. Benri reads `benri.yaml` from the **repository root** when present and
+updates `<root>/benri.yaml` directly when you edit and save in **Project
+settings → Task workflow** (with conflict checking if the file changed
+externally). When the repository is unavailable, Benri falls back to the copy
+saved in project settings.
 
 ### Drafting with AI
 

@@ -29,6 +29,6 @@ matches the user's question before answering.
   - `providers` — Sign in and assign Claude, Codex, and Antigravity accounts for the project server.
   - `github` — Connect the Benri GitHub App for shared checkouts (fetch, push, pull requests).
   - `gomind` — Connect GoMind MCP over OAuth and pick a collection.
-  - `workflow` — View repository `benri.yaml`, edit a fallback copy, or click **Draft with AI**.
+  - `workflow` — Edit repository `benri.yaml` (or fallback copy when the repo is unavailable), reload from repo, or click **Draft with AI**.
 - **Top bar:** Remote host metrics (hostname, load, RAM, disk, uptime) and **Benri Assistant** on the top right.
 - **Project chat (bottom right):** Project-scoped chat attached to the selected project's checkout, workspace tools, and GoMind MCP.

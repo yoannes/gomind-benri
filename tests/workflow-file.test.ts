@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { matchingFiles } from '../electron/services/code-rule-files';
 import * as ssh from '../electron/services/ssh';
-import { readRepoWorkflow } from '../electron/services/workflow-file';
+import {
+  hashWorkflowYaml,
+  readRepoWorkflow,
+  saveRepoWorkflow,
+} from '../electron/services/workflow-file';
 import { isRulePath, parseRule, ruleDirectory, ruleProposals } from '../src/shared/code-rules';
 import type { ProjectConfig } from '../src/shared/types';
 
@@ -104,6 +109,17 @@ function projectAt(root: string): ProjectConfig {
   spyOn(ssh, 'execRemote').mockImplementation((_, script) =>
     ssh.execLocal('/bin/sh', ['-c', script])
   );
+  spyOn(ssh, 'execRemoteWithStdin').mockImplementation(async (_, script, input) => {
+    const result = spawnSync('/bin/sh', ['-c', script], { input, encoding: 'utf8' });
+    return {
+      ok: result.status === 0,
+      exitCode: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      durationMs: 0,
+      error: result.stderr || null,
+    };
+  });
   return {
     id: root,
     name: 'Test',
@@ -128,6 +144,7 @@ describe('repository benri.yaml', () => {
     expect(read.root).toBe(root);
     expect(read.path).toBe(path.join(root, 'benri.yaml'));
     expect(read.yaml).toBe(yaml);
+    expect(read.hash).toBe(hashWorkflowYaml(yaml));
     expect(read.error).toBeNull();
   });
 
@@ -141,8 +158,53 @@ describe('repository benri.yaml', () => {
       root,
       path: path.join(root, 'benri.yaml'),
       yaml: null,
+      hash: null,
       error: null,
     });
+  });
+
+  it('creates, updates and conflict-checks benri.yaml in the repository root', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-workflow-'));
+    dirs.push(root);
+    const project = projectAt(root);
+    const initial = 'version: 1\ngomind:\n  collection: demo-tasks';
+
+    const created = await saveRepoWorkflow(project, initial, null);
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(await fs.readFile(path.join(root, 'benri.yaml'), 'utf8')).toBe(`${initial}\n`);
+
+    const updatedYaml = 'version: 1\ngomind:\n  collection: renamed-tasks\n';
+    const updated = await saveRepoWorkflow(project, updatedYaml, created.hash);
+    expect(updated.ok).toBe(true);
+    expect(await fs.readFile(path.join(root, 'benri.yaml'), 'utf8')).toBe(updatedYaml);
+
+    const conflict = await saveRepoWorkflow(project, 'version: 1\n', created.hash);
+    expect(conflict).toMatchObject({ ok: false, code: 'conflict' });
+    expect(await fs.readFile(path.join(root, 'benri.yaml'), 'utf8')).toBe(updatedYaml);
+  });
+
+  it('rejects empty, invalid, null-byte and symlink writes without altering disk', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benri-workflow-'));
+    dirs.push(root);
+    const project = projectAt(root);
+
+    for (const bad of ['', '   ', 'foo: [bar', '- list-item', 'version: 1\0']) {
+      const res = await saveRepoWorkflow(project, bad, null);
+      expect(res).toMatchObject({ ok: false, code: 'invalid' });
+    }
+    expect(await readRepoWorkflow(project)).toMatchObject({ ok: true, yaml: null, hash: null });
+
+    const target = path.join(root, 'outside.yaml');
+    await fs.writeFile(target, 'version: 1\n');
+    await fs.symlink(target, path.join(root, 'benri.yaml'));
+    const symlinkRes = await saveRepoWorkflow(
+      project,
+      'version: 1\ngomind:\n  collection: x\n',
+      hashWorkflowYaml('version: 1\n')
+    );
+    expect(symlinkRes).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await fs.readFile(target, 'utf8')).toBe('version: 1\n');
   });
 
   it('rejects a benri.yaml larger than 200 KB', async () => {
