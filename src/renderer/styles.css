@@ -453,12 +453,43 @@ select {
 }
 
 .workspace-card {
+  position: relative;
   scroll-margin-top: 12px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+.workspace-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* Extend the title button across the card, leaving actions and expanded text usable. */
+.workspace-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.workspace-card
+  :is(
+    button:not(.workspace-name),
+    .task-status-control,
+    .workspace-task-panel,
+    .workspace-details
+  ) {
+  position: relative;
+}
+
+.workspace-card:has(.workspace-name:hover, .workspace-name:focus-visible) {
+  background: var(--bg-card-hover);
 }
 
 .workspace-card.attention {
@@ -543,7 +574,7 @@ select {
   padding: 0 6px;
 }
 
-.workspace-card[data-compact="true"] .workspace-name {
+.workspace-card[data-compact="true"] .workspace-name:not(:focus-visible) {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -857,6 +888,7 @@ select {
 }
 
 .workspace-card[data-compact="false"] .session-activity {
+  position: relative;
   grid-column: 1 / -1;
   white-space: pre-wrap;
   padding-left: 23px;

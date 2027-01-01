@@ -1,13 +1,14 @@
 import {
   ArrowUpCircle,
   Box,
+  ChevronRight,
   FolderGit2,
   Pause,
   Play,
   Plus,
   Terminal as TerminalIcon,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type {
   GomindTaskInfo,
   ProjectConfig,
@@ -20,6 +21,7 @@ import { hasWorkingAgent, latestAgentActivityMs, toEpochMs } from '../../shared/
 import { needsRelayUpdate, relayUpdateLabel } from '../relay-update';
 import type { Dashboard } from '../use-dashboard';
 import { isRootWorkspace, workspaceTask } from '../use-workspace-list';
+import { readSidebarCollapsed, saveSidebarCollapsed } from '../workspace-preferences';
 import { AppSettings } from './AppSettings';
 import { SidebarBrand } from './BenriBrand';
 import { ProjectMenu } from './ProjectMenu';
@@ -175,6 +177,8 @@ function sidebarActivity(workspace: WorkspaceInfo) {
 }
 
 function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard: SidebarState }) {
+  const workspacesId = useId();
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(project));
   const { selectedWorkspaceId, selectProject, selectWorkspace } = dashboard;
   const snapshot = dashboard.snapshots[project.id];
   const gomind = dashboard.gomindStatuses[project.id];
@@ -218,6 +222,8 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
     workspaces,
     tasks
   );
+  const hasWorkspaces = workspaces.length > 0 || pendingCreations.length > 0;
+  const toggleLabel = `${collapsed ? 'Expand' : 'Collapse'} workspaces for ${project.name}`;
   const firstNonRoot = workspaces.findIndex((item) => !item.root);
   const splitAt = firstNonRoot === -1 ? workspaces.length : firstNonRoot;
   const leadingWorkspaces = workspaces.slice(0, splitAt);
@@ -246,6 +252,12 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
     </li>
   );
 
+  function toggleWorkspaces() {
+    const next = !collapsed;
+    setCollapsed(next);
+    saveSidebarCollapsed(project, next);
+  }
+
   return (
     <li>
       <div className="project-card">
@@ -268,6 +280,19 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
           <span className="project-addr">{address}</span>
           <ProjectMetrics snap={snapshot} />
         </button>
+        {hasWorkspaces && (
+          <button
+            type="button"
+            className="project-workspaces-toggle"
+            aria-label={toggleLabel}
+            aria-expanded={!collapsed}
+            aria-controls={workspacesId}
+            title={toggleLabel}
+            onClick={toggleWorkspaces}
+          >
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        )}
         <ProjectMenu
           project={project}
           snapshot={snapshot}
@@ -282,9 +307,11 @@ function ProjectItem({ project, dashboard }: { project: ProjectConfig; dashboard
           onDelete={() => void dashboard.handleDeleteProject(project)}
         />
       </div>
-      {(workspaces.length > 0 || pendingCreations.length > 0) && (
+      {hasWorkspaces && (
         <ul
+          id={workspacesId}
           className="sidebar-workspaces"
+          inert={collapsed}
           data-stale={snapshot?.stale && !snapshot.connected ? 'true' : undefined}
           aria-label={`Workspaces in ${project.name}`}
         >

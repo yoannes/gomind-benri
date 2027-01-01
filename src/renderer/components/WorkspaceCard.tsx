@@ -66,6 +66,7 @@ interface Props {
   workflowConfig?: WorkflowConfig | null;
   attention?: WorkspaceAttentionInfo;
   isMine?: boolean;
+  onOpenWorkspace: () => void;
   onInspectSession: (
     session: TerminalInfo | AgentInfo,
     workspaceName: string,
@@ -423,6 +424,7 @@ export function WorkspaceCard({
   workflowConfig,
   attention,
   isMine,
+  onOpenWorkspace,
   onInspectSession,
   onCloseTerminal,
   onInspectContainer,
@@ -705,17 +707,23 @@ export function WorkspaceCard({
   }
 
   function renderTitle() {
+    const fullName = title === workspace.name ? title : `${title} · ${workspace.name}`;
     return (
-      <h3 className="workspace-title" title={workspace.name}>
+      <h3 className="workspace-title" title={fullName}>
         {issueKey ? (
           <span className="workspace-key mono">{issueKey}</span>
         ) : (
           <FolderGit2 size={16} />
         )}
-        <span className="workspace-name">
+        <button
+          type="button"
+          className="workspace-name"
+          aria-label={`Open workspace ${fullName}`}
+          onClick={onOpenWorkspace}
+        >
           {task && task.title !== task.id && <TaskFieldLabel label={fields?.title.label} />}
           {title}
-        </span>
+        </button>
         {workspace.unread && (
           <span className="dot dot-amber" role="img" aria-label="Unread" title="Unread" />
         )}

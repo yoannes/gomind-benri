@@ -455,6 +455,7 @@ function WorkspaceGrid({ dashboard, selectedProject }: ProjectViewProps) {
         workflowConfig={tasksSnap?.config ?? null}
         attention={attention}
         isMine={isMine}
+        onOpenWorkspace={() => dashboard.sessionTabs.showOverview(ws)}
         onInspectSession={dashboard.sessionTabs.openSession}
         onCloseTerminal={
           snapshot?.connected

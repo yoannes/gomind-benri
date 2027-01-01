@@ -691,10 +691,12 @@ export function ProjectChat({
   if (hidden) return null;
 
   if (!open) {
+    const activity = workingCount > 0 ? ` (${workingCount} working)` : '';
     return (
       <button
         type="button"
         className="btn btn-primary project-chat-trigger"
+        aria-label={`Project chat${activity}`}
         aria-haspopup="dialog"
         ref={triggerRef}
         onClick={() => {
@@ -703,15 +705,13 @@ export function ProjectChat({
           }
           setOpen(true);
         }}
-        title={`Open project chat for ${project.name}`}
+        title={`Open project chat for ${project.name}${activity}`}
       >
         {workingCount > 0 ? (
           <LoaderCircle size={17} className="spin" />
         ) : (
           <MessageCircle size={17} />
         )}
-        Project chat
-        {workingCount > 0 && <span className="project-chat-count">{workingCount}</span>}
       </button>
     );
   }

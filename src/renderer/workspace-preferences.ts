@@ -25,6 +25,7 @@ const choiceKinds = [
   'agentChoice',
   'agentEffort',
   'noWorkspaceStatuses',
+  'sidebarCollapsed',
 ] as const;
 
 function projectPrefix(kind: (typeof choiceKinds)[number], projectId: string) {
@@ -109,6 +110,24 @@ function readChoice(key: string): unknown {
     return JSON.parse(raw);
   } catch {
     return null;
+  }
+}
+
+function sidebarCollapsedKey(project: ProjectConfig) {
+  return projectPrefix('sidebarCollapsed', project.id) + JSON.stringify(project.createdAt);
+}
+
+export function readSidebarCollapsed(project: ProjectConfig) {
+  return readChoice(sidebarCollapsedKey(project)) === true;
+}
+
+export function saveSidebarCollapsed(project: ProjectConfig, collapsed: boolean) {
+  const key = sidebarCollapsedKey(project);
+  try {
+    if (collapsed) window.localStorage.setItem(key, 'true');
+    else window.localStorage.removeItem(key);
+  } catch {
+    // The sidebar still toggles for this session when storage is unavailable.
   }
 }
 

@@ -249,6 +249,7 @@
 }
 
 .terminal-canvas {
+  --floating-chat-space: 56px;
   anchor-name: --terminal-canvas;
   position: relative;
 }
@@ -313,12 +314,21 @@
   anchor-name: --workspace-chat;
 }
 
-.terminal-canvas:has(> .task-chat-trigger, > .task-chat) {
-  --floating-chat-space: 80px;
+.btn:is(.project-chat-trigger, .task-chat-trigger) {
+  position: absolute;
+  inset: auto 10px 10px auto;
+  z-index: 12;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: 0 4px 14px #0005;
 }
 
-.terminal-canvas:has(> .project-chat-trigger, > .project-chat) {
-  --floating-chat-space: 188px;
+@media (prefers-reduced-motion: reduce) {
+  :is(.project-chat-trigger, .task-chat-trigger) .spin {
+    animation: none;
+  }
 }
 
 .terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)
@@ -335,5 +345,5 @@
 
 .terminal-canvas:has(> .project-chat-trigger, > .project-chat, > .task-chat-trigger, > .task-chat)
   :is(.autopilot-run-page, .file-plain) {
-  padding-bottom: 84px;
+  padding-bottom: var(--floating-chat-space);
 }

@@ -1,30 +1,8 @@
-.task-chat,
-.task-chat-trigger {
+.task-chat {
   position: absolute;
   inset: auto 22px 20px auto;
   z-index: 12;
   margin: 0;
-  box-shadow: 0 8px 28px #0005;
-}
-
-.btn.task-chat-trigger {
-  max-width: calc(100% - 44px);
-  padding: 10px;
-  border-radius: 24px;
-}
-
-.btn.task-chat-trigger:has(> span) {
-  padding-inline: 16px;
-  gap: 8px;
-  font-weight: 600;
-}
-
-.task-chat-trigger > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.task-chat {
   display: flex;
   flex-direction: column;
   width: min(390px, 100% - 44px);
@@ -309,7 +287,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.task-chat, .task-chat-trigger) .spin {
+  .task-chat .spin {
     animation: none;
   }
 }

@@ -1,24 +1,3 @@
-.project-menu-toggle {
-  position: absolute;
-  right: 8px;
-  bottom: 3px;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 24px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.project-menu-toggle:hover,
-.project-menu-toggle:has(+ :popover-open) {
-  color: var(--text-primary);
-  background: var(--gray-soft);
-}
-
 .project-menu-toggle[data-update="true"]::after {
   content: "";
   position: absolute;

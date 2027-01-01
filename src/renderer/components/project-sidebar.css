@@ -1,6 +1,7 @@
 .project-list {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   margin: 0;
   list-style: none;
   padding: 4px 10px 12px;
@@ -25,6 +26,40 @@
 
 .project-card {
   position: relative;
+}
+
+.project-workspaces-toggle,
+.project-menu-toggle {
+  position: absolute;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.project-workspaces-toggle {
+  top: 3px;
+}
+
+.project-menu-toggle {
+  bottom: 3px;
+}
+
+.project-workspaces-toggle:hover,
+.project-menu-toggle:hover,
+.project-menu-toggle:has(+ :popover-open) {
+  color: var(--text-primary);
+  background: var(--gray-soft);
+}
+
+.project-workspaces-toggle[aria-expanded="true"] .lucide-chevron-right {
+  transform: rotate(90deg);
 }
 
 .project-item {
@@ -59,6 +94,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.project-card:has(> .project-workspaces-toggle) .project-item-top {
+  padding-right: 32px;
 }
 
 .project-name-row {
@@ -112,6 +151,8 @@
   margin: 4px 0 0 13px;
   padding: 0 0 0 9px;
   border-left: 1px solid var(--border);
+  overflow: clip;
+  overflow-clip-margin: 3px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -119,6 +160,13 @@
 
 .sidebar-workspaces[data-stale="true"] {
   opacity: 0.76;
+}
+
+.sidebar-workspaces[inert] {
+  height: 0;
+  margin-top: 0;
+  opacity: 0;
+  content-visibility: hidden;
 }
 
 .sidebar-workspace {
@@ -247,6 +295,19 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .project-workspaces-toggle .lucide-chevron-right {
+    transition: transform 180ms ease;
+  }
+
+  .sidebar-workspaces {
+    interpolate-size: allow-keywords;
+    transition:
+      height 200ms ease,
+      margin-top 200ms ease,
+      opacity 150ms ease,
+      content-visibility 200ms allow-discrete;
+  }
+
   .sidebar-workspace-status:is(
       [data-state="working"],
       [data-state="removing"],
