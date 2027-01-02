@@ -171,13 +171,23 @@ impl Git<'_> {
         Ok(())
     }
 
-    fn base(
+    pub(super) fn local_base(
         &self,
         repo: &str,
         requested: Option<&str>,
-        scope: &Scope,
         tip: &str,
     ) -> Result<String, String> {
+        self.merge_base(repo, requested, tip, false)
+            .map(|(_, base)| base)
+    }
+
+    fn merge_base(
+        &self,
+        repo: &str,
+        requested: Option<&str>,
+        tip: &str,
+        refresh: bool,
+    ) -> Result<(String, String), String> {
         let origin = self.run(&["remote"])?.lines().any(|r| r == "origin");
         let name = if let Some(value) = requested {
             value.strip_prefix("origin/").unwrap_or(value).to_owned()
@@ -202,7 +212,7 @@ impl Git<'_> {
         }
         let reference = if origin {
             // Shared projects refresh through the authenticated project bridge.
-            if crate::shared::owner().is_none() {
+            if refresh && crate::shared::owner().is_none() {
                 let target = format!("refs/heads/{name}:refs/remotes/origin/{name}");
                 self.run(&[
                     "fetch",
@@ -220,6 +230,17 @@ impl Git<'_> {
         let base = oid(&self
             .run(&["merge-base", &reference, tip])
             .map_err(|_| BAD_BASE)?)?;
+        Ok((name, base))
+    }
+
+    fn base(
+        &self,
+        repo: &str,
+        requested: Option<&str>,
+        scope: &Scope,
+        tip: &str,
+    ) -> Result<String, String> {
+        let (name, base) = self.merge_base(repo, requested, tip, true)?;
         if name != scope.branch || base != tip {
             return Ok(base);
         }

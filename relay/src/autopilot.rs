@@ -1,5 +1,6 @@
 mod brief;
 pub(crate) mod catalog;
+mod checks;
 mod depend;
 pub(crate) mod env;
 pub(crate) mod model;
@@ -160,6 +161,10 @@ pub struct AutopilotPlan {
     review: Option<review::Scope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<AutopilotRecoveryPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_attempts: Option<u8>,
+    #[serde(default)]
+    baseline_failures: checks::BaselinePolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,7 +487,7 @@ fn validate_start_plan(
     }
     let plan_snapshot = plan.clone();
     let mut validated = HashSet::new();
-    for step in &mut plan.steps {
+    for (index, step) in plan.steps.iter_mut().enumerate() {
         model::validate(step)?;
         match step.step_type.as_str() {
             "depend_on" => {
@@ -494,12 +499,15 @@ fn validate_start_plan(
                 if !preflight::is_valid_skill_name(&step.skill) {
                     return Err(format!("Invalid skill name: {}", step.skill));
                 }
-                uses_private |= validate_harnesses(
-                    accounts,
-                    &plan_snapshot,
-                    &[&step.harness, &step.evaluator_harness],
-                    &mut validated,
-                )?;
+                let harnesses = if checks::managed(&plan_snapshot.steps, index)
+                    && !rounds::is_verification(&plan_snapshot.steps, index)
+                {
+                    vec![&step.harness]
+                } else {
+                    vec![&step.harness, &step.evaluator_harness]
+                };
+                uses_private |=
+                    validate_harnesses(accounts, &plan_snapshot, &harnesses, &mut validated)?;
             }
             "code_review" => {
                 review::validate(step, plan.review.as_ref())?;
@@ -516,11 +524,26 @@ fn validate_start_plan(
             other => return Err(format!("Unsupported Autopilot step type: {other}")),
         }
     }
+    if plan
+        .test_attempts
+        .is_some_and(|n| n > MAX_RECOVERY_ATTEMPTS)
+    {
+        return Err("Test attempts must be 0, 1 or 2.".into());
+    }
     if let Some(recovery) = &plan.recovery {
         if recovery.max_attempts > MAX_RECOVERY_ATTEMPTS {
             return Err("Recovery attempts must be 0, 1 or 2.".to_string());
         }
-        if recovery.max_attempts > 0 {
+        let supervised =
+            plan.steps
+                .iter()
+                .enumerate()
+                .any(|(index, step)| match step.step_type.as_str() {
+                    "skill" => !checks::managed(&plan.steps, index),
+                    "code_review" => step.review_options.auto_fix(),
+                    _ => false,
+                });
+        if recovery.max_attempts > 0 && supervised {
             recovery.settings.validate(&recovery.harness)?;
             uses_private |= validate_harnesses(
                 accounts,
@@ -589,6 +612,8 @@ pub fn handle_autopilot_start(accounts: Arc<AccountManager>, req_id: String, msg
                 "context": msg.get("context").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "review": msg.get("review"),
                 "recovery": msg.get("recovery"),
+                "testAttempts": msg.get("testAttempts"),
+                "baselineFailures": msg.get("baselineFailures").cloned().unwrap_or(json!("report")),
                 "taskId": msg.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "gomindMcpUrl": msg.get("gomindMcpUrl").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 "steps": msg.get("steps").cloned().unwrap_or_else(|| json!([])),

@@ -12,6 +12,7 @@ pub struct ParsedVerdict {
     pub success: bool,
     pub needs_input: bool,
     pub branch_failure: bool,
+    pub coverage_gap: bool,
     pub reason: String,
     pub failures: Vec<String>,
 }
@@ -84,6 +85,7 @@ pub fn build_step_prompt(
     expected_output: Option<&str>,
     completed_deps: &[AutopilotDependencyTarget],
     author: Option<&str>,
+    managed: bool,
 ) -> String {
     let args = arguments.trim();
     let invocation = if args.is_empty() {
@@ -107,7 +109,10 @@ pub fn build_step_prompt(
             "\n\nAuthor attribution for tracker comments and status changes: {author_label}"
         ));
     }
-    prompt.push_str(
+    if managed {
+        prompt.push_str("\n\nInvestigate all independent failures, even when another needs permission. Distinguish optional checks and future work. Preserve assertions, hooks and scope. Never launch duplicate jobs. Report concise evidence and omit secrets.");
+    } else {
+        prompt.push_str(
         "\n\nWhen authorized to launch browser E2E, use `benri job run --title 'Browser E2E' -- <suite command>` for each suite and retry. Benri automatically queues playwright test, e2e/run.sh run and common test:e2e scripts. Use --resource playwright only for custom browser launchers. Keep existing Benri jobs, test scope and project worker settings. Never wrap a Benri job in another reservation. Wait for queued jobs to finish without launching duplicates. If a managed test fails, rerun that suite through Benri with the same command and selectors. Browser worker counts may change when authorized.\n\nAutopilot output requirements (follow the skill instructions above first):\n\
          At the end of your final response, include a concise factual completion report covering:\n\
          - What was completed and changed\n\
@@ -116,6 +121,7 @@ pub fn build_step_prompt(
          - Each distinct failure, timeout, skipped requirement and missing proof across all runs, including failures inside the same job. Include test names, durations and changes between runs for slow or intermittent checks. Separate resolved and unresolved issues.\n\
          Investigate every independent issue within scope before asking for input, even when another requires approval. Compare repeated runs, isolate failures with safe targeted probes, and distinguish reproducible defects from environment or load problems using evidence. For each, report the expected and actual result, evidence, action tried, verification and remaining blocker. If a probe is unsafe or unavailable, explain precisely why. Omit secrets and raw logs. Never weaken checks or exceed the skill's permissions.",
     );
+    }
     if let Some(expected) = expected_output.map(str::trim).filter(|s| !s.is_empty()) {
         prompt.push_str(&format!(
             "\nExpected outcome for this step: {expected}\n\
@@ -235,8 +241,9 @@ pub fn build_evaluator_prompt(input: &EvalPromptInput<'_>) -> String {
         .unwrap_or_default();
     let (guidance, field, reason) = if input.assess_branch_failure {
         (
-            "Set branchFailure=true only with success=false and needsInput=false when the evidence confirms that all remaining failures are caused by this branch and a local repair can fix them. The marker alone is insufficient. Exclude pre-existing and infrastructure failures, missing evidence and uncertainty.\n",
-            "\"branchFailure\": false,\n",
+            "Set branchFailure=true only with success=false and needsInput=false when the evidence confirms that all remaining failures are caused by this branch and include a failed check or required coverage gap that a local repair can fix. Exclude pre-existing and infrastructure failures, missing evidence and uncertainty.\n\
+             Set coverageGap=true only if branchFailure=true and the final report's BENRI_REVIEW_COVERAGE_GAP identifies a required behavior and concrete evidence that its test or assertion is missing or inadequate. Independently check that evidence against the reported requirement. The marker alone, failing or skipped tests, lint, timeouts, absent screenshots and optional improvements do not establish a gap.\n",
+            "\"branchFailure\": false,\n\"coverageGap\": false,\n",
             "Summarize each failed check, the expected and actual result, and the diagnosis. Exclude secrets and raw logs.",
         )
     } else {
@@ -327,12 +334,14 @@ fn verdict_from_value(value: &Value) -> Option<ParsedVerdict> {
     } else {
         format!("{reason}\n• {}", failures.join("\n• "))
     };
+    let branch_failure = !success
+        && obj.get("needsInput") == Some(&Value::Bool(false))
+        && obj.get("branchFailure") == Some(&Value::Bool(true));
     Some(ParsedVerdict {
         success,
         needs_input,
-        branch_failure: !success
-            && obj.get("needsInput") == Some(&Value::Bool(false))
-            && obj.get("branchFailure") == Some(&Value::Bool(true)),
+        branch_failure,
+        coverage_gap: branch_failure && obj.get("coverageGap") == Some(&Value::Bool(true)),
         reason,
         failures,
     })
@@ -438,6 +447,7 @@ mod tests {
             Some("Zero blocking issues remain."),
             &deps,
             Some("Yo (Claude)"),
+            false,
         );
         assert!(prompt.contains("Follow .agents/skills/code-review/SKILL.md in this workspace."));
         assert!(prompt.contains("code-review ex-110"));
@@ -458,6 +468,7 @@ mod tests {
                 success: true,
                 needs_input: false,
                 branch_failure: false,
+                coverage_gap: false,
                 reason: "All tests passed.".to_string(),
                 failures: Vec::new(),
             }
@@ -470,6 +481,7 @@ mod tests {
                 success: false,
                 needs_input: true,
                 branch_failure: false,
+                coverage_gap: false,
                 reason: "Agent asked for clarification.".to_string(),
                 failures: Vec::new(),
             }

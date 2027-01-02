@@ -1,3 +1,4 @@
+mod managed;
 use super::depend::{evaluate_dependencies, DependencyEval};
 use super::preflight::{prepare_flow_skills, read_skill_summary, verify_worktree_belongs_to_repo};
 use super::recheck::Recheck;
@@ -8,7 +9,7 @@ use super::verdict::{
     build_evaluator_prompt, build_step_prompt, extract_step_output_summary,
     parse_evaluator_verdict, EvalPromptInput, ParsedVerdict,
 };
-use super::{brief, retry, rounds};
+use super::{brief, checks, retry, rounds};
 use super::{
     eval_cwd_path, read_control, read_plan, read_run_meta, run_control_path, run_meta_path,
     AutopilotControl, AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep,
@@ -48,6 +49,7 @@ struct StepEvidence {
     exit_code: Option<i32>,
     tool_summary: String,
     output: String,
+    verification_failure: Option<Box<rounds::VerificationFailure>>,
     test_failures: Vec<String>,
 }
 
@@ -69,6 +71,13 @@ impl StepEvidence {
             exit_code: session.exit_code,
             tool_summary,
             output,
+            // Only a final step reply can request a repair. The Judge also
+            // sees intermediate output and system messages.
+            verification_failure: session
+                .last_reply
+                .as_deref()
+                .and_then(|reply| rounds::verification_failure(&ctx.plan.steps, index, reply))
+                .map(Box::new),
             test_failures,
         })
     }
@@ -411,6 +420,7 @@ fn start_step_agent(
         .clone()
         .or_else(|| crate::sessions::git_user_name(&ctx.plan.worktree_path));
     let author = crate::sessions::format_agent_author(user_name.as_deref(), Some(&step.harness));
+    let managed = checks::managed(&ctx.plan.steps, step_idx);
     let mut prompt = build_step_prompt(
         &step.skill,
         &step.arguments,
@@ -418,6 +428,7 @@ fn start_step_agent(
         step.expected_output.as_deref(),
         &completed_deps,
         author.as_deref(),
+        managed,
     );
     let history = retry::history(ctx.plan, &meta, step_idx, &jobs)?;
     if !history.is_empty() {
@@ -428,6 +439,9 @@ fn start_step_agent(
         });
         let instruction = brief::instruction(ctx, step_idx, "retry", &report)?;
         prompt.push_str(&format!("\n\n{instruction} {}", retry::INSTRUCTIONS));
+    }
+    if managed {
+        prompt.push_str(&checks::instructions(ctx.plan, step_idx, false));
     }
     prompt.push_str(&round_instructions);
     let title = format!("[Autopilot] {} · {}", ctx.plan.flow_name, step.skill);
@@ -576,8 +590,6 @@ fn evaluate_step_outcome(
     step_sid: Option<String>,
 ) -> StepEvalResult {
     let exit_code = evidence.exit_code;
-    let failure_head =
-        rounds::failure_head(&ctx.plan.steps, step_idx, &evidence.output).map(str::to_owned);
     let eval_prompt = build_evaluator_prompt(&EvalPromptInput {
         flow_name: &ctx.plan.flow_name,
         step_number: step_idx + 1,
@@ -590,7 +602,7 @@ fn evaluate_step_outcome(
         expected_output: step.expected_output.as_deref(),
         tool_summary: &evidence.tool_summary,
         step_output: &evidence.output,
-        assess_branch_failure: failure_head.is_some(),
+        assess_branch_failure: evidence.verification_failure.is_some(),
     });
 
     let eval_sid = match start_evaluator_agent(ctx, step, step_idx, exit_code, eval_prompt) {
@@ -667,7 +679,6 @@ fn evaluate_step_outcome(
         verdict,
         VerdictContext {
             step_idx,
-            failure_head: failure_head.as_deref(),
             recheck,
             exit_code,
             evidence,
@@ -678,7 +689,6 @@ fn evaluate_step_outcome(
 
 struct VerdictContext<'a> {
     step_idx: usize,
-    failure_head: Option<&'a str>,
     recheck: Option<&'a Recheck>,
     exit_code: Option<i32>,
     evidence: StepEvidence,
@@ -693,7 +703,7 @@ fn apply_verdict(
     match rounds::decide(
         ctx,
         vc.step_idx,
-        vc.failure_head,
+        vc.evidence.verification_failure.as_deref(),
         &verdict,
         vc.recheck.is_some(),
     ) {
@@ -767,6 +777,7 @@ fn wait_and_evaluate_step(
     step_idx: usize,
     step_sid: String,
     summary: &str,
+    before_evaluation: impl FnOnce() -> Result<Option<usize>, String>,
 ) -> StepEvalResult {
     let step_meta = match wait_for_agent(ctx, &step_sid, None) {
         WaitOutcome::Finished(m) => m,
@@ -821,7 +832,22 @@ fn wait_and_evaluate_step(
             step_sid: Some(step_sid),
         };
     }
-    evaluate_step_outcome(ctx, step, step_idx, evidence, summary, None, Some(step_sid))
+    // A completed follow-up may have committed a repair. Route that commit
+    // before the evaluator checks the previous reviewed HEAD.
+    match before_evaluation() {
+        Ok(Some(next)) => StepEvalResult::NextStep(next),
+        Ok(None) => {
+            evaluate_step_outcome(ctx, step, step_idx, evidence, summary, None, Some(step_sid))
+        }
+        Err(error) => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure(error, step_meta.exit_code),
+            );
+            StepEvalResult::Aborted
+        }
+    }
 }
 
 fn run_step_attempt(
@@ -839,7 +865,7 @@ fn run_step_attempt(
             return StepEvalResult::Aborted;
         }
     };
-    wait_and_evaluate_step(ctx, step, step_idx, step_sid, summary)
+    wait_and_evaluate_step(ctx, step, step_idx, step_sid, summary, || Ok(None))
 }
 
 fn handle_post_review_git_change(
@@ -867,17 +893,15 @@ fn handle_post_review_git_change(
     if head_after == before.head {
         return Ok(None);
     }
-    recovery::record_recovery_summary(
-        ctx,
-        step_idx,
-        format!("Committed in-scope fix ({summary}); re-running Code review."),
-    );
+    let note = format!("Committed an in-scope fix. Restarting the review flow. {summary}");
+    recovery::record_recovery_summary(ctx, step_idx, note.clone());
     rounds::loop_back_to_review(
         ctx,
         step_idx,
         review_idx,
         &before.head,
-        summary,
+        &head_after,
+        &note,
         max_recovery,
     )
     .map(Some)
@@ -928,6 +952,7 @@ fn execute_recovery_reply(
             account,
             prompt,
             true,
+            None,
         )
     });
     if let Err(err) = followup {
@@ -938,25 +963,19 @@ fn execute_recovery_reply(
         );
         return StepEvalResult::Aborted;
     }
-    let result = wait_and_evaluate_step(ctx, rc.step, rc.step_idx, step_sid, rc.summary);
-    if let Some(rev_idx) = review_idx {
-        match handle_post_review_git_change(
+    wait_and_evaluate_step(ctx, rc.step, rc.step_idx, step_sid, rc.summary, || {
+        let Some(rev_idx) = review_idx else {
+            return Ok(None);
+        };
+        handle_post_review_git_change(
             ctx,
             rc.step_idx,
             rev_idx,
             before,
             "Follow-up committed code changes",
             rc.recovery_plan.max_attempts,
-        ) {
-            Ok(Some(next)) => return StepEvalResult::NextStep(next),
-            Ok(None) => (),
-            Err(err) => {
-                fail_run(ctx, Some(rc.step_idx), simple_failure(err, None));
-                return StepEvalResult::Aborted;
-            }
-        }
-    }
-    result
+        )
+    })
 }
 
 struct RecoveryAttemptContext<'a> {
@@ -1097,6 +1116,7 @@ fn attempt_skill_recovery(
             let combined = StepEvidence {
                 exit_code: evidence.exit_code,
                 test_failures: evidence.test_failures,
+                verification_failure: None,
                 tool_summary: if rec_tools.is_empty() {
                     evidence.tool_summary
                 } else {
@@ -1224,6 +1244,9 @@ fn execute_single_step(
         };
     }
     let summary = summaries.get(&step.skill).map(String::as_str).unwrap_or("");
+    if checks::managed(&ctx.plan.steps, step_idx) {
+        return managed::execute(ctx, step_idx, summary, None);
+    }
     execute_skill_step(ctx, step, step_idx, summary)
 }
 
@@ -1234,6 +1257,9 @@ fn execute_recheck(ctx: &WorkerCtx<'_>, step_idx: usize, check: &Recheck) -> boo
     if let Err(err) = rounds::verify_before_recheck(ctx, step_idx) {
         fail_run(ctx, Some(step_idx), simple_failure(err, None));
         return false;
+    }
+    if checks::managed(&ctx.plan.steps, step_idx) {
+        return managed::execute(ctx, step_idx, "", Some(check)).is_some();
     }
     let jobs = Snapshot::load();
     let evidence = check

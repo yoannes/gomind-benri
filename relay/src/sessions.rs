@@ -2836,6 +2836,7 @@ pub(crate) fn continue_agent_session(
     account_id: &str,
     text: String,
     file_followup: bool,
+    expected: Option<&SessionMeta>,
 ) -> Result<(), String> {
     if !is_benri_agent_id(session_id) {
         return Err("Invalid Benri agent session ID.".to_string());
@@ -2848,6 +2849,21 @@ pub(crate) fn continue_agent_session(
     let Some(mut meta) = read_reconciled_meta(&dir) else {
         return Err("Agent session not found on server.".to_string());
     };
+    if let Some(previous) = expected {
+        if !meta.completed_agent()
+            || previous.id != session_id
+            || previous.updated_at.to_bits() != meta.updated_at.to_bits()
+            || previous.autopilot != meta.autopilot
+            || previous.provider != meta.provider
+            || previous.owner_user_id != meta.owner_user_id
+            || previous.worktree_path != meta.worktree_path
+            || crate::shared::revoked()
+        {
+            return Err("The test session changed before the repair could start.".into());
+        }
+        // The next turn must supply its own completion evidence.
+        meta.last_reply = None;
+    }
     if meta.kind != "agent" || meta.state == "working" {
         return Err("Agent session is not ready for a follow-up turn.".to_string());
     }

@@ -114,6 +114,32 @@ replace a required rerun. Rerun the same command and selectors. For
 browser jobs the numeric worker count may change. The relay compares
 the clean Git commit at launch and completion.
 
+Benri asks the agent to end its report with a single line like this.
+
+```text
+BENRI_CHECKS {"status":"complete","required":2,"summary":"Both required suites ran. Screenshots recorded."}
+```
+
+For managed verification in round 2 or later, the prompt supplies a
+`verification` object with `runId`, `round`, `head` and, when applicable,
+`manualAttempt`. Include it in the final JSON object after confirming the
+required evidence for that round. Cite the matching tracker record in
+`summary` when the project requires one. Earlier job results on the same
+commit can still count, but an earlier round's report cannot confirm the
+new round.
+
+`required` counts distinct outermost required commands, including failures.
+For example, a single `--check` wrapper that launches 11 jobs reports
+`"required":1`. Nested jobs remain visible in Jobs. Benri includes their
+unresolved failures in the repair file. Rerun the same wrapper after a
+repair. A standalone rerun of one child cannot clear the wrapper's failure.
+Jobs launched by an optional `--probe` stay outside the count.
+
+Use `needs_input` for a permission or decision and `blocked` for incomplete
+work. The relay reads the actual job exits. It checks the count and requires
+at least one job for verification. A coverage audit can report zero when
+no checks apply.
+
 ## Queue Playwright E2E suites
 
 `benri job run` automatically queues recognized browser E2E commands, including

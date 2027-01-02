@@ -60,7 +60,7 @@ pub(super) struct Options {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) max_rounds: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    base_branch: Option<String>,
+    pub(super) base_branch: Option<String>,
 }
 
 impl Options {
@@ -74,6 +74,18 @@ impl Options {
 
 pub(super) fn check_eligible(path: &str, directory: &str) -> Result<bool, String> {
     paths::eligible(path, directory)
+}
+
+pub(super) fn local_base(plan: &AutopilotPlan, index: usize, tip: &str) -> Result<String, String> {
+    let requested = [index.saturating_sub(1), index + 1]
+        .into_iter()
+        .filter_map(|i| plan.steps.get(i))
+        .find(|s| s.step_type == "code_review")
+        .and_then(|s| s.review_options.base_branch.as_deref());
+    Git {
+        root: &plan.worktree_path,
+    }
+    .local_base(&plan.repo_root, requested, tip)
 }
 
 pub(super) fn verify_head(plan: &AutopilotPlan, expected: &str) -> Result<(), String> {

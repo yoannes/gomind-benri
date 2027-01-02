@@ -601,6 +601,7 @@ fn complete_decision<T>(
         account,
         prompt,
         false,
+        None,
     )?;
     match wait_for_agent(ctx, sid, Some(Duration::from_secs(REPAIR_TIMEOUT_SECS))) {
         WaitOutcome::Cancelled => {

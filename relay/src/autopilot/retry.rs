@@ -136,17 +136,17 @@ pub(super) fn judge_context(
     )))
 }
 
-pub(super) fn current_jobs(
+pub(super) fn validate_session<'a>(
     plan: &AutopilotPlan,
     meta: &AutopilotRunMeta,
     index: usize,
-    jobs: &Snapshot,
-    session: &crate::sessions::SessionMeta,
-) -> Result<(String, Vec<String>), String> {
+    session: &'a crate::sessions::SessionMeta,
+) -> Result<&'a crate::sessions::AgentAutopilotTag, String> {
     let step = scoped_step(plan, meta, index)?;
     // A manual recheck archives the verdict but reuses the original session.
     let tag = session.autopilot.as_ref().ok_or(STALE)?;
     if step.step_session_id.as_deref() != Some(session.id.as_str())
+        || session.provider.as_deref() != Some(step.harness.as_str())
         || tag.run_id != meta.run_id
         || tag.step_index != index
         || tag.flow_id != meta.flow_id
@@ -156,6 +156,17 @@ pub(super) fn current_jobs(
     {
         return Err(STALE.into());
     }
+    Ok(tag)
+}
+
+pub(super) fn current_jobs(
+    plan: &AutopilotPlan,
+    meta: &AutopilotRunMeta,
+    index: usize,
+    jobs: &Snapshot,
+    session: &crate::sessions::SessionMeta,
+) -> Result<(String, Vec<String>), String> {
+    let tag = validate_session(plan, meta, index, session)?;
     let failed = jobs.test_failures(meta, index, tag.attempt, &session.id)?;
     let outcomes = jobs
         .outcomes(meta, index, tag.attempt, &session.id)

@@ -1,6 +1,6 @@
 //! Each manual retry authorizes one more repair. Keep the automatic counter
 //! at its limit so another failure stops at verification again.
-use super::{begin_repair, limit, reported_head, review, verified_head, Round, STALE};
+use super::{begin_repair, limit, review, verified_head, Round, VerificationFailure, STALE};
 use crate::autopilot::{
     recheck, verdict::parse_evaluator_verdict, AutopilotPlan, AutopilotRunMeta, AutopilotStepMeta,
 };
@@ -9,8 +9,8 @@ use crate::sessions::{read_meta, session_dir_for, SessionMeta};
 const UNAVAILABLE: &str =
     "This verification no longer has a confirmed branch failure. Refresh the run before retrying.";
 
-// Older runs also retain the two structured signals. Use their session metadata,
-// never the wording of a displayed error or a renderer-supplied diagnosis.
+// Use the same verifier and judge evidence as automatic repair, never a
+// displayed error or a renderer-supplied diagnosis.
 fn diagnosis(
     run: &AutopilotRunMeta,
     step: &AutopilotStepMeta,
@@ -21,6 +21,7 @@ fn diagnosis(
     let review = run.steps.get(index - 1)?;
     let round = review.review_round.as_ref()?;
     let head = verified_head(run, index, round).ok()?;
+    let report = VerificationFailure::parse(verifier.last_reply.as_deref()?)?;
     let attempt = u32::try_from(step.attempts.len() + 1).ok()?;
     if review.step_type != "code_review"
         || review.index != index - 1
@@ -33,20 +34,21 @@ fn diagnosis(
         || step.exit_code != Some(0)
         || verifier.updated_at > step.finished_at?
         || verifier.autopilot.as_ref()?.attempt != attempt
-        || reported_head(verifier.last_reply.as_deref()?)? != head
+        || report.head != head
     {
         return None;
     }
     let id = step.evaluator_session_id.as_deref()?;
     let judge = read_meta(&session_dir_for(id).ok()?)?;
-    judge_diagnosis(run, step, &judge)
+    let verdict = judge_verdict(run, step, &judge)?;
+    report.diagnosis(&repair.skill, &verdict)
 }
 
-fn judge_diagnosis(
+fn judge_verdict(
     run: &AutopilotRunMeta,
     step: &AutopilotStepMeta,
     judge: &SessionMeta,
-) -> Option<String> {
+) -> Option<super::ParsedVerdict> {
     let tag = judge.autopilot.as_ref()?;
     if !judge.completed_agent()
         || judge.updated_at > step.finished_at?
@@ -62,8 +64,7 @@ fn judge_diagnosis(
     {
         return None;
     }
-    let verdict = parse_evaluator_verdict(judge.last_reply.as_deref()?).ok()?;
-    verdict.branch_failure.then_some(verdict.reason)
+    parse_evaluator_verdict(judge.last_reply.as_deref()?).ok()
 }
 
 pub(in crate::autopilot) fn available(
@@ -108,6 +109,7 @@ pub(in crate::autopilot) fn prepare(
                 .ok_or(STALE)?,
         ),
         since: Some(head.to_owned()),
+        recovery_head: None,
         reviewed_head: None,
     };
     begin_repair(meta, start, index, &reason, next);
@@ -136,7 +138,9 @@ mod tests {
             "autopilot":{"runId":"review-1","flowId":"review","stepIndex":2,"role":"evaluator","attempt":1},
             "lastReply":json!({"success":false,"needsInput":false,"branchFailure":true,"reason":"failed check"}).to_string()
         })).unwrap();
-        let diagnosis = |session: &SessionMeta| judge_diagnosis(&run, &run.steps[0], session);
+        let diagnosis = |session: &SessionMeta| {
+            judge_verdict(&run, &run.steps[0], session).map(|verdict| verdict.reason)
+        };
         assert_eq!(diagnosis(&judge).as_deref(), Some("failed check"));
         for (key, value) in [
             ("/ownerUserId", json!("bob")),

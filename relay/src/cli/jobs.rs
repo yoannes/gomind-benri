@@ -21,6 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+pub(crate) use test_results::TestResults;
 
 const MAX_ACTIVE: usize = 64;
 const HISTORY: usize = 256;
