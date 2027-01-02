@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
 import type { ProjectConfig, ProjectSnapshot, WorkspaceInfo } from '../shared/types';
+import { inTabOrder, useTabOrder } from './use-tab-order';
 import { autopilotRow, projectSessions, type SessionRow, sessionRow } from './workspace-sessions';
 
 interface TabState {
@@ -164,6 +165,7 @@ export function useSessionTabs(
         return hay.includes(query);
       });
   const { available, visible, active } = workspaceTabs(rows, tabs);
+  const { order, setOrder } = useTabOrder(scope, sessions?.workspaceIds, tabs.view?.workspaceId);
 
   function open(row: SessionRow) {
     if (!sessions) return;
@@ -187,7 +189,8 @@ export function useSessionTabs(
   }
 
   function close(key: string) {
-    setState((prev) => (prev.scope === scope ? closeTab(prev, visible, key) : prev));
+    const ordered = inTabOrder(visible, order, (row) => row.key);
+    setState((prev) => (prev.scope === scope ? closeTab(prev, ordered, key) : prev));
   }
 
   return {
@@ -195,6 +198,8 @@ export function useSessionTabs(
     view: tabs.view,
     active,
     visible,
+    order,
+    setOrder,
     available,
     pages: rows.filter((row) => tabs.visited.includes(row.key)),
     filtered,

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { type KeyboardEvent, useId, useLayoutEffect, useRef } from 'react';
 import type { Dashboard } from '../use-dashboard';
+import { inTabOrder } from '../use-tab-order';
 import {
   type SessionRow,
   sessionAgent,
@@ -19,6 +20,7 @@ import {
 } from '../workspace-sessions';
 import { ProviderIcon } from './ProviderIcon';
 import type { WorkspaceFileTabs } from './use-file-tabs';
+import { useTabDrag } from './use-tab-drag';
 import { WorkspaceFileIcon } from './WorkspaceFileIcon';
 
 type Tabs = Dashboard['sessionTabs'];
@@ -74,9 +76,9 @@ const CLOSE_TITLE: Record<TabCloseAction['kind'], string> = {
   agent: 'Close tab and stop this chat',
 };
 
-function fileTabLabels(items: WorkspaceFileTabs['items']) {
+function fileTabs(files: WorkspaceFileTabs) {
   const counts = new Map<string, number>();
-  const tabs = items.map((file) => {
+  const tabs = files.items.map((file) => {
     const name = file.path.slice(file.path.lastIndexOf('/') + 1);
     counts.set(name, (counts.get(name) ?? 0) + 1);
     return { ...file, name };
@@ -85,16 +87,47 @@ function fileTabLabels(items: WorkspaceFileTabs['items']) {
     const hint = preview ? 'Preview. Double-click or press Enter to keep open.' : undefined;
     const parent = path === name ? '/' : path.slice(0, path.lastIndexOf('/'));
     return {
+      kind: 'file' as const,
+      key: files.keyFor(path),
       path,
-      name,
-      draft,
       preview,
       hint,
-      folder: counts.get(name) === 1 ? null : parent,
+      content: (
+        <>
+          <WorkspaceFileIcon path={path} />
+          <span className={preview ? 'file-tab-preview' : undefined}>{name}</span>
+          {counts.get(name) !== 1 && <span className="file-tab-folder">{parent}</span>}
+          {draft && <i className="file-dirty" aria-hidden="true" />}
+        </>
+      ),
+      closeLabel: `Close ${path}`,
+      closeTitle: 'Close file',
       label: draft ? `${path} · Unsaved changes` : path,
       title: hint ? `${path}\n${hint}` : path,
     };
   });
+}
+
+function sessionTab(row: SessionRow, tabs: Tabs) {
+  const { name, status, icon } = tabDetails(row);
+  const label = `${name} · ${row.workspaceName} · ${status}`;
+  const closeTitle = CLOSE_TITLE[tabCloseAction(row, tabs.isListed(row.key)).kind];
+  return {
+    kind: 'session' as const,
+    key: row.key,
+    row,
+    label,
+    hint: undefined,
+    title: label,
+    closeTitle,
+    closeLabel: `${closeTitle}: ${name} in ${row.workspaceName}`,
+    content: (
+      <>
+        {icon}
+        <span>{name}</span>
+      </>
+    ),
+  };
 }
 
 export function SessionTabs({
@@ -111,9 +144,22 @@ export function SessionTabs({
   /** Returns true when the tab closes now, false when a dialog opens instead. */
   onClose: (row: SessionRow) => boolean;
 }) {
+  const items = inTabOrder(
+    [...tabs.visible.map((row) => sessionTab(row, tabs)), ...fileTabs(files)],
+    tabs.order,
+    (item) => item.key
+  );
+  const keys = items.map((item) => item.key);
+  const drag = useTabDrag(keys, tabs.setOrder);
+  useLayoutEffect(() => {
+    if (keys.length !== tabs.order.length || keys.some((key, i) => key !== tabs.order[i])) {
+      tabs.setOrder(keys);
+    }
+  }, [keys, tabs.order, tabs.setOrder]);
+
   const selectedTab = useRef<HTMLDivElement>(null);
   const selected = files.active
-    ? `file:${files.active}`
+    ? files.keyFor(files.active)
     : (tabs.active?.key ?? (onOverview ? 'overview' : undefined));
   useLayoutEffect(() => {
     const tab = selectedTab.current;
@@ -153,96 +199,65 @@ export function SessionTabs({
           </button>
         </div>
       )}
-      {tabs.visible.map((row, index) => {
-        const { name, status, icon } = tabDetails(row);
-        const active = selected === row.key;
-        const label = `${name} · ${row.workspaceName} · ${status}`;
-        const closeTitle = CLOSE_TITLE[tabCloseAction(row, tabs.isListed(row.key)).kind];
-        return (
-          <div className="terminal-tab" key={row.key} ref={active ? selectedTab : undefined}>
-            <button
-              type="button"
-              className="terminal-tab-name"
-              role="tab"
-              aria-controls={panelId}
-              id={active ? `${panelId}-tab` : undefined}
-              aria-selected={active}
-              aria-label={label}
-              tabIndex={active || (!selected && index === 0) ? 0 : -1}
-              title={label}
-              onClick={() => tabs.open(row)}
+      <div className="terminal-tab-scroll" {...drag.strip}>
+        {items.map((item, index) => {
+          const active = item.key === selected;
+          const file = item.kind === 'file' ? item : null;
+          return (
+            <div
+              className="terminal-tab"
+              key={item.key}
+              ref={active ? selectedTab : undefined}
+              data-drag={drag.marker(index)}
             >
-              {icon}
-              <span>{name}</span>
-            </button>
-            <button
-              type="button"
-              className="terminal-tab-close"
-              aria-label={`${closeTitle}: ${name} in ${row.workspaceName}`}
-              title={closeTitle}
-              tabIndex={active ? 0 : -1}
-              onClick={(event) => {
-                const bar = event.currentTarget.closest('.terminal-bar');
-                const buttons = bar?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                const position = index + (onOverview ? 1 : 0);
-                const next = active
-                  ? (buttons?.[position + 1] ?? buttons?.[position - 1])
-                  : bar?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
-                // A confirmation dialog opened instead; it returns focus here on close.
-                if (!onClose(row)) return;
-                (next ?? bar?.querySelector<HTMLButtonElement>('.terminal-picker-toggle'))?.focus();
-              }}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        );
-      })}
-      {fileTabLabels(files.items).map((file) => {
-        const { path, draft, preview } = file;
-        const active = files.active === path;
-        return (
-          <div className="terminal-tab" key={path} ref={active ? selectedTab : undefined}>
-            <button
-              type="button"
-              role="tab"
-              className="terminal-tab-name"
-              aria-controls={panelId}
-              id={active ? `${panelId}-tab` : undefined}
-              aria-selected={active}
-              aria-label={file.label}
-              aria-description={file.hint}
-              title={file.title}
-              tabIndex={active ? 0 : -1}
-              onClick={() => files.open(path)}
-              onDoubleClick={() => files.open(path, true)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || !preview) return;
-                event.preventDefault();
-                files.open(path, true);
-              }}
-            >
-              <WorkspaceFileIcon path={path} />
-              <span className={preview ? 'file-tab-preview' : undefined}>{file.name}</span>
-              {file.folder && <span className="file-tab-folder">{file.folder}</span>}
-              {draft && <i className="file-dirty" aria-hidden="true" />}
-            </button>
-            <button
-              type="button"
-              className="terminal-tab-close"
-              aria-label={`Close ${path}`}
-              title="Close file"
-              tabIndex={active ? 0 : -1}
-              onClick={() => {
-                if (!files.close(path)) return;
-                requestAnimationFrame(() => selectedTab.current?.querySelector('button')?.focus());
-              }}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        );
-      })}
+              <button
+                {...drag.handle(index)}
+                type="button"
+                className="terminal-tab-name"
+                role="tab"
+                aria-controls={panelId}
+                id={active ? `${panelId}-tab` : undefined}
+                aria-selected={active}
+                aria-label={item.label}
+                aria-description={item.hint}
+                tabIndex={active || (!selected && index === 0) ? 0 : -1}
+                title={item.title}
+                onClick={() => (item.kind === 'file' ? files.open(item.path) : tabs.open(item.row))}
+                onDoubleClick={file ? () => files.open(file.path, true) : undefined}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || !file?.preview) return;
+                  event.preventDefault();
+                  files.open(file.path, true);
+                }}
+              >
+                {item.content}
+              </button>
+              <button
+                type="button"
+                className="terminal-tab-close"
+                aria-label={item.closeLabel}
+                title={item.closeTitle}
+                tabIndex={active ? 0 : -1}
+                onClick={(event) => {
+                  const bar = event.currentTarget.closest('.terminal-bar');
+                  const closed =
+                    item.kind === 'file' ? files.close(item.path, keys) : onClose(item.row);
+                  // A confirmation dialog returns focus to the close button itself.
+                  if (!closed) return;
+                  requestAnimationFrame(() => {
+                    const next = selectedTab.current?.querySelector('button');
+                    (
+                      next ?? bar?.querySelector<HTMLButtonElement>('.terminal-picker-toggle')
+                    )?.focus();
+                  });
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

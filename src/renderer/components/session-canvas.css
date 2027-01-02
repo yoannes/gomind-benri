@@ -1,6 +1,7 @@
 .terminal-bar,
 .terminal-bar-actions,
 .terminal-tab-strip,
+.terminal-tab-scroll,
 .terminal-tab,
 .terminal-bar button,
 .terminal-toolbar,
@@ -61,13 +62,17 @@
   flex: none;
 }
 
-.terminal-tab-strip {
+.terminal-tab-strip,
+.terminal-tab-scroll {
   min-width: 0;
-  overflow-x: auto;
   gap: 4px;
 }
 
-.terminal-tab-strip::-webkit-scrollbar {
+.terminal-tab-scroll {
+  overflow-x: auto;
+}
+
+.terminal-tab-scroll::-webkit-scrollbar {
   height: 4px;
 }
 
@@ -84,12 +89,17 @@
   background: var(--bg-card);
 }
 
-.terminal-tab + .terminal-tab::before {
+.terminal-tab + .terminal-tab::before,
+.terminal-tab:has(+ .terminal-tab-scroll > *)::before {
   content: "";
   position: absolute;
   left: -3px;
   height: 14px;
   border-left: 1px solid var(--border);
+}
+
+.terminal-tab-strip > .terminal-tab::before {
+  left: calc(100% + 1px);
 }
 
 .terminal-tab:has([aria-selected="true"]) {
@@ -102,6 +112,32 @@
   min-height: 30px;
   min-width: 0;
   padding: 6px 4px 6px 10px;
+}
+
+.terminal-tab .terminal-tab-name[draggable="true"] {
+  cursor: grab;
+}
+
+.terminal-tab[data-drag="source"] {
+  opacity: 0.5;
+}
+
+.terminal-tab:is([data-drag="before"], [data-drag="after"])::after {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  width: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.terminal-tab[data-drag="before"]::after {
+  left: 0;
+}
+
+.terminal-tab[data-drag="after"]::after {
+  right: 0;
 }
 
 .terminal-tab-name svg,

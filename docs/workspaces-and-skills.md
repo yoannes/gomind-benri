@@ -15,6 +15,10 @@ worktrees created outside Benri.
   protects the root worktree and asks before force-removing uncommitted files or
   deleting the local branch.
 
+New workspace tabs open on the right. Drag a tab by its label to move it, or
+focus it and press **Alt+Left** or **Alt+Right** (**Option** on macOS).
+**Overview** stays fixed on the left, even when the other tabs scroll.
+
 ## Browse and edit workspace files
 
 Open a workspace and click **Show file tree** at the right end of the tab bar.

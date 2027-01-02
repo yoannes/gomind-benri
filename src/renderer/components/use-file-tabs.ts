@@ -8,6 +8,7 @@ import {
   type WorkspaceTreeResult,
 } from '../../shared/workspace-files';
 import type { useSessionTabs } from '../use-session-tabs';
+import { inTabOrder } from '../use-tab-order';
 import { FileDraft } from './file-draft';
 
 type SessionView = ReturnType<typeof useSessionTabs>['view'];
@@ -35,11 +36,11 @@ function openFile(items: FileTab[], path: string, keep: boolean) {
   return [...items.filter((item) => !item.preview), { path, preview: !keep }];
 }
 
-function closeFile(state: WorkspaceTabs, path: string) {
-  const index = state.items.findIndex((item) => item.path === path);
+function closeFile(state: WorkspaceTabs, path: string, order: FileTab[]) {
   const items = state.items.filter((item) => item.path !== path);
   if (state.selected?.path !== path) return { ...state, items };
-  const neighbor = items[index] ?? items[index - 1];
+  const index = order.findIndex((item) => item.path === path);
+  const neighbor = order[index + 1] ?? order[index - 1];
   const selected = neighbor ? { path: neighbor.path, view: state.selected.view } : null;
   return { ...state, items, selected };
 }
@@ -143,6 +144,7 @@ export function useFileTabs() {
     const state = target ? (byScope[target.scope] ?? empty) : empty;
     // Selecting a session creates a new view, leaving the files open in the background.
     const active = state.selected?.view === view ? state.selected.path : null;
+    const keyFor = (path: string) => `file:${JSON.stringify([target?.scope, path])}`;
 
     function open(path: string, keep = false) {
       if (!target) return;
@@ -163,9 +165,12 @@ export function useFileTabs() {
       return true;
     }
 
-    function close(path: string) {
+    function close(path: string, order: string[]) {
       if (!target || !discard(path)) return false;
-      update(target.scope, (prev) => closeFile(prev, path));
+      update(target.scope, (prev) => {
+        const items = inTabOrder(prev.items, order, (item) => keyFor(item.path));
+        return closeFile(prev, path, items);
+      });
       return true;
     }
 
@@ -187,6 +192,7 @@ export function useFileTabs() {
 
     return {
       items: state.items,
+      keyFor,
       revision: state.revision,
       active,
       editTree,
