@@ -1699,6 +1699,20 @@ describe('Autopilot skipped steps at launch', () => {
 });
 
 describe('Autopilot error recovery config and wire parsing', () => {
+  it('preserves project baseline policy and rejects unknown values', () => {
+    const config = sampleConfig('test');
+    for (const baselineFailures of ['block', 'repair', 'report'] as const) {
+      const yaml = updateAutopilotInYaml(null, { ...config, baselineFailures });
+      const read = parseAutopilotYaml(yaml);
+      expect(read.ok && read.config?.baselineFailures).toBe(baselineFailures);
+    }
+    for (const baselineFailures of [null, 'pass', true, 2]) {
+      expect(
+        parseAutopilotYaml(JSON.stringify({ autopilot: { ...config, baselineFailures } })).ok
+      ).toBe(false);
+    }
+  });
+
   it('parses, validates, and preserves evaluator recoveryAttempts in benri.yaml', () => {
     const parsed = parseAutopilotYaml(`
 version: 1

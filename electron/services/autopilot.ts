@@ -968,6 +968,8 @@ export class AutopilotService {
       accounts,
       context: context || undefined,
       steps: built.steps,
+      baselineFailures: config.baselineFailures,
+      testAttempts: evaluator.recoveryAttempts ?? 2,
       ...(review && { review: { ...review, taskId: taskId ?? undefined } }),
       ...(recovery && { recovery }),
       ...(taskId && { taskId }),

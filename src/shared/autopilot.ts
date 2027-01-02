@@ -57,6 +57,7 @@ export interface AutopilotFlow {
 }
 
 export interface AutopilotConfig {
+  baselineFailures?: 'block' | 'report' | 'repair';
   evaluator: AutopilotEvaluatorConfig;
   flows: AutopilotFlow[];
 }
@@ -484,6 +485,19 @@ export function selectActiveAutopilotSteps(
   return active;
 }
 
+export function needsAutopilotJudge(steps: AutopilotStep[]): boolean {
+  return steps.some((step, index) => {
+    if (step.type !== 'skill') return false;
+    const previous = steps[index - 1];
+    if (previous?.type === 'code_review' && (previous.maxRounds ?? 1) > 1) return true;
+    const parts = step.skill.toLowerCase().split(/[-_.]/);
+    return (
+      !parts.includes('coverage') &&
+      !['test', 'tests', 'verify', 'verification', 'e2e'].includes(parts.at(-1) ?? '')
+    );
+  });
+}
+
 export function autopilotProviders(
   flow: AutopilotFlow,
   evaluator: ProviderKind,
@@ -495,7 +509,7 @@ export function autopilotProviders(
       providers.add(step.harness);
   }
   const needsEvaluator =
-    flow.steps.some((step) => step.type === 'skill') ||
+    needsAutopilotJudge(flow.steps) ||
     (recoveryAttempts > 0 &&
       flow.steps.some((step) => step.type === 'code_review' && step.autoFix !== false));
   if (needsEvaluator) providers.add(evaluator);
@@ -745,7 +759,16 @@ export function parseAutopilotSection(raw: unknown): AutopilotConfig | null {
   }
   const seenIds = new Set<string>();
   const flows = rawFlows.map((flow, index) => parseFlow(flow, index, seenIds));
-  return { evaluator, flows };
+  const baselineFailures = obj.baselineFailures;
+  if (baselineFailures === undefined) return { evaluator, flows };
+  if (
+    baselineFailures !== 'block' &&
+    baselineFailures !== 'report' &&
+    baselineFailures !== 'repair'
+  ) {
+    throw new AutopilotConfigError('autopilot.baselineFailures must be block, report or repair.');
+  }
+  return { evaluator, flows, baselineFailures };
 }
 
 export function validateAutopilotConfig(raw: unknown): AutopilotConfig {
@@ -825,6 +848,7 @@ function serializeFlow(flow: AutopilotFlow): Record<string, unknown> {
 function serializeAutopilot(config: AutopilotConfig): Record<string, unknown> {
   return {
     evaluator: { ...config.evaluator },
+    ...(config.baselineFailures && { baselineFailures: config.baselineFailures }),
     flows: config.flows.map(serializeFlow),
   };
 }

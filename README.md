@@ -357,7 +357,7 @@ Expand the review in the run view to inspect files, rules, editor chats and loca
 
 ### Repeat review after failed checks
 
-Set **Maximum review rounds** in the flow editor or add `maxRounds` to a `code_review` step. The limit includes the first round and defaults to 1. Use 2 or 3 to repeat the skill immediately before Code review, Code review itself and the skill immediately after it. Choose **Fix and commit** and use skills that are safe to repeat. Keep preparation, publishing and deployment outside those three steps. Repeating reviews cannot share a skill step.
+Set **Maximum review rounds** in the flow editor or add `maxRounds` to a `code_review` step. The limit includes the first round and defaults to 1. Use 2 or 3 to allow another review and verification after a repair. Choose **Fix and commit** and use skills that are safe to repeat. Keep preparation, publishing and deployment outside those three steps. Repeating reviews cannot share a skill step.
 
 ```yaml
 steps:
@@ -374,11 +374,13 @@ steps:
     skill: verify
 ```
 
-The first skill handles coverage and local repairs. The last skill tests the exact reviewed commit without editing it. Benri asks it to flag a confirmed branch failure with a final line of `BENRI_REVIEW_BRANCH_FAILURE <full SHA>`. The judge must independently confirm the failure is repairable without user input. The relay checks the branch, clean checkout and SHA before passing the diagnosis back to the repair skill. Later rounds review only the changes since the failed commit. Run verification against the full branch each time.
+The coverage skill checks the ticket against the tests. Verification runs on the reviewed commit. Benri reads [managed test results](docs/autopilot-and-code-rules.md#managed-test-steps) directly and returns all failures to the same agent. A repair commit repeats Code review and verification. A confirmed missing test or assertion also repeats coverage after the Judge checks the evidence.
+
+The default allows two automatic test repairs across review rounds. After both repairs, Benri records remaining test failures in Jobs, marks the step **SUCCESS** and continues, including to shipping. Choose **Off** or **1 attempt** to stop on outstanding failures. [Project settings for pre-existing failures](docs/autopilot-and-code-rules.md#pre-existing-failures) control how to handle confirmed unrelated problems.
 
 If you rebase after Code review, choose **Retry from Step … (Code review)** on the failed verification step. When the previous round’s commit is no longer an ancestor of the branch, Benri reviews the branch again from its configured base. Verification then runs on the new reviewed commit.
 
-Passing verification advances immediately. Missing evidence, ambiguous failures, infrastructure problems, cancellations and exhausted rounds stop the run. If the verifier and judge confirm a branch failure on the last round, **Repair & retry review** starts one more repair with the diagnosis and review history. Benri reviews the new diff and verifies the resulting commit. Another confirmed failure stops for your decision again.
+Passing verification advances immediately. Missing evidence, approval requests, cancellations and exhausted review rounds stop the run. If the verifier and judge confirm a coverage gap on the last round, **Repair & retry review** starts one more repair with the diagnosis and review history. Benri reviews the new diff and verifies the resulting commit. Another confirmed failure stops for your decision again.
 
 **Rerun checks only** tests the same commit again. A manual retry keeps the automatic round limit in place. `maxIterations` still limits edits per file within each round. The standalone Code review flow needs no repair or verification skills when using the default single round.
 

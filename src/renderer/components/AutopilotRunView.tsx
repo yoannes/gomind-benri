@@ -186,7 +186,8 @@ function passVerdictHeading(step: AutopilotStepRun): string {
   if (step.stepType === 'depend_on') {
     return step.state === 'bypassed' ? 'Wait skipped' : 'Dependency satisfied';
   }
-  if (step.recoveryAttempts === 2) return 'SUCCESS';
+  if (step.state === 'bypassed') return 'Step bypassed';
+  if (!step.evaluatorSessionId || step.recoveryAttempts === 2) return 'SUCCESS';
   return `Judge (${evaluatorLabel(step)}): PASS`;
 }
 
@@ -196,6 +197,7 @@ function failVerdictHeading(step: AutopilotStepRun): string {
   if (step.evaluatorSessionId && step.verdictReason) {
     return `Judge (${evaluatorLabel(step)}): ${step.needsInput ? 'NEEDS INPUT' : 'FAIL'}`;
   }
+  if (step.needsInput) return 'Needs input';
   const exitNote = step.exitCode !== null && step.exitCode !== 0 ? ` (exit ${step.exitCode})` : '';
   return `Step failed${exitNote}`;
 }
@@ -247,6 +249,12 @@ function RecoverySummaryNote({ step }: { step: AutopilotStepRun }) {
   return <span className="autopilot-chain-sub">Recovery: {step.recoverySummary}</span>;
 }
 
+function evaluationMessage(step: AutopilotStepRun) {
+  return step.evaluatorSessionId
+    ? `Judge (${evaluatorLabel(step)}) is analyzing the step output…`
+    : 'Checking the latest results…';
+}
+
 function StepVerdictBox({
   step,
   workingSessions,
@@ -266,7 +274,7 @@ function StepVerdictBox({
       </div>
     );
   }
-  if (step.stepType === 'code_review' && step.state === 'running' && step.waitSummary) {
+  if (step.state === 'running' && step.waitSummary) {
     return (
       <div role="status" className="autopilot-verdict-box info">
         {step.waitSummary}
@@ -284,7 +292,7 @@ function StepVerdictBox({
   if (step.state === 'evaluating') {
     return (
       <div className="autopilot-verdict-box info">
-        <span>Judge ({evaluatorLabel(step)}) is analyzing the step output…</span>
+        <span>{evaluationMessage(step)}</span>
       </div>
     );
   }

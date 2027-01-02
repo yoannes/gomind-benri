@@ -135,6 +135,7 @@ export function buildNextAutopilotConfig(params: {
     steps: params.steps,
   };
   return {
+    ...params.existingConfig,
     evaluator: projectEvaluator,
     flows: params.initialFlow
       ? prevFlows.map((item) => (item.id === flowId ? nextFlow : item))

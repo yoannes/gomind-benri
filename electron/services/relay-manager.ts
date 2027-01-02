@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AutopilotConfig,
   AutopilotEnvEntry,
   AutopilotEnvSnapshot,
   AutopilotEnvWriteEntry,
@@ -2442,6 +2443,8 @@ export class RelayManager {
     accounts: Partial<Record<ProviderKind, string>>;
     context?: string;
     steps: PlanStep[];
+    baselineFailures?: AutopilotConfig['baselineFailures'];
+    testAttempts?: number;
     review?: ReviewScope;
     recovery?: RecoveryPlan;
     taskId?: string;
@@ -2483,6 +2486,8 @@ export class RelayManager {
           accounts: params.accounts,
           context: params.context ?? '',
           steps: params.steps,
+          testAttempts: params.testAttempts,
+          baselineFailures: params.baselineFailures,
           review: params.review,
           recovery: params.recovery,
           taskId: params.taskId,

@@ -13,6 +13,7 @@ import {
   expandAutopilotArguments,
   hasTaskPlaceholders,
   isReviewLoopBrokenBySkip,
+  needsAutopilotJudge,
   selectActiveAutopilotSteps,
 } from '../../shared/autopilot';
 import { unresolvedDependencyNote } from '../../shared/task-status';
@@ -711,7 +712,7 @@ function startButtonLabel(
 function LaunchSequenceList({
   selectedFlow,
   skippedSet,
-  hasActiveSkills,
+  hasJudge,
   accountLabel,
   taskId,
   showPreWaitRow,
@@ -736,7 +737,7 @@ function LaunchSequenceList({
 }: {
   selectedFlow: AutopilotFlow;
   skippedSet: ReadonlySet<number>;
-  hasActiveSkills: boolean;
+  hasJudge: boolean;
   accountLabel: (provider: ProviderKind) => string;
   taskId: string | null;
   showPreWaitRow: boolean;
@@ -817,11 +818,11 @@ function LaunchSequenceList({
           />
         );
       })}
-      {hasActiveSkills && (
+      {hasJudge && (
         <div className="autopilot-invoke-step">
           <div className="autopilot-invoke-step-top">
             <ShieldCheck size={14} style={{ color: 'var(--accent-hover)' }} />
-            <strong>Judge after each skill step:</strong>
+            <strong>Judge for non-test skills and coverage gaps</strong>
             <ProviderIcon provider={evaluator.harness} />
             <span>{agentLabel(evaluator)}</span>
             <span className="autopilot-account-pill">{accountLabel(evaluator.harness)}</span>
@@ -1213,7 +1214,7 @@ export function AutopilotLaunchForm({
         <LaunchSequenceList
           selectedFlow={selectedFlow}
           skippedSet={skippedSet}
-          hasActiveSkills={activeFlowSteps.some((step) => step.type === 'skill')}
+          hasJudge={needsAutopilotJudge(activeFlowSteps)}
           accountLabel={accountLabel}
           taskId={taskId}
           showPreWaitRow={!hasExplicitDependOn && preWaitOpen}

@@ -1,6 +1,7 @@
 import { Loader2, RefreshCw, Save, Workflow, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  type AutopilotConfig,
   type AutopilotConfigSnapshot,
   type AutopilotEvaluatorConfig,
   type AutopilotFlow,
@@ -12,6 +13,7 @@ import {
 } from '../../shared/autopilot';
 import { readAutopilotChoice, rememberAutopilotChoice } from '../workspace-preferences';
 import { AutopilotAgentFields } from './AutopilotAgentFields';
+import { AutopilotCheckSettings } from './AutopilotCheckSettings';
 import { AutopilotEnvEditor } from './AutopilotEnvEditor';
 import { AutopilotFlowNav } from './AutopilotFlowNav';
 import { AutopilotStepEditor } from './AutopilotStepEditor';
@@ -196,46 +198,6 @@ function FlowFooter({
   );
 }
 
-function EvaluatorRecoveryField({
-  attempts,
-  busy,
-  onChange,
-}: {
-  attempts: number;
-  busy: boolean;
-  onChange: (attempts: number) => void;
-}) {
-  const id = useId();
-  return (
-    <div className="flow-agent">
-      <h4>Error recovery</h4>
-      <p className="field-hint">
-        Recovery checks the linked ticket and tries to fix issues within its scope. The Judge and
-        Jev still check the result.
-      </p>
-      <div className="field">
-        <label htmlFor={id}>Recovery attempts per step</label>
-        <select
-          id={id}
-          value={attempts}
-          disabled={busy}
-          onChange={(event) => onChange(Number(event.target.value))}
-        >
-          <option value={0}>Off — escalate immediately</option>
-          <option value={1}>1 attempt before escalating</option>
-          <option value={2}>2 attempts, then pass managed test failures</option>
-        </select>
-        {attempts === 2 && (
-          <p className="field-hint">
-            After two recovery attempts, Benri marks the step successful even if managed tests still
-            fail. The next step can start, including shipping.
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function AutopilotFlowDialog({
   projectId,
   choiceKey,
@@ -258,6 +220,7 @@ export function AutopilotFlowDialog({
     if (saved && saved.evaluator !== 'default') return { harness: saved.evaluator };
     return undefined;
   });
+  const [baseline, setBaseline] = useState<AutopilotConfig['baselineFailures']>();
   const [selected, setSelected] = useState(() => (steps.find(runsAgent) ?? steps[0]).key);
   const [issue, setIssue] = useState<FlowIssue | null>(null);
   const effectiveEvaluator = evaluator ?? existingConfig?.evaluator ?? { harness: 'claude' };
@@ -401,7 +364,7 @@ export function AutopilotFlowDialog({
       evaluator: hasEvaluatorTarget ? evaluator : initialFlow?.evaluator,
     });
     const save = onSave({
-      config: nextConfig,
+      config: baseline ? { ...nextConfig, baselineFailures: baseline } : nextConfig,
       target: saveTarget,
       expectedBenriHash: snapshot.benriHash,
       expectedRepoHash: snapshot.repoHash,
@@ -494,8 +457,8 @@ export function AutopilotFlowDialog({
               <>
                 <h3>Output evaluator</h3>
                 <p>
-                  The evaluator checks the result of each skill and can run bounded error recovery
-                  before the flow stops for you.
+                  The evaluator checks non-test skills and confirms missing coverage before a repeat
+                  review. Test results come directly from managed jobs.
                 </p>
                 <AutopilotAgentFields
                   label="Evaluator"
@@ -520,10 +483,15 @@ export function AutopilotFlowDialog({
                     clearError();
                   }}
                 />
-                <EvaluatorRecoveryField
-                  attempts={effectiveEvaluator.recoveryAttempts ?? 0}
+                <AutopilotCheckSettings
+                  attempts={effectiveEvaluator.recoveryAttempts}
+                  baseline={baseline ?? existingConfig?.baselineFailures ?? 'report'}
                   busy={busy}
-                  onChange={(recoveryAttempts) => {
+                  onBaseline={(policy) => {
+                    setBaseline(policy);
+                    clearError();
+                  }}
+                  onAttempts={(recoveryAttempts) => {
                     setEvaluator({ ...effectiveEvaluator, recoveryAttempts });
                     clearError();
                   }}

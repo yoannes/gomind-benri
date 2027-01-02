@@ -27,7 +27,7 @@ export function ReviewRoundField({
     description =
       limit === 1
         ? 'Choose more rounds to retry when verification finds a branch failure.'
-        : `On a branch failure, repeat ${before.skill || 'repair'} → Code review → ${after.skill || 'verification'}. Stop on success.`;
+        : `After a recovery commit, repeat Code review → ${after.skill || 'verification'}. Coverage skills repeat only for confirmed coverage gaps.`;
   }
   return (
     <div className="field autopilot-review-rounds">

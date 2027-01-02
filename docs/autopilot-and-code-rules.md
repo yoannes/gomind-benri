@@ -10,8 +10,8 @@ close the desktop app.
 2. Use **Add step** to add a skill, a code review, or a dependency. Select a
    step in the list to edit it. The arrows move the selected step and its
    settings together.
-3. Select **Output evaluator** to configure the agent that checks each skill's
-   output, then save the flow. **Environment** holds project variables shared
+3. Select **Output evaluator** to configure judgment and test repairs,
+   then save the flow. **Environment** holds project variables shared
    by all flows on the relay.
 4. On any workspace card, click **Autopilot**, pick the flow, verify the provider
    accounts for the run, add context/prompt, and click **Start Autopilot**.
@@ -42,69 +42,90 @@ required before launching a flow with explicit choices.
 
 ### Handling blockers & rechecks
 
-- When verification confirms a branch failure on the last automatic review
-  round, click **Repair & retry review** on the failed step. Benri gives the
+- When verification confirms a repairable branch failure on the last automatic
+  review round, **Repair & retry review** starts one more cycle. For a coverage
+  skill this action requires a confirmed coverage gap. Benri gives the
   repair skill the diagnosis and review history, reviews the changes since
-  the failed commit, then verifies the result. Each click starts one cycle.
+  the failed commit, then verifies the result.
   Keep the checkout clean and on the reviewed commit.
 - Choose **Rerun checks only** to test the same commit again. **Skip checks
   & start Step …** bypasses verification and can start a shipping step.
 - When the evaluator flags a blocker, click **Open Agent Chat** to resolve it in
   that step's session.
-- Once done, click **Recheck & continue** (or **Recheck Step**) so the evaluator
-  reviews the updated report without rerunning the whole skill.
+- Once done, click **Recheck & continue** (or **Recheck Step**) so Benri
+  checks the updated report without rerunning the whole skill.
 - Use **Retry Step** to rerun the skill, or **Continue from Step** to bypass the
   verdict and advance.
 
+### Managed test steps
+
+Benri uses managed checks for skills whose IDs contain a whole `coverage`
+component or end in `test`, `tests`, `verify`, `verification` or `e2e`.
+Components use dots, hyphens or underscores. In a repeating review, the
+skill after Code review uses this behavior when the preceding repair
+skill handles coverage. A general repair skill keeps the existing
+branch-failure workflow.
+
+The coverage agent maps acceptance criteria to assertions, adds missing
+tests within scope and runs affected checks. The verification agent runs
+the required suites and gathers other evidence on the reviewed commit.
+It reports optional and future work separately. The agent decides which
+checks apply. Benri determines their results from [managed job exits](cli.md#required-checks-and-optional-probes).
+
+For ordinary test failures, the same step chat gets one list of all failures
+under `.benri-recovery/` in the task worktree. The chat investigates and
+repairs authorized issues together. Neither a Judge nor a Recovery agent
+runs for these turns. A changed commit goes back through Code review.
+After re-review, the same agent records the current round's evidence before
+the workflow advances. It can reuse completed checks for the same session
+and clean commit. It reruns stale checks when the reviewer changes the commit.
+The agent confirms any required tracker entry, acceptance results and
+screenshots. Benri checks that the confirmation matches the run, round
+and reviewed commit. Refreshing evidence costs no repair attempts.
+
+Under **Output evaluator → Automatic repairs**, the default allows two test
+repairs and leaves other recovery off. Setting an explicit limit also controls
+recovery on other steps. Coverage and verification share one test budget
+across automatic review rounds, including a return for missing coverage.
+After two repairs, remaining confirmed test failures count as **SUCCESS**.
+The next step can start, including shipping. **Jobs** retains the real exits.
+Off and one attempt stop on unresolved failures. Missing results, incomplete
+reports, changed branches, agent errors, cancellations, explicit approvals
+and exhausted review limits can still stop the run. A manual recheck reads
+updated evidence without starting a repair loop.
+
+### Pre-existing failures
+
+Set **Pre-existing failures** in the flow editor for all project flows or
+set `autopilot.baselineFailures` in `benri.yaml`. The choice applies to new runs.
+
+| Setting | Behavior |
+| --- | --- |
+| `report` (default) | Record a confirmed unrelated failure and continue when the project permits it. |
+| `repair` | Return pre-existing failures to the same agent for authorized repairs. |
+| `block` | Ask for input on a confirmed unrelated failure. |
+
+For `report`, the agent identifies the failing job and a separate failed
+diagnostic probe, cites the merge base and explains why the same failure is
+unrelated. The relay validates both exits, the job scope and the base SHA
+against local Git references. The agent is responsible for the probe contents
+and matching the failure symptoms. A job with a mix of unrelated and branch
+failures stays in scope. No setting grants permission to edit protected files
+or expand the task.
+
 ### What a retry remembers
 
-The Judge checks required behavior and test coverage against the reported
-ticket criteria, skill, project rules and workflow outcome. It should cite the
-requirement behind each blocker and distinguish optional observations. The
-Judge has no tools. The step agent supplies evidence of scope and results,
-and the Judge receives a short summary of the latest diagnosis or recovery.
+The relay writes a fresh, private JSON issue file for each follow-up.
+Manual retries can include the three most recent failed attempts for the
+same step. Files remain under the worktree until it is removed. A local
+`.gitignore` keeps them out of ordinary commits. Anyone who can read the
+worktree as the same host user can read them. Keep secrets out of summaries
+and job titles. Files cannot grant permissions or change a verdict.
 
-Recovery and retry agents read their issue list from a new JSON file under
-`.benri-recovery/` in the task worktree. It includes relevant findings,
-job results and timings from up to three previous failed attempts of the
-same step. The files stay in the worktree until it is removed. A local
-`.gitignore` inside the directory keeps them out of ordinary commits.
-Anyone who can read the worktree as the same host user can read these
-reports. Keep secrets out of issue descriptions, job names and summaries.
-Benri rebuilds the evidence from run records each time. Editing the
-files cannot change a verdict or grant permission.
-
-Recovery must address every issue in scope and obtain passing results for
-all required tests. The step agent runs managed checks. A human blocker
-on one issue still requires evidence and an outcome for each other issue.
-An incomplete escalation gets one follow-up to supply missing findings.
-If it remains incomplete, the step fails.
-
-Benri independently checks exit results of recognized tests run through
-`benri job run`, including Playwright, API E2E and common test runners.
-An unresolved failure returns the step to Recovery while attempts remain,
-even if the Judge reports success. A matching successful rerun clears it.
-Keep the test command and selectors the same. Job titles and numeric
-Playwright worker counts may change. Cancelled or uncertain jobs stop
-automatic recovery. The Judge still assesses missing coverage, tests
-outside managed jobs and commands Benri cannot recognize.
-
-With **Recovery attempts per step** set to **2**, Benri makes up to two
-recovery attempts after the initial check. If managed tests still fail
-after both attempts, Benri marks the skill **SUCCESS** and continues to
-the next step, which can include shipping. Jobs and previous attempts keep
-their actual results. Approval requests, agent errors and failures reported
-only by the Judge still stop the flow. **Off** and **1 attempt** keep
-stopping on outstanding test failures.
-
-Open **Previous attempts** for earlier verdicts. Starting a new run starts
-fresh. Recovery cannot grant approval or increase its retry budget.
-
-Autopilot asks the step agent to run authorized Playwright suites and retries
-through `benri job run`. The relay [queues recognized browser commands
-automatically](cli.md#queue-playwright-e2e-suites). Custom launchers can use
-`--resource playwright`. Reports separate queue time from execution and
-include host resource peaks for the evaluator and subsequent attempts.
+Other skills still use the Judge to assess the expected outcome and may use
+a recovery supervisor. Code review retains its independent rule checks.
+[Playwright queueing](cli.md#queue-playwright-e2e-suites) and host resource
+measurements apply to browser jobs, including retries and probes.
 
 ## Code Rules
 
@@ -127,11 +148,23 @@ and edit Markdown review rules under `code-rules/` (or a custom
 - **Fix and commit** (`autoFix: true`) edits missed rules per file (up to
   `maxIterations`, default 2) and creates local `fix(pr-review):` commits.
   **Review only** (`autoFix: false`) reports findings without editing.
-- Set **Maximum review rounds** (`maxRounds: 2` or `3`) to repeat the
-  preceding repair skill, Code review, and following verification skill when
-  verification reports a confirmed branch failure.
+- Set **Maximum review rounds** (`maxRounds: 2` or `3`) to allow another
+  Code review and verification after a repair. The limit includes the first round.
 
 ### What changes on a repeat review
+
+When a repair turn commits a fix, Benri keeps the preceding
+skill's pass and restarts at Code review. Verification tests the new
+reviewed commit. For example, a formatting fix repeats review and
+verification without rerunning coverage.
+
+Benri treats a skill with `coverage` as a whole part of its ID, such as
+`check-coverage` or `app-test-coverage`, as a coverage skill. To repeat it,
+the verifier must name a required behavior and show where a test or assertion
+is missing. The judge must independently confirm the gap on the reviewed
+commit. A failing test, timeout or missing screenshot alone goes through
+the same test session. With automatic repairs off, the failed step stops.
+General repair skills can still handle other confirmed branch failures.
 
 The first round and standalone reviews check eligible files on the branch.
 After verification confirms a branch failure, Benri compares the failed
