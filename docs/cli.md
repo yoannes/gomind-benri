@@ -98,6 +98,84 @@ You can stop an individual job there. Standalone SSH jobs have no parent
 tab. Use the CLI to inspect or stop them. Shared activity shows which
 workspaces have running jobs.
 
+## Queue Playwright E2E suites
+
+`benri job run` automatically queues recognized browser E2E commands, including
+retries. The relay advertises `playwrightQueue` in `benri context --json`.
+Use a fresh request ID for each intended launch.
+
+```sh
+benri job run --title "Browser tests" -- bunx playwright test
+benri job run --title "Dashboard E2E" -- bash e2e/run.sh run --target dashboard
+benri job run --title "App tests" -- npm run test:e2e
+```
+
+The default is **one suite at a time** across projects, worktrees and members
+using the same relay host account. Jobs start in arrival order. Other host
+logins with independent home directories have separate queues. Each suite
+keeps its own Playwright worker settings.
+
+Benri reads the command arguments. It recognizes `playwright test` directly
+and through common package runners, `e2e run`, `e2e/run.sh run` and common
+package scripts such as `test:e2e` and `e2e:dashboard`. Full and mixed suites
+take a slot. Explicit API-only or relay-only targets, test listings, builds
+and unit tests run independently. Job titles have no effect.
+
+Benri does not inspect project files or intercept commands outside
+`benri job run`. For a custom script or complex shell command that hides
+the browser launcher, use `benri job run --title "Browser tests" --resource playwright -- ./custom-suite`.
+If a script launches its own Benri jobs, queue only the browser command
+inside it. A second reservation under a job holding a slot returns
+`nested_resource` to prevent deadlock.
+
+The job list shows queue position, the host limit and a **Stop** action.
+The CLI remains connected while waiting. The suite starts its own timers
+only after admission. Allow for queue time in any outer command deadline.
+Stopping a waiting job removes it without launching the command. The relay
+checks workspace identity and permissions again before launch. The host
+accepts up to 128 Playwright reservations including active suites, subject
+to each registry's existing job limit.
+
+### Set the host limit
+
+The relay host account can put an integer from 1 through 16 in
+`~/.local/share/benri/playwright/limit`. A missing file selects 1.
+Invalid settings block admission. To allow two concurrent suites, run
+the following as the host account in a trusted terminal.
+
+```sh
+dir="$HOME/.local/share/benri/playwright"
+mkdir -p -m 700 "$dir"
+printf '2\n' > "$dir/limit.new" && mv "$dir/limit.new" "$dir/limit"
+```
+
+Waiting jobs pick up changes automatically. Lowering the limit lets
+existing jobs finish before another suite starts.
+
+### Inspect saved resource logs
+
+Use `benri job list --json` or `benri job status "$job_id" --json` for the
+`playwright` summary. Compare `waitMs` with `runMs`, the number of suites
+active at arrival and admission, peak one-minute host load and online CPU
+count. Linux also reports peak CPU use, peak I/O wait and minimum available
+RAM in MiB. Unavailable readings are null. These are host-wide observations.
+Other processes can contribute to high load.
+
+The relay writes private JSON Lines on the project host at enqueue, start
+and completion, and about every 10 seconds while waiting or running.
+Queue samples are excluded from run peaks. The event records contain an
+opaque job ID, Unix time in seconds, numeric readings, queue details and
+outcome. They omit commands, titles, paths, identities and test output.
+
+- Personal projects use `~/.local/share/benri/playwright-logs/events.jsonl`.
+- Shared projects use `playwright-logs/events.jsonl` under each member's
+  project storage directory on the host.
+
+At 4 MiB the current file rotates to `previous.jsonl`, replacing the previous
+generation. The logs survive session deletion. Archive the files locally
+before rotation to retain a longer history. A write failure sets
+`logIncomplete` and preserves the command's exit status.
+
 ## Report progress
 
 Only the current step and its managed children can send updates.

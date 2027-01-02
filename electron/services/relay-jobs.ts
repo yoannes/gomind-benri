@@ -1,6 +1,7 @@
 import {
   type BenriJob,
   type JobStatus,
+  type PlaywrightReport,
   type StageProgress,
   validJobId,
 } from '../../src/shared/jobs';
@@ -19,6 +20,7 @@ function text(value: unknown, max: number): value is string {
 
 function status(value: unknown): value is JobStatus {
   return (
+    value === 'queued' ||
     value === 'running' ||
     value === 'stopping' ||
     value === 'succeeded' ||
@@ -26,6 +28,61 @@ function status(value: unknown): value is JobStatus {
     value === 'cancelled' ||
     value === 'interrupted'
   );
+}
+
+function optionalCount(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number | null {
+  return value === null || (number(value) && value <= max);
+}
+
+function playwrightReport(value: unknown): PlaywrightReport | undefined {
+  if (!value || typeof value !== 'object') return;
+  const {
+    position,
+    limit,
+    waitMs,
+    runMs,
+    cpuCount,
+    peakLoad1,
+    peakCpuPercent,
+    peakIoWaitPercent,
+    minAvailableMib,
+    logIncomplete,
+  } = value as Record<string, unknown>;
+  if (!number(limit) || limit < 1 || limit > 16 || !optionalCount(position, 128) || position === 0)
+    return;
+  if (!number(waitMs) || !optionalCount(runMs) || !optionalCount(cpuCount) || cpuCount === 0)
+    return;
+  if (
+    peakLoad1 !== null &&
+    (typeof peakLoad1 !== 'number' || !Number.isFinite(peakLoad1) || peakLoad1 < 0)
+  )
+    return;
+  if (
+    !optionalCount(peakCpuPercent, 100) ||
+    !optionalCount(peakIoWaitPercent, 100) ||
+    !optionalCount(minAvailableMib) ||
+    typeof logIncomplete !== 'boolean'
+  )
+    return;
+  return {
+    position,
+    limit,
+    waitMs,
+    runMs,
+    cpuCount,
+    peakLoad1,
+    peakCpuPercent,
+    peakIoWaitPercent,
+    minAvailableMib,
+    logIncomplete,
+  };
+}
+
+function validReport(state: JobStatus, raw: unknown, report?: PlaywrightReport) {
+  if (!report) return raw === undefined && state !== 'queued';
+  if (state === 'queued') return report.position !== null && report.runMs === null;
+  if (state === 'running') return report.position === null && report.runMs !== null;
+  return true;
 }
 
 function parseJob(item: unknown, session: string): BenriJob | null {
@@ -42,6 +99,7 @@ function parseJob(item: unknown, session: string): BenriJob | null {
     exitCode,
     signal,
     reason,
+    playwright: report,
   } = item as Record<string, unknown>;
   if (
     !validJobId(jobId) ||
@@ -51,6 +109,8 @@ function parseJob(item: unknown, session: string): BenriJob | null {
   )
     return null;
   if (!status(state) || !text(title, 120) || !title.trim() || !time(startedAt)) return null;
+  const playwright = playwrightReport(report);
+  if (!validReport(state, report, playwright)) return null;
   return {
     jobId,
     sessionId,
@@ -63,6 +123,7 @@ function parseJob(item: unknown, session: string): BenriJob | null {
     exitCode: number(exitCode) ? exitCode : null,
     signal: number(signal) ? signal : null,
     reason: text(reason, 160) ? reason : null,
+    playwright,
   };
 }
 

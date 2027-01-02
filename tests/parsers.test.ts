@@ -1263,6 +1263,59 @@ describe('managed jobs and Autopilot progress', () => {
     expect(relayJobs([job], session)?.[0]).not.toHaveProperty('internal');
   });
 
+  it('keeps queue positions and numeric host readings scoped to a valid job', () => {
+    const session = 'benri-agent-first';
+    const job = {
+      jobId: `benri-job-${'a'.repeat(32)}`,
+      sessionId: session,
+      title: 'Browser checks',
+      status: 'queued',
+      worktreePath: '/workspace',
+      startedAt: 1,
+    };
+    const playwright = {
+      position: 1,
+      limit: 2,
+      waitMs: 0,
+      runMs: null,
+      peakLoad1: null,
+      cpuCount: 16,
+      peakCpuPercent: null,
+      peakIoWaitPercent: null,
+      minAvailableMib: null,
+      logIncomplete: false,
+    };
+    const queued = { ...job, playwright: { ...playwright, extra: 'private' } };
+    expect(relayJobs([queued], session)?.[0]?.playwright).toEqual(playwright);
+    expect(relayJobs([queued], 'benri-agent-other')).toBeNull();
+    expect(relayJobs([job], session)).toBeNull();
+    const running = {
+      ...playwright,
+      position: null,
+      runMs: 5432,
+      waitMs: 456,
+      peakLoad1: 12.25,
+      peakCpuPercent: 96,
+      peakIoWaitPercent: 10,
+      minAvailableMib: 1024,
+    };
+    expect(
+      relayJobs([{ ...job, status: 'running', playwright: running }], session)?.[0]?.playwright
+    ).toEqual(running);
+    for (const patch of [
+      { position: 0 },
+      { position: 129 },
+      { limit: 0 },
+      { waitMs: -1 },
+      { runMs: 2 },
+      { peakCpuPercent: 101 },
+      { peakLoad1: Infinity },
+      { logIncomplete: 'true' },
+    ]) {
+      expect(relayJobs([{ ...job, playwright: { ...playwright, ...patch } }], session)).toBeNull();
+    }
+  });
+
   it('rejects malformed stage counts and unbounded snapshots', () => {
     const stage = {
       sequence: 1,

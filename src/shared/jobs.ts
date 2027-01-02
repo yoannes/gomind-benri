@@ -1,5 +1,18 @@
 export type JobStatus =
-  'running' | 'stopping' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+  'queued' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface PlaywrightReport {
+  position: number | null;
+  limit: number;
+  waitMs: number;
+  runMs: number | null;
+  cpuCount: number | null;
+  peakLoad1: number | null;
+  peakCpuPercent: number | null;
+  peakIoWaitPercent: number | null;
+  minAvailableMib: number | null;
+  logIncomplete: boolean;
+}
 
 export interface BenriJob {
   jobId: string;
@@ -13,6 +26,7 @@ export interface BenriJob {
   exitCode: number | null;
   signal: number | null;
   reason: string | null;
+  playwright?: PlaywrightReport;
 }
 
 export interface StageProgress {

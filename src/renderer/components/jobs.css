@@ -38,6 +38,12 @@
   flex: 1 1 8rem;
   color: var(--text-primary);
 }
+.benri-playwright-stats {
+  flex-basis: 100%;
+  padding-left: 23px;
+  text-wrap: balance;
+  font-variant-numeric: tabular-nums;
+}
 .benri-job time,
 .benri-stages time {
   color: var(--text-muted);

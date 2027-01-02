@@ -86,7 +86,7 @@ pub fn build_step_prompt(
         ));
     }
     prompt.push_str(
-        "\n\nAutopilot output requirements (follow the skill instructions above first):\n\
+        "\n\nWhen authorized to launch browser E2E, use `benri job run --title 'Browser E2E' -- <suite command>` for each suite and retry. Benri automatically queues playwright test, e2e/run.sh run and common test:e2e scripts. Use --resource playwright only for custom browser launchers. Keep existing Benri jobs, test scope and project worker settings. Never wrap a Benri job in another reservation. Wait for queued jobs to finish without launching duplicates.\n\nAutopilot output requirements (follow the skill instructions above first):\n\
          At the end of your final response, include a concise factual completion report covering:\n\
          - What was completed and changed\n\
          - Which checks/commands ran and their exact results (pass/fail/skipped)\n\

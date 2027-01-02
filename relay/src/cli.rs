@@ -5,6 +5,7 @@ mod args;
 mod context;
 mod endpoint;
 pub(crate) mod jobs;
+mod playwright;
 pub(crate) mod progress;
 mod supervisor;
 mod transport;
@@ -22,7 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
 
-pub const FEATURES: [&str; 3] = ["context", "jobs", "autopilotProgress"];
+pub const FEATURES: [&str; 4] = ["context", "jobs", "autopilotProgress", "playwrightQueue"];
 pub(crate) const DISPATCH: &str = "--cli-dispatch";
 type Result<T> = std::result::Result<T, Error>;
 
@@ -45,6 +46,8 @@ enum Error {
     Conflict,
     Duplicate,
     Busy,
+    InvalidLimit,
+    NestedResource,
     Storage,
     Unknown,
 }
@@ -87,6 +90,14 @@ impl Error {
                 "This request was already registered. Check benri job list before continuing.",
             ),
             Self::Busy => ("busy", "The active job or stage limit has been reached."),
+            Self::InvalidLimit => (
+                "invalid_playwright_limit",
+                "The host Playwright limit must be a whole number from 1 to 16.",
+            ),
+            Self::NestedResource => (
+                "nested_resource",
+                "An ancestor job already holds a Playwright slot. Run the suite through Benri only once.",
+            ),
             Self::Storage => ("storage", "Could not verify or update Benri state."),
             Self::Unknown => (
                 "unconfirmed",

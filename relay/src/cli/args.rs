@@ -12,7 +12,7 @@ pub const HELP: &str = "benri [--project ROOT] [--workspace PATH] COMMAND [--jso
   autopilot list
   autopilot status [RUN_ID]
   autopilot progress --stage NAME --completed N --total N [--message TEXT]
-  job run --title TITLE [--request-id ID] -- COMMAND [ARGS...]
+  job run --title TITLE [--request-id ID] [--resource playwright] -- COMMAND [ARGS...]
   job list [--run-id RUN_ID]
   job status JOB_ID | job status --request-id ID
   job stop JOB_ID
@@ -21,7 +21,8 @@ pub const HELP: &str = "benri [--project ROOT] [--workspace PATH] COMMAND [--jso
   workspace remove (--id ID | --branch BRANCH | --name NAME) [--delete-branch] [--force]
 
 In an agent or terminal the relay selects the workspace and Autopilot attempt.
-In SSH use a joined project. job run streams the command's output and exit code.";
+In SSH use a joined project. job run streams the command's output and exit code.
+Browser E2E jobs queue automatically. Use --resource playwright for custom launchers.";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +36,7 @@ pub struct Update {
 pub struct Launch {
     pub title: String,
     pub request_id: String,
+    pub playwright: bool,
     pub argv: Vec<String>,
 }
 
@@ -122,6 +124,11 @@ fn valid_request_id(id: &str) -> bool {
 
 fn launch(args: &mut Vec<String>, argv: Vec<String>) -> Result<Launch> {
     let title = required(args, "--title")?;
+    let explicit = match take(args, "--resource")?.as_deref() {
+        None => false,
+        Some("playwright") => true,
+        Some(_) => return Err(Error::Invalid),
+    };
     let request_id = take(args, "--request-id")?.unwrap_or_else(|| random_hex(16));
     if !args.is_empty()
         || !label(&title, 120)
@@ -135,6 +142,7 @@ fn launch(args: &mut Vec<String>, argv: Vec<String>) -> Result<Launch> {
     Ok(Launch {
         title,
         request_id,
+        playwright: explicit || super::playwright::browser_suite(&argv),
         argv,
     })
 }
@@ -322,6 +330,23 @@ mod tests {
     use super::*;
     fn request(s: &str) -> Result<Request> {
         parse(&s.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn browser_jobs_queue_by_default_and_custom_launchers_can_opt_in() {
+        let auto =
+            request("job run --title suite -- bunx playwright test --project chromium").unwrap();
+        assert!(matches!(auto.action, Action::Run(job) if job.playwright
+            && job.argv == ["bunx", "playwright", "test", "--project", "chromium"]));
+        let tagged = request("job run --title suite --resource playwright -- script").unwrap();
+        assert!(matches!(tagged.action, Action::Run(job) if job.playwright));
+        let normal = request("job run --title playwright -- cmd --resource playwright").unwrap();
+        assert!(
+            matches!(normal.action, Action::Run(job) if !job.playwright && job.argv.len() == 3)
+        );
+        for bad in ["", "other", "playwright --resource playwright"] {
+            assert!(request(&format!("job run --title x --resource {bad} -- cmd")).is_err());
+        }
     }
 
     #[test]

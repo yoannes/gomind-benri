@@ -2,23 +2,24 @@
 //! Other processes request cancellation in the member's registry. A locked
 //! file proves the supervisor is alive without trusting a PID from disk.
 mod desktop;
+mod lease;
 use super::{
     args::{valid_job_id, Launch},
     context::Scope,
+    playwright::{Monitor, Report},
     Error, Result,
 };
 use crate::protocol::{random_hex, sha256_hex, unix_ts_secs};
 use crate::sessions::{write_json_atomic, AgentAutopilotTag};
 pub(crate) use desktop::{busy, handle, subscribe};
+pub(super) use lease::Lease;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::TryLockError;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
 
 const MAX_ACTIVE: usize = 64;
 const HISTORY: usize = 256;
@@ -38,11 +39,13 @@ struct Job {
     exit_code: Option<i32>,
     signal: Option<i32>,
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    playwright: Option<Report>,
 }
 
 impl Job {
     fn active(&self) -> bool {
-        self.status == "running" || self.status == "stopping"
+        matches!(self.status.as_str(), "queued" | "running" | "stopping")
     }
     // A supervisor can observe the stop without reading the whole history
     // on every heartbeat. This file stays locked until the group is reaped.
@@ -186,7 +189,27 @@ impl Registry {
         self.save()
     }
 
-    fn reserve(&mut self, scope: &Scope, launch: &Launch) -> Result<Lease> {
+    fn check_resource_ancestors(&mut self, scope: &Scope) -> Result<()> {
+        // A child waiting on its own ancestor would deadlock a one-slot host.
+        let mut next = scope.parent_job.clone();
+        for _ in 0..MAX_ACTIVE {
+            let Some(id) = next else { return Ok(()) };
+            self.require_parent(scope, &id)?;
+            let parent = &self.get(&id)?.job;
+            if parent.playwright.is_some() {
+                return Err(Error::NestedResource);
+            }
+            next = parent.parent_job_id.clone();
+        }
+        Err(Error::Storage)
+    }
+
+    fn reserve(
+        &mut self,
+        scope: &Scope,
+        launch: &Launch,
+        monitor: Option<Monitor>,
+    ) -> Result<Lease> {
         scope.active_job()?;
         if let Some(id) = &scope.parent_job {
             self.require_parent(scope, id)?;
@@ -201,7 +224,12 @@ impl Registry {
             &launch.title,
             &launch.argv,
         ))?;
-        let digest = sha256_hex(&fingerprint);
+        // Preserve the pre-queue digest for existing untagged requests.
+        let digest = if launch.playwright {
+            sha256_hex(&[b"playwright:".as_slice(), &fingerprint].concat())
+        } else {
+            sha256_hex(&fingerprint)
+        };
         if let Some(existing) = self.records.iter().find(|r| r.request == request) {
             return Err(if existing.digest == digest {
                 Error::Duplicate
@@ -211,6 +239,9 @@ impl Registry {
         }
         if self.records.iter().filter(|r| r.job.active()).count() >= MAX_ACTIVE {
             return Err(Error::Busy);
+        }
+        if monitor.is_some() {
+            self.check_resource_ancestors(scope)?;
         }
         let file = root().join(&id);
         let lock = OpenOptions::new()
@@ -223,6 +254,7 @@ impl Registry {
             id: id.clone(),
             lock,
             file,
+            monitor,
         };
         let job = Job {
             job_id: id,
@@ -231,7 +263,13 @@ impl Registry {
             session_id: scope.session.clone(),
             parent_job_id: scope.parent_job.clone(),
             autopilot: scope.tag.clone(),
-            status: "running".into(),
+            status: if launch.playwright {
+                "queued"
+            } else {
+                "running"
+            }
+            .into(),
+            playwright: lease.monitor.as_ref().map(|m| m.report.clone()),
             started_at: unix_ts_secs(),
             finished_at: None,
             exit_code: None,
@@ -260,66 +298,6 @@ impl Registry {
             return Err(Error::Stale);
         }
         Ok(())
-    }
-}
-
-pub(super) struct Lease {
-    pub id: String,
-    lock: File,
-    file: PathBuf,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.file);
-    }
-}
-
-impl Lease {
-    pub fn reserve(scope: &Scope, launch: &Launch) -> Result<Self> {
-        Registry::open(&root())?.reserve(scope, launch)
-    }
-    pub fn running(&self, scope: &Scope) -> bool {
-        self.lock.metadata().is_ok_and(|m| m.len() == 0)
-            && scope
-                .parent_job
-                .as_ref()
-                .is_none_or(|id| alive(&root(), id).unwrap_or(false))
-    }
-
-    pub fn start(
-        &self,
-        scope: &Scope,
-        cmd: &mut std::process::Command,
-    ) -> Result<std::io::Result<std::process::Child>> {
-        // Always lock the run before the job registry, like stop and progress.
-        // A stop between reservation and spawn must prevent the launch.
-        let _run = scope.lock_run()?;
-        let mut reg = Registry::open(&root())?;
-        scope.active_job()?;
-        if let Some(parent) = &scope.parent_job {
-            reg.require_parent(scope, parent)?;
-        }
-        if reg.get(&self.id)?.job.status != "running" || !self.running(scope) {
-            return Err(Error::Stale);
-        }
-        Ok(cmd.spawn())
-    }
-
-    pub fn finish(&self, status: Option<ExitStatus>, cancel: Option<&str>) -> Result<()> {
-        let mut reg = Registry::open(&root())?;
-        let job = &mut reg.get(&self.id)?.job;
-        job.exit_code = status.and_then(|s| s.code());
-        job.signal = status.and_then(|s| s.signal());
-        let state = if cancel.is_some() || job.status == "stopping" {
-            "cancelled"
-        } else if status.is_some_and(|s| s.success()) {
-            "succeeded"
-        } else {
-            "failed"
-        };
-        job.finish(state, cancel);
-        reg.save()
     }
 }
 

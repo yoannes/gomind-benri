@@ -1,6 +1,8 @@
 use super::{args::Launch, context::Scope, endpoint, jobs::Lease, transport, Error, Result};
+use crate::autopilot::preflight::workspace_identity;
 use crate::shared::transport::{pump, read_bytes, BLOCK, ERR, OUT};
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -70,7 +72,7 @@ fn signal(child: &Child, sig: i32) {
 
 fn supervise(
     scope: &Scope,
-    lease: &Lease,
+    lease: &mut Lease,
     writer: &Mutex<UnixStream>,
     child: &mut Child,
 ) -> (Option<ExitStatus>, Option<&'static str>) {
@@ -84,6 +86,7 @@ fn supervise(
         if !lease.running(scope) {
             break Some("Stop requested or parent ended");
         }
+        lease.sample();
         match exited(child) {
             Ok(true) => break None,
             Ok(false) => thread::sleep(Duration::from_millis(120)),
@@ -111,7 +114,7 @@ fn stdin(mut socket: UnixStream, mut input: ChildStdin) -> io::Result<()> {
 
 fn stream(
     scope: &Scope,
-    lease: &Lease,
+    lease: &mut Lease,
     output: UnixStream,
     input_socket: UnixStream,
     mut child: Child,
@@ -121,6 +124,7 @@ fn stream(
     else {
         signal(&child, libc::SIGKILL);
         let _ = child.wait();
+        lease.finish(None, Some("Could not open job streams"))?;
         return Err(Error::Storage);
     };
     // This dispatcher owns just one foreground invocation. Its stdin reader
@@ -162,27 +166,98 @@ fn stream(
     Ok(u8::try_from(code).unwrap_or(125))
 }
 
-pub(super) fn run(socket: &mut UnixStream, scope: Scope, job: Launch) -> Result<u8> {
-    scope.check_job()?;
-    let mut cmd = command(&scope, &job)?;
-    let lease = Lease::reserve(&scope, &job)?;
+// Capture the workspace before publishing a queued job. A path can be reused
+// or checked out on another branch while a suite waits for capacity.
+struct Workspace {
+    dir: std::fs::File,
+    identity: Option<String>,
+}
+
+impl Workspace {
+    fn capture(scope: &Scope) -> Result<Self> {
+        Ok(Self {
+            dir: std::fs::File::open(&scope.workspace)?,
+            identity: workspace_identity(&scope.workspace),
+        })
+    }
+
+    fn recheck(&self, scope: &Scope) -> Result<()> {
+        scope.check_job()?;
+        let before = self.dir.metadata()?;
+        let after = std::fs::metadata(&scope.workspace)?;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino())
+            || self.identity != workspace_identity(&scope.workspace)
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
+// The CLI receives READY before a potentially long queue wait. Empty output
+// frames detect a lost caller without adding text to the child's output.
+fn wait_for_slot(socket: &mut UnixStream, scope: &Scope, lease: &mut Lease) -> Result<()> {
+    transport::ready(socket)?;
+    loop {
+        if !lease.running(scope) || crate::shared::transport::frame(socket, OUT, &[]).is_err() {
+            return Err(Error::Stale);
+        }
+        scope.active_job()?;
+        if lease.admitted()? {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn prepare(
+    socket: &mut UnixStream,
+    scope: &Scope,
+    job: &Launch,
+    lease: &mut Lease,
+    workspace: Option<Workspace>,
+) -> Result<(Command, endpoint::Endpoint)> {
+    if let Some(workspace) = workspace {
+        wait_for_slot(socket, scope, lease)?;
+        workspace.recheck(scope)?;
+    }
+    let mut cmd = command(scope, job)?;
     let mut child_scope = scope.clone();
     child_scope.parent_job = Some(lease.id.clone());
-    let _endpoint = endpoint::bind_job(&mut cmd, child_scope)?;
-    let mut cmd = match crate::sandbox::protect(cmd, Some(scope.workspace.as_ref())) {
-        Ok(cmd) => cmd,
-        Err(error) => {
-            lease.finish(None, Some(error))?;
-            return Err(Error::Sandbox);
-        }
-    };
+    let endpoint = endpoint::bind_job(&mut cmd, child_scope)?;
+    let mut cmd =
+        crate::sandbox::protect(cmd, Some(scope.workspace.as_ref())).map_err(|_| Error::Sandbox)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    if job.playwright {
+        crate::shared::transport::frame(socket, OUT, &[]).map_err(|_| Error::Stale)?;
+    } else {
+        transport::ready(socket)?;
+    }
+    Ok((cmd, endpoint))
+}
+
+pub(super) fn run(socket: &mut UnixStream, scope: Scope, job: Launch) -> Result<u8> {
+    scope.check_job()?;
     let output = socket.try_clone()?;
     let input = socket.try_clone()?;
-    transport::ready(socket)?;
+    let workspace = job
+        .playwright
+        .then(|| Workspace::capture(&scope))
+        .transpose()?;
+    let mut lease = Lease::reserve(&scope, &job)?;
+    let (mut cmd, _endpoint) = match prepare(socket, &scope, &job, &mut lease, workspace) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            lease.finish(None, Some(error.description().1))?;
+            if matches!(error, Error::Stale) && !lease.running(&scope) {
+                return Ok(130);
+            }
+            return Err(error);
+        }
+    };
     let result = match lease.start(&scope, &mut cmd) {
         Ok(result) => result,
         Err(error) => {
@@ -191,7 +266,7 @@ pub(super) fn run(socket: &mut UnixStream, scope: Scope, job: Launch) -> Result<
         }
     };
     match result {
-        Ok(child) => stream(&scope, &lease, output, input, child),
+        Ok(child) => stream(&scope, &mut lease, output, input, child),
         Err(e) => {
             lease.finish(None, None)?;
             crate::shared::transport::frame(socket, ERR, b"benri: Could not start command.\n")?;

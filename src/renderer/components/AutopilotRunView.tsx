@@ -1243,7 +1243,9 @@ export function AutopilotRunView({
               onClick={() => void handleStop()}
             >
               {actionBusy ? <Loader2 size={14} className="spin" /> : <Square size={13} />}
-              {run.steps.some((step) => step.jobs?.some((job) => job.status === 'running'))
+              {run.steps.some((step) =>
+                step.jobs?.some((job) => job.status === 'running' || job.status === 'queued')
+              )
                 ? 'Stop agents and jobs'
                 : 'Stop & Kill Agents'}
             </button>
