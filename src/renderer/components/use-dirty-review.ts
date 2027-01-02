@@ -4,8 +4,9 @@ import type { AgentInfo } from '../../shared/types';
 
 export const COMMIT_AND_PUSH_TITLE = '[Code review] Commit & push changes';
 
-export const COMMIT_AND_PUSH_PROMPT =
-  'Inspect the uncommitted changes in this workspace (`git status` and `git diff`), create logical commits for the valid changes on the current branch, and push changes to the remote branch. If the uncommitted changes are code-review fixes (left behind by an interrupted or partial Code review step), prefix each commit subject with `fix(pr-review): ` so downstream verification steps recognize them as review commits rather than uncovered feature changes. Do not commit secrets, environment files, or unrelated scratch files. Do not rewrite history, force-push, or push to main/master. If pushing fails because the remote branch diverged from a local rebase, do NOT merge the old remote branch back in — leave the clean local commits and report the status. Report the created commit SHAs and confirm `git status` is clean so Code review can be retried.';
+export const COMMIT_AND_PUSH_PROMPT = `Review the changes, create logical commits on the current branch and push them. If lint or formatting fails, fix the errors, rerun the checks and include the fixes in the push. Keep hooks enabled. Confirm the push succeeded and the checkout is clean before reporting success.
+
+Prefix code review fixes with \`fix(pr-review): \`. Exclude secrets, environment files and unrelated changes. Never rewrite history, force-push or push to main/master. If the remote has diverged, stop and report it without merging. Report the commit SHAs and any blockers.`;
 
 export function isDirtyReviewFailure(step: AutopilotStepRun): boolean {
   const text = `${step.verdictReason ?? ''} ${step.error ?? ''}`;

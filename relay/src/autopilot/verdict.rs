@@ -86,7 +86,8 @@ pub fn build_step_prompt(
         ));
     }
     prompt.push_str(
-        "\n\nAutopilot output requirements (follow the skill instructions above first):\n\
+        "\n\nIf this step requires a commit or push, fix any in-scope lint or formatting errors, rerun the checks with hooks enabled and confirm the requested operation succeeded before reporting success.\n\
+        \nAutopilot output requirements (follow the skill instructions above first):\n\
          At the end of your final response, include a concise factual completion report covering:\n\
          - What was completed and changed\n\
          - Which checks/commands ran and their exact results (pass/fail/skipped)\n\
