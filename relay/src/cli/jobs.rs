@@ -73,6 +73,10 @@ struct Record {
     digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     test_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tested_head: Option<String>,
+    #[serde(default)]
+    probe: bool,
     job: Job,
 }
 
@@ -227,6 +231,10 @@ impl Registry {
             &launch.title,
             &launch.argv,
         ))?;
+        let fingerprint = match launch.check {
+            Some(check) => serde_json::to_vec(&(check, fingerprint))?,
+            None => fingerprint,
+        };
         // Preserve the pre-queue digest for existing untagged requests.
         let digest = if launch.playwright {
             sha256_hex(&[b"playwright:".as_slice(), &fingerprint].concat())
@@ -246,6 +254,7 @@ impl Registry {
         if monitor.is_some() {
             self.check_resource_ancestors(scope)?;
         }
+        let test_key = test_results::key(scope, launch)?;
         let file = root().join(&id);
         let lock = OpenOptions::new()
             .write(true)
@@ -258,6 +267,8 @@ impl Registry {
             lock,
             file,
             monitor,
+            test_workspace: test_key.is_some().then(|| scope.workspace.clone()),
+            start_head: None,
         };
         let job = Job {
             job_id: id,
@@ -283,7 +294,9 @@ impl Registry {
             owner: scope.owner.clone(),
             request,
             digest,
-            test_key: test_results::key(scope, launch)?,
+            test_key,
+            probe: launch.check == Some(false),
+            tested_head: None,
             job,
         });
         while self.records.len() > HISTORY + MAX_ACTIVE {

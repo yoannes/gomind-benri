@@ -12,7 +12,7 @@ pub const HELP: &str = "benri [--project ROOT] [--workspace PATH] COMMAND [--jso
   autopilot list
   autopilot status [RUN_ID]
   autopilot progress --stage NAME --completed N --total N [--message TEXT]
-  job run --title TITLE [--request-id ID] [--resource playwright] -- COMMAND [ARGS...]
+  job run --title TITLE [--request-id ID] [--resource playwright] [--check | --probe] -- COMMAND [ARGS...]
   job list [--run-id RUN_ID]
   job status JOB_ID | job status --request-id ID
   job stop JOB_ID
@@ -37,6 +37,7 @@ pub struct Launch {
     pub title: String,
     pub request_id: String,
     pub playwright: bool,
+    pub check: Option<bool>,
     pub argv: Vec<String>,
 }
 
@@ -129,6 +130,12 @@ fn launch(args: &mut Vec<String>, argv: Vec<String>) -> Result<Launch> {
         Some("playwright") => true,
         Some(_) => return Err(Error::Invalid),
     };
+    let check = match (take_flag(args, "--check"), take_flag(args, "--probe")) {
+        (true, true) => return Err(Error::Invalid),
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    };
     let request_id = take(args, "--request-id")?.unwrap_or_else(|| random_hex(16));
     if !args.is_empty()
         || !label(&title, 120)
@@ -141,6 +148,7 @@ fn launch(args: &mut Vec<String>, argv: Vec<String>) -> Result<Launch> {
     }
     Ok(Launch {
         title,
+        check,
         request_id,
         playwright: explicit || super::playwright::browser_suite(&argv),
         argv,
@@ -347,6 +355,19 @@ mod tests {
         for bad in ["", "other", "playwright --resource playwright"] {
             assert!(request(&format!("job run --title x --resource {bad} -- cmd")).is_err());
         }
+    }
+
+    #[test]
+    fn explicit_checks_and_probes_are_mutually_exclusive_and_keep_browser_limits() {
+        let probe = request("job run --probe --title diag -- playwright test").unwrap();
+        assert!(
+            matches!(probe.action,Action::Run(job) if job.playwright && job.check==Some(false))
+        );
+        let check = request("job run --check --title required -- custom --probe").unwrap();
+        assert!(
+            matches!(check.action,Action::Run(job) if job.check==Some(true) && job.argv[1]=="--probe")
+        );
+        assert!(request("job run --check --probe --title ambiguous -- custom").is_err());
     }
 
     #[test]

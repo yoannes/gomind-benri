@@ -7,7 +7,10 @@ pub(super) fn key(scope: &Scope, launch: &Launch) -> Result<Option<String>> {
     let Some(tag) = scope.tag.as_ref().filter(|t| t.role == "step") else {
         return Ok(None);
     };
-    if !launch.playwright && !crate::cli::playwright::test_suite(&launch.argv) {
+    if !launch
+        .check
+        .unwrap_or_else(|| launch.playwright || crate::cli::playwright::test_suite(&launch.argv))
+    {
         return Ok(None);
     }
     let argv = suite_args(&launch.argv, launch.playwright);
@@ -31,6 +34,21 @@ fn suite_args(argv: &[String], playwright: bool) -> Vec<&str> {
         args.push(word);
     }
     args
+}
+
+// A result can be reused only on the same clean commit. A missing snapshot
+// still leaves a visible job, but cannot provide evidence for that commit.
+pub(super) fn clean_head(worktree: &str) -> Option<String> {
+    let git = |args: &[&str]| {
+        let mut command = vec!["-C", worktree];
+        command.extend(args);
+        let (code, text, _) = crate::protocol::run_cmd_limited("git", &command, 10, None, 256);
+        (code == 0).then_some(text)
+    };
+    if !git(&["status", "--porcelain=v1", "--untracked-files=all"])?.is_empty() {
+        return None;
+    }
+    Some(git(&["rev-parse", "--verify", "HEAD"])?.trim().to_owned())
 }
 
 impl Snapshot {

@@ -98,6 +98,22 @@ You can stop an individual job there. Standalone SSH jobs have no parent
 tab. Use the CLI to inspect or stop them. Shared activity shows which
 workspaces have running jobs.
 
+## Required checks and optional probes
+
+On managed test steps, Benri recognizes common test runners automatically.
+Use `--check` for required scripts, including wrappers, and `--probe` for
+optional diagnostics. Put either flag before the command separator.
+
+```sh
+benri job run --check --title "Required suite" -- ./scripts/run-suite
+benri job run --probe --title "Reproduce timeout" -- go test -run TestTimeout
+```
+
+Probes remain in Jobs and use the same browser queue. A probe cannot
+replace a required rerun. Rerun the same command and selectors. For
+browser jobs the numeric worker count may change. The relay compares
+the clean Git commit at launch and completion.
+
 ## Queue Playwright E2E suites
 
 `benri job run` automatically queues recognized browser E2E commands, including

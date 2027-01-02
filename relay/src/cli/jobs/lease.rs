@@ -10,6 +10,8 @@ pub(in crate::cli) struct Lease {
     pub(super) lock: File,
     pub(super) file: PathBuf,
     pub(super) monitor: Option<Monitor>,
+    pub(super) test_workspace: Option<String>,
+    pub(super) start_head: Option<String>,
 }
 
 impl Drop for Lease {
@@ -72,6 +74,11 @@ impl Lease {
         scope: &Scope,
         cmd: &mut std::process::Command,
     ) -> Result<std::io::Result<std::process::Child>> {
+        // Snapshot outside both locks, after waiting in the Playwright queue.
+        self.start_head = self
+            .test_workspace
+            .as_deref()
+            .and_then(super::test_results::clean_head);
         // Always lock the run before the job registry, like stop and progress.
         // A stop between reservation and spawn must prevent the launch.
         let _run = scope.lock_run()?;
@@ -101,8 +108,16 @@ impl Lease {
 
     pub fn finish(&mut self, status: Option<ExitStatus>, cancel: Option<&str>) -> Result<()> {
         let sample = self.monitor.as_mut().and_then(Monitor::finish);
+        let end_head = self
+            .test_workspace
+            .as_deref()
+            .and_then(super::test_results::clean_head);
         let mut reg = Registry::open(&root())?;
-        let job = &mut reg.get(&self.id)?.job;
+        let record = reg.get(&self.id)?;
+        if self.start_head == end_head {
+            record.tested_head = end_head;
+        }
+        let job = &mut record.job;
         job.exit_code = status.and_then(|s| s.code());
         job.signal = status.and_then(|s| s.signal());
         let state = if cancel.is_some() || job.status == "stopping" {
