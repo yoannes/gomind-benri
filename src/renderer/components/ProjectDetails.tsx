@@ -101,6 +101,22 @@ export function ProjectDetails({ settings }: SettingsProps) {
           )}
         </div>
         <ProjectSummary settings={settings} />
+        <label className="settings-toggle">
+          <span>
+            Suggested prompts
+            <span className="field-hint">
+              Press Tab to accept a follow-up in Codex or Claude chats. Each suggestion uses an
+              extra model request.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            aria-checked={settings.promptSuggestions}
+            checked={settings.promptSuggestions}
+            onChange={(event) => settings.setPromptSuggestions(event.target.checked)}
+          />
+        </label>
       </div>
       <SharedRelaySettings settings={settings} />
     </section>

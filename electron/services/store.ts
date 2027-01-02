@@ -165,6 +165,7 @@ function isProject(value: unknown): value is ProjectConfig {
     (p.connectionType === 'ssh' || p.connectionType === 'tailscale') &&
     (p.sharedRelay === undefined || (validSharedProfile(p.sharedRelay) && validSharedPath(p))) &&
     Number.isFinite(p.pollIntervalSec) &&
+    (p.promptSuggestions === undefined || typeof p.promptSuggestions === 'boolean') &&
     (p.sshPort === undefined || Number.isFinite(p.sshPort)) &&
     (p.useTailscaleSsh === undefined || typeof p.useTailscaleSsh === 'boolean') &&
     (p.gomind === undefined ||
@@ -245,6 +246,7 @@ function sanitizeInput(input: ProjectInput): ProjectInput {
       : undefined,
     workflowYaml: optional(input.workflowYaml),
     ...assignedAccounts(input),
+    ...(input.promptSuggestions === false && { promptSuggestions: false }),
     pollIntervalSec: poll,
   };
 }

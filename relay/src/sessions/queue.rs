@@ -16,6 +16,12 @@ use std::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct QueuedPrompt {
+    #[serde(
+        default,
+        rename = "promptSuggestions",
+        skip_serializing_if = "super::is_false"
+    )]
+    pub prompt_suggestions: bool,
     // Earlier workers wrote just text and ts. Those prompts still run in FIFO order.
     pub id: Option<String>,
     pub text: String,
@@ -71,6 +77,7 @@ impl<'a> Queue<'a> {
         text: String,
         images: Option<Images>,
         effort: Effort,
+        prompt_suggestions: bool,
         meta: &SessionMeta,
     ) -> Result<String, String> {
         if let Some(batch) = &images {
@@ -88,6 +95,7 @@ impl<'a> Queue<'a> {
         }
         let id = random_hex(16);
         let item = QueuedPrompt {
+            prompt_suggestions,
             id: Some(id.clone()),
             images,
             effort,

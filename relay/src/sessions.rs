@@ -3,6 +3,7 @@ mod images;
 pub(crate) mod mcp_login;
 mod queue;
 pub(crate) mod rate_limit;
+mod suggestions;
 mod transcript;
 use crate::accounts::{AccountManager, GomindMcpConfig, GOMIND_MCP_TOKEN_ENV};
 use crate::autopilot::model::ModelSettings;
@@ -1073,9 +1074,6 @@ fn configure_work_command(
                 "stream-json",
                 "--dangerously-skip-permissions",
             ]);
-            if spec.images.is_some() {
-                cmd.args(["--input-format", "stream-json"]);
-            }
             if let Some(ref sys) = spec.system_prompt {
                 if !sys.trim().is_empty() {
                     cmd.args(["--append-system-prompt", sys]);
@@ -1197,8 +1195,9 @@ fn agent_command(
     );
     let input = if !send_prompt_stdin {
         None
-    } else if let ("claude", Some(images)) = (spec.provider.as_str(), &spec.images) {
-        Some(images.claude_input(&effective_prompt(spec))?)
+    } else if spec.provider == "claude" && (spec.images.is_some() || suggestions::requested(meta)) {
+        cmd.args(["--input-format", "stream-json"]);
+        Some(suggestions::claude_input(spec, meta)?)
     } else {
         Some(effective_prompt(spec).into_bytes())
     };
@@ -1246,8 +1245,11 @@ fn record_agent_output(
     }
     let reader = BufReader::new(pipe);
     for line in reader.lines().map_while(Result::ok) {
-        append_raw_line(dir, "stdout", &line);
         let mut parsed = parse_agent_stream_line_stateful(provider, &line, &mut stream_state);
+        if parsed.control_event {
+            continue;
+        }
+        append_raw_line(dir, "stdout", &line);
         if provider == "antigravity" && parsed.emitted_system_text {
             if let Some(sid) = resume_id {
                 defer_missing_conversation(&mut stream_state, &mut parsed, sid);
@@ -1257,11 +1259,12 @@ fn record_agent_output(
             .chat
             .as_mut()
             .is_some_and(|chat| chat.update_context(&stream_state.context));
-        if let Some(sid) = parsed.session_id {
-            if meta.provider_session_id.as_deref() != Some(sid.as_str()) {
-                meta.provider_session_id = Some(sid);
-                meta_dirty = true;
-            }
+        if let Some(sid) = parsed
+            .session_id
+            .filter(|sid| meta.provider_session_id.as_ref() != Some(sid))
+        {
+            meta.provider_session_id = Some(sid);
+            meta_dirty = true;
         }
         stream_state.emitted_assistant |= parsed.emitted_assistant_text;
         stream_state.emitted_system |= parsed.emitted_system_text;
@@ -1404,7 +1407,7 @@ fn finish_turn(
             meta.last_prompt = Some(next.text.clone());
             spec.prompt = next.text;
             spec.images = next.images;
-            chat::ChatTurn::start(meta, next.effort, true);
+            chat::ChatTurn::start(meta, next.effort, true, next.prompt_suggestions);
             spec.resume_session_id.clone_from(&meta.provider_session_id);
             meta.turn_id = Some(random_hex(16));
             meta.updated_at = unix_ts_secs();
@@ -1415,6 +1418,7 @@ fn finish_turn(
 
     meta.state = if turn_ok { "done" } else { "exited" }.to_string();
     meta.exit_code = Some(exit_code);
+    suggestions::finish(meta, stream, &turn);
     meta.rate_limit = stream.claude_limit.take().and_then(|rejection| {
         (selected.is_none())
             .then(|| rate_limit::record(meta, turn, rejection, stream.used_tools, retried))
@@ -1487,6 +1491,18 @@ fn run_agent_worker(dir: &Path) {
     let Some((mut meta, mut spec, mut retried)) = load_agent_turn(dir) else {
         return;
     };
+    if spec.provider == "codex"
+        && spec.resume_session_id.is_some()
+        && !suggestions::wait_for_codex(dir)
+    {
+        record_worker_failure(
+            dir,
+            &mut meta,
+            "The previous Codex request is still closing.",
+            1,
+        );
+        return;
+    }
 
     let gomind_token = std::env::var(GOMIND_MCP_TOKEN_ENV)
         .ok()
@@ -2352,6 +2368,7 @@ pub(crate) fn list_agent_metas_for_worktree(worktree_path: &str) -> Vec<SessionM
 }
 
 pub struct AgentStart {
+    pub prompt_suggestions: bool,
     pub reasoning_effort: Option<Value>,
     pub owner_user_id: String,
     pub owner_user_name: Option<String>,
@@ -2388,13 +2405,14 @@ pub(crate) fn spawn_agent_session(
     accounts: &AccountManager,
     params: InternalAgentStart,
 ) -> Result<(String, SessionMeta), String> {
-    spawn_agent_with_effort(accounts, params, chat::Effort::default())
+    spawn_agent_with_effort(accounts, params, chat::Effort::default(), false)
 }
 
 fn spawn_agent_with_effort(
     accounts: &AccountManager,
     params: InternalAgentStart,
     effort: chat::Effort,
+    prompt_suggestions: bool,
 ) -> Result<(String, SessionMeta), String> {
     let InternalAgentStart {
         owner_user_id,
@@ -2469,6 +2487,10 @@ fn spawn_agent_with_effort(
         last_reply: None,
         chat: Some(chat::ChatTurn {
             effort,
+            prediction: suggestions::Prediction::requested(
+                prompt_suggestions && has_prompt,
+                Some(&provider),
+            ),
             ..Default::default()
         }),
         rate_limit: None,
@@ -2552,6 +2574,7 @@ pub fn handle_agent_start(accounts: Arc<AccountManager>, req_id: String, request
                     autopilot_env_repo: None,
                 },
                 effort,
+                request.prompt_suggestions,
             )?;
             Ok(json!({ "sessionId": session_id, "meta": meta }))
         };
@@ -2773,6 +2796,7 @@ fn try_missing_resume_handoff(
 }
 
 pub struct AgentSend {
+    pub prompt_suggestions: bool,
     pub reasoning_effort: Option<Value>,
     pub effort_from_default: Option<Value>,
     pub images: Option<Value>,
@@ -2881,6 +2905,7 @@ pub(crate) fn continue_agent_session(
         &mut meta,
         chat::Effort::default(),
         spec.resume_session_id.is_some(),
+        false,
     );
     clear_auto_recheck(&dir);
     launch_agent_turn(&dir, &mut meta, &spec, text, None)
@@ -2888,6 +2913,7 @@ pub(crate) fn continue_agent_session(
 
 pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request: AgentSend) {
     let AgentSend {
+        prompt_suggestions,
         reasoning_effort,
         effort_from_default,
         images,
@@ -2943,7 +2969,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                     meta.provider.as_deref().unwrap_or_default(),
                 );
                 let batch = images::Images::parse(images, &meta, &account)?;
-                let id = queue.push(text, batch, effort, &meta)?;
+                let id = queue.push(text, batch, effort, prompt_suggestions, &meta)?;
                 persist_auto_recheck(&dir, recheck_spec.as_ref())?;
                 // A detached worker from before the update cannot echo IDs.
                 if meta.turn_id.is_none() {
@@ -3006,7 +3032,12 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                 autopilot_env_repo: meta.autopilot_env_repo.clone(),
             };
 
-            chat::ChatTurn::start(&mut meta, effort, spec.resume_session_id.is_some());
+            chat::ChatTurn::start(
+                &mut meta,
+                effort,
+                spec.resume_session_id.is_some(),
+                prompt_suggestions,
+            );
             meta.gomind_mcp_url = resolved_gomind_url;
             launch_agent_turn(
                 &dir,
@@ -3442,6 +3473,8 @@ pub fn start_benri_agent_sub(
     session_id: String,
     caller_owner_user_id: String,
     stop: Arc<AtomicBool>,
+    prompt_suggestions: bool,
+    accounts: Arc<AccountManager>,
 ) {
     thread::spawn(move || {
         let dir = match session_dir_for(&session_id) {
@@ -3462,6 +3495,12 @@ pub fn start_benri_agent_sub(
                 }));
                 return;
             };
+            if meta.id != session_id || meta.kind != "agent" {
+                send(
+                    &json!({ "type": "agent_error", "subId": sub_id, "error": "Invalid agent session." }),
+                );
+                return;
+            }
             let entries = read_agent_entries(&dir);
             let read_only = is_session_read_only_for(&meta, &caller_owner_user_id);
             let turn = if read_only {
@@ -3470,9 +3509,19 @@ pub fn start_benri_agent_sub(
                 queue::steerable_turn(&meta)
             };
             let auto_recheck = !read_only && is_auto_recheck_armed(&dir, &meta);
+            let chat = (!read_only).then(|| {
+                suggestions::snapshot(
+                    &dir,
+                    &meta,
+                    &caller_owner_user_id,
+                    prompt_suggestions,
+                    &accounts,
+                    &stop,
+                )
+            });
             let payload = json!({
                 "turnId": turn,
-                "chat": if read_only { None } else { meta.chat.as_ref() },
+                "chat": chat,
                 "rateLimit": rate_limit::snapshot(&meta, read_only),
                 "state": meta.state,
                 "providerSessionId": meta.provider_session_id,

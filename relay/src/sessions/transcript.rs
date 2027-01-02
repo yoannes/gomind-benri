@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct ParsedStreamChunk {
+    pub(super) control_event: bool,
     pub(super) session_id: Option<String>,
     pub(super) events: Vec<TranscriptLogEvent>,
     pub(super) emitted_assistant_text: bool,
@@ -16,6 +17,8 @@ pub(super) struct ParsedStreamChunk {
 }
 
 pub(super) struct StreamParserState {
+    pub(super) suggestion: Option<String>,
+    pub(super) codex_completed: bool,
     pub(super) context: super::chat::Context,
     turn_id: u64,
     pub(super) emitted_assistant: bool,
@@ -37,6 +40,8 @@ pub(super) struct StreamParserState {
 impl StreamParserState {
     pub(super) fn new(turn_id: u64) -> Self {
         Self {
+            suggestion: None,
+            codex_completed: false,
             context: Default::default(),
             turn_id,
             emitted_assistant: false,
@@ -206,6 +211,18 @@ pub(super) fn parse_agent_stream_line_stateful(
         return out;
     };
 
+    if provider == "claude"
+        && matches!(
+            v["type"].as_str(),
+            Some("prompt_suggestion" | "control_response")
+        )
+    {
+        out.control_event = true;
+        if v["type"] == "prompt_suggestion" && v["parent_tool_use_id"].is_null() {
+            state.suggestion = super::suggestions::text(&v["suggestion"]);
+        }
+        return out;
+    }
     state.context.update(provider, &v);
     out.session_id = state.session_id(provider, &v);
 
@@ -229,6 +246,9 @@ pub(super) fn parse_agent_stream_line_stateful(
                 | "item.completed"
         )
     {
+        if ev_type == "turn.completed" {
+            state.codex_completed = true;
+        }
         parse_codex_event(&mut out, &v, ev_type, now);
         return out;
     }

@@ -331,6 +331,7 @@ export function useProjectSettings({
       // Only the Benri draft is stored. An empty draft keeps using the repository file.
       workflowYaml: workflowYaml.trim() || undefined,
       ...accountFields(),
+      promptSuggestions: fields.promptSuggestions,
       pollIntervalSec: fields.pollIntervalSec,
     };
   };
@@ -350,7 +351,7 @@ export function useProjectSettings({
     github: '',
     target: JSON.stringify(connection),
     server: JSON.stringify(server),
-    project: JSON.stringify([name, pollIntervalText, sharedRelay]),
+    project: JSON.stringify([name, pollIntervalText, sharedRelay, fields.promptSuggestions]),
     workspaces: repositoryPath,
     providers: JSON.stringify(PROVIDER_KINDS.map((provider) => assigned[provider].id)),
     workflow: workflowYaml,

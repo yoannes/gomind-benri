@@ -254,31 +254,45 @@ pub(crate) fn codex_request(
 
 fn read_codex_request(
     mut input: impl Write,
-    output: impl BufRead,
+    mut output: impl BufRead,
     method: &str,
     params: Option<Value>,
 ) -> Option<Value> {
-    let init = json!({
-        "id": 1, "method": "initialize",
-        "params": {"clientInfo": {"name":"benri", "version": env!("CARGO_PKG_VERSION")}}
-    });
-    writeln!(input, "{}", init).ok()?;
+    initialize_codex(&mut input, &mut output, false)?;
+    codex_rpc(&mut input, &mut output, 2, method, params)
+}
+
+pub(crate) fn initialize_codex(
+    input: &mut dyn Write,
+    output: &mut dyn BufRead,
+    experimental: bool,
+) -> Option<()> {
+    let mut params = json!({"clientInfo": {"name":"benri", "version": env!("CARGO_PKG_VERSION")}});
+    if experimental {
+        params["capabilities"] = json!({"experimentalApi": true});
+    }
+    codex_rpc(input, output, 1, "initialize", Some(params))?;
+    writeln!(input, "{}", json!({"method":"initialized"})).ok()
+}
+
+pub(crate) fn codex_rpc(
+    input: &mut dyn Write,
+    output: &mut dyn BufRead,
+    id: u64,
+    method: &str,
+    params: Option<Value>,
+) -> Option<Value> {
+    let mut request = json!({"id":id,"method":method});
+    if let Some(params) = params {
+        request["params"] = params;
+    }
+    writeln!(input, "{request}").ok()?;
     for line in output.lines().map_while(Result::ok) {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        match msg["id"].as_u64() {
-            Some(1) => {
-                msg.get("result")?;
-                writeln!(input, "{}", json!({"method":"initialized"})).ok()?;
-                let mut read = json!({"id":2, "method":method});
-                if let Some(params) = &params {
-                    read["params"] = params.clone();
-                }
-                writeln!(input, "{}", read).ok()?;
-            }
-            Some(2) => return msg.get("result").cloned(),
-            _ => continue,
+        if msg["id"].as_u64() == Some(id) && msg.get("method").is_none() {
+            return Some(msg.get_mut("result")?.take());
         }
     }
     None

@@ -24,6 +24,7 @@ interface Props {
   value: string;
   doc?: JSONContent;
   placeholder: string;
+  suggestion?: string;
   ariaLabel: string;
   readOnly: boolean;
   onChange: (text: string, doc: JSONContent) => void;
@@ -74,12 +75,19 @@ function focusEditor(editor: Editor, options?: FocusOptions): boolean {
   return true;
 }
 
-function editorAttributes(ariaLabel: string, readOnly: boolean): Record<string, string> {
+function editorAttributes(
+  ariaLabel: string,
+  readOnly: boolean,
+  suggestion?: string
+): Record<string, string> {
   return {
     class: 'chat-editor-content',
     role: 'textbox',
     'aria-multiline': 'true',
     'aria-label': ariaLabel,
+    ...(suggestion && {
+      'aria-description': `Suggested prompt. ${suggestion} Press Tab to accept.`,
+    }),
     ...(readOnly ? { 'aria-readonly': 'true' } : {}),
   };
 }
@@ -146,14 +154,51 @@ function submitFromKey(event: KeyboardEvent, onSubmit: () => void): boolean {
   return true;
 }
 
+// The Markdown serializer omits whitespace and empty paragraphs. Those still
+// count as edits, so only offer a prediction in the initial empty paragraph.
+function emptyDocument(doc?: JSONContent) {
+  if (!doc) return true;
+  const first = doc.content?.[0];
+  return doc.content?.length === 1 && first?.type === 'paragraph' && !first.content?.length;
+}
+
+function acceptSuggestion(view: EditorView, suggestion: string | undefined) {
+  const { doc, tr } = view.state;
+  if (
+    !suggestion ||
+    !view.editable ||
+    view.composing ||
+    doc.childCount !== 1 ||
+    doc.firstChild?.type.name !== 'paragraph' ||
+    doc.firstChild.content.size !== 0
+  )
+    return false;
+  view.focus();
+  view.dispatch(tr.insertText(suggestion, 1).scrollIntoView());
+  return true;
+}
+
+function suggestionKey(event: KeyboardEvent) {
+  return (
+    (event.key === 'Tab' || event.key === 'ArrowRight') &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.repeat
+  );
+}
+
 function handleEditorKeyDown(
   view: EditorView,
   event: KeyboardEvent,
   editor: Editor | null,
+  suggestion: string | undefined,
   onSubmit: () => void
 ): boolean {
-  if (event.key !== 'Enter' || event.altKey) return false;
+  if (event.altKey) return false;
   if (event.isComposing || event.keyCode === 229 || view.composing) return false;
+  if (suggestionKey(event)) return acceptSuggestion(view, suggestion);
+  if (event.key !== 'Enter') return false;
   if (event.metaKey || event.ctrlKey) return submitFromKey(event, onSubmit);
   const active = liveEditor(editor);
   if (event.shiftKey) {
@@ -183,12 +228,16 @@ export function ChatComposerEditor({
   value,
   doc,
   placeholder,
+  suggestion: predicted,
   ariaLabel,
   readOnly,
   onChange,
   onSubmit,
   onPreviewImage,
 }: Props) {
+  const suggestion = emptyDocument(doc) ? predicted : undefined;
+  const suggestionRef = useRef(suggestion);
+  suggestionRef.current = suggestion;
   const placeholderRef = useRef(placeholder);
   placeholderRef.current = placeholder;
   const onChangeRef = useRef(onChange);
@@ -225,7 +274,7 @@ export function ChatComposerEditor({
       // Avoid Tiptap's render-phase 1ms destroy timer racing ahead of mount effects.
       immediatelyRender: false,
       editorProps: {
-        attributes: editorAttributes(ariaLabel, readOnly),
+        attributes: editorAttributes(ariaLabel, readOnly, suggestion),
         handleClickOn: (view, _pos, node, nodePos) => {
           if (node.type.name !== 'chatImage') return false;
           const cursor = TextSelection.create(view.state.doc, nodePos + node.nodeSize);
@@ -234,7 +283,9 @@ export function ChatComposerEditor({
           return true;
         },
         handleKeyDown: (view, event) =>
-          handleEditorKeyDown(view, event, editorRef.current, () => onSubmitRef.current()),
+          handleEditorKeyDown(view, event, editorRef.current, suggestionRef.current, () =>
+            onSubmitRef.current()
+          ),
       },
       onUpdate: ({ editor: current }) => {
         const nextDoc = current.getJSON();
@@ -287,10 +338,10 @@ export function ChatComposerEditor({
       editable: !readOnly,
       editorProps: {
         ...active.options.editorProps,
-        attributes: editorAttributes(ariaLabel, readOnly),
+        attributes: editorAttributes(ariaLabel, readOnly, suggestion),
       },
     });
-  }, [editor, readOnly, ariaLabel]);
+  }, [editor, readOnly, ariaLabel, suggestion]);
 
   useEffect(() => {
     const active = liveEditor(editor);
@@ -333,5 +384,25 @@ export function ChatComposerEditor({
     );
   }
 
-  return <EditorContent editor={activeEditor} className="chat-editor" />;
+  return (
+    <div className="chat-editor">
+      <EditorContent editor={activeEditor} />
+      {suggestion && (
+        <div className="chat-suggestion">
+          {suggestion}{' '}
+          <button
+            type="button"
+            tabIndex={-1}
+            className="chat-suggestion-key"
+            title="Accept suggestion"
+            aria-label="Accept suggestion"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => acceptSuggestion(activeEditor.view, suggestion)}
+          >
+            <kbd>Tab</kbd>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

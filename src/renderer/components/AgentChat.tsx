@@ -354,6 +354,19 @@ export function AgentChat({
   };
 
   function renderComposer() {
+    const suggestion =
+      connected &&
+      state === 'done' &&
+      !queue &&
+      !turn.busy &&
+      !draft.outgoing.length &&
+      !sending &&
+      attachments.ready &&
+      !draft.error &&
+      !draft.text &&
+      !images.length
+        ? chat?.promptSuggestion
+        : undefined;
     const composerError = attachments.error || draft.error || voiceError;
     const showSignIn = Boolean(providerKind && needsAccountSignIn(draft.error));
     return (
@@ -381,6 +394,7 @@ export function AgentChat({
           doc={draft.doc}
           ariaLabel={`Message ${name}`}
           placeholder={waiting ? 'Queue a follow-up…' : `Message ${name}…`}
+          suggestion={suggestion}
           readOnly={!!draft.sending}
           onPreviewImage={attachments.openPreview}
           onChange={(text, doc) => {

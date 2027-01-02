@@ -546,7 +546,13 @@ function tokenCount(value: unknown) {
     : undefined;
 }
 
-function chatStats({ chat, provider, readOnly }: Message): AgentChatStats | null {
+function suggestedPrompt(value: unknown) {
+  if (typeof value !== 'string' || value.length > 1000 || /\p{Cc}/u.test(value)) return;
+  const text = value.trim();
+  if (text && text !== 'NO_PREDICTION') return text;
+}
+
+function chatStats({ chat, provider, readOnly, state }: Message): AgentChatStats | null {
   if (
     readOnly ||
     !isAutopilotHarness(provider) ||
@@ -556,7 +562,12 @@ function chatStats({ chat, provider, readOnly }: Message): AgentChatStats | null
   )
     return null;
   const fields = chat as Message;
+  const suggestion =
+    state === 'done' && (provider === 'codex' || provider === 'claude')
+      ? suggestedPrompt(fields.promptSuggestion)
+      : undefined;
   return {
+    ...(suggestion && { promptSuggestion: suggestion }),
     ...relayModelSettings(fields, provider),
     ...(fields.effortFromDefault === true && { effortFromDefault: true }),
     usedTokens: tokenCount(fields.usedTokens),

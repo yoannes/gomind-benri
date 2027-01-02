@@ -94,6 +94,26 @@ describe('Agent activity in the transcript', () => {
 });
 
 describe('Benri chat context', () => {
+  it('only exposes a bounded suggestion on completed, writable native chats', () => {
+    function parse(value: unknown, fields: Record<string, unknown> = {}) {
+      return relayStreamEvent({
+        type: 'benri_agent_state',
+        provider: 'codex',
+        state: 'done',
+        chat: { promptSuggestion: value },
+        ...fields,
+      })?.chat?.promptSuggestion;
+    }
+    expect(parse(' next step ')).toBe('next step');
+    expect(parse('run tests', { provider: 'claude' })).toBe('run tests');
+    expect(parse('private', { readOnly: true })).toBeUndefined();
+    expect(parse('stale', { state: 'working' })).toBeUndefined();
+    expect(parse('unknown', { provider: 'grok' })).toBeUndefined();
+    for (const invalid of ['NO_PREDICTION', ' ', 'two\nlines', 'x'.repeat(1001), {}]) {
+      expect(parse(invalid)).toBeUndefined();
+    }
+  });
+
   it('limits chat metadata to valid provider settings and bounded token counts', () => {
     const event = {
       type: 'benri_agent_state',

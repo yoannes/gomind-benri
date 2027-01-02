@@ -522,6 +522,8 @@ export interface ProjectConfig {
   /** Optional Benri-exclusive Antigravity account ID stored on the relay server */
   antigravityAccountId?: string;
   antigravityAccountLabel?: string;
+  /** Enabled by default for interactive Codex and Claude chats. */
+  promptSuggestions?: boolean;
   /** Polling interval in seconds (default DEFAULT_POLL_INTERVAL_SEC) */
   pollIntervalSec: number;
   createdAt: string;
@@ -871,6 +873,7 @@ export interface AgentQuestion {
 }
 
 export interface AgentChatStats {
+  promptSuggestion?: string;
   model?: string;
   reasoningEffort?: ReasoningEffort;
   effortFromDefault?: boolean;

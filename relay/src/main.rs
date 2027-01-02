@@ -114,6 +114,7 @@ fn dispatch_agent_start(accounts: &Arc<AccountManager>, msg: &Value) {
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned);
     let request = sessions::AgentStart {
+        prompt_suggestions: msg["promptSuggestions"] == true,
         reasoning_effort: msg.get("reasoningEffort").cloned(),
         owner_user_id: str_field(msg, "ownerUserId"),
         owner_user_name: sessions::sanitize_user_name(
@@ -171,6 +172,7 @@ fn dispatch_agent_send(accounts: &Arc<AccountManager>, msg: &Value) {
         Arc::clone(accounts),
         req_id,
         sessions::AgentSend {
+            prompt_suggestions: msg["promptSuggestions"] == true,
             reasoning_effort: msg.get("reasoningEffort").cloned(),
             effort_from_default: msg.get("effortFromDefault").cloned(),
             images: msg.get("images").cloned(),
@@ -612,7 +614,14 @@ fn run(mcp_only: bool) {
                     owner_user_id.clone(),
                     Arc::clone(&stop),
                 );
-                start_benri_agent_sub(sub_id, session_id, owner_user_id, stop);
+                start_benri_agent_sub(
+                    sub_id,
+                    session_id,
+                    owner_user_id,
+                    stop,
+                    msg["promptSuggestions"] == true,
+                    Arc::clone(&accounts),
+                );
             }
             "unsubscribe" => {
                 let sub_id = msg.get("subId").and_then(|v| v.as_str()).unwrap_or("");

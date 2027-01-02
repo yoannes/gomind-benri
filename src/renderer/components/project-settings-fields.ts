@@ -19,6 +19,7 @@ export function useProjectFields(initial: ProjectConfig | null, draft?: ProjectS
   const [pollIntervalText, setPollIntervalText] = useState(
     String(initial?.pollIntervalSec ?? DEFAULT_POLL_INTERVAL_SEC)
   );
+  const [promptSuggestions, setPromptSuggestions] = useState(initial?.promptSuggestions !== false);
 
   return {
     name: name.value,
@@ -29,6 +30,8 @@ export function useProjectFields(initial: ProjectConfig | null, draft?: ProjectS
     ...parsePollInterval(pollIntervalText),
     pollIntervalText,
     setPollIntervalText,
+    promptSuggestions,
+    setPromptSuggestions,
     repositoryPath,
     setRepositoryPath,
   };

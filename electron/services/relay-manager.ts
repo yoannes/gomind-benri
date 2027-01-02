@@ -1994,6 +1994,7 @@ export class RelayManager {
       const res = await relay.callRpc<{ sessionId: string }>(
         {
           type: 'benri_agent_start',
+          promptSuggestions: relay.getProject().promptSuggestions !== false,
           reasoningEffort: params.reasoningEffort,
           ownerUserId,
           ownerUserName,
@@ -2111,6 +2112,7 @@ export class RelayManager {
       }>(
         {
           type: 'benri_agent_send',
+          promptSuggestions: project.promptSuggestions !== false,
           ownerUserId,
           sessionId,
           text,
@@ -2770,6 +2772,7 @@ export class RelayManager {
     } else {
       relay.subscribeRemote(subId, {
         type: 'subscribe_agent',
+        promptSuggestions: project.promptSuggestions !== false,
         subId,
         sessionId: req.sessionId,
         ownerUserId,

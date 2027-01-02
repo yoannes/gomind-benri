@@ -230,6 +230,19 @@ pub(crate) fn cli_json_request(
     timeout: Duration,
     exchange: impl FnOnce(&mut dyn Write, &mut dyn io::BufRead) -> Option<Value> + Send + 'static,
 ) -> Option<Value> {
+    cli_json_request_until(cmd, env, timeout, || false, exchange)
+}
+
+pub(crate) fn cli_json_request_until(
+    cmd: &mut Command,
+    env: &HashMap<String, Option<String>>,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    exchange: impl FnOnce(&mut dyn Write, &mut dyn io::BufRead) -> Option<Value> + Send + 'static,
+) -> Option<Value> {
+    if cancelled() {
+        return None;
+    }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -242,7 +255,18 @@ pub(crate) fn cli_json_request(
             let _ = tx.send(exchange(&mut input, &mut output));
         });
     }
-    let result = rx.recv_timeout(timeout).ok().flatten();
+    let deadline = Instant::now() + timeout;
+    let result = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || SHUTDOWN.load(Ordering::SeqCst) || cancelled() {
+            break None;
+        }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(150))) {
+            Ok(result) => break result,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+        }
+    };
     let _ = child.kill();
     let _ = child.wait();
     result

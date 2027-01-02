@@ -344,6 +344,10 @@
   cursor: pointer;
 }
 
+.project-fields > .settings-toggle {
+  grid-column: 1 / -1;
+}
+
 .settings-toggle .field-hint {
   margin-top: 4px;
 }

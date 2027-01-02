@@ -27,6 +27,23 @@ local computer if you want **Benri Assistant** to use them locally).
 Accounts are stored in isolated per-user directories on the project relay so
 teammates on a shared server do not share provider logins.
 
+## Suggested prompts
+
+After a successful Codex or Claude reply, an empty workspace or project
+chat can show a suggested follow-up. Press **Tab** or **Right Arrow**, or
+click the **Tab** hint, to put it in your draft. Edit it and press **Enter**
+to send. Typing your own message hides the suggestion.
+
+Suggestions are on by default. Each prediction uses an extra provider
+request, even if you ignore it. Turn off **Suggested prompts** under
+**Project settings → Project** to disable them for that project.
+
+The relay uses Codex's `thread/sample` on the completed thread when you
+view the chat. Claude generates its own `prompt_suggestion` event during
+the CLI turn. A provider can skip a prediction. Older relay or CLI versions
+may show no suggestion. Autopilot runs, Antigravity and Grok chats do not
+request suggestions.
+
 ## Server default vs named Benri accounts
 
 - **Server default (personal mode only):** Uses whatever login and MCP settings

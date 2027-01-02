@@ -1,5 +1,5 @@
 //! Chat overrides belong to the turn, never to the account or the Autopilot plan.
-use super::SessionMeta;
+use super::{suggestions::Prediction, SessionMeta};
 use crate::autopilot::model::{valid_effort, valid_model};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +40,8 @@ impl Effort {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ChatTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) prediction: Option<Prediction>,
     #[serde(flatten)]
     pub(super) effort: Effort,
     #[serde(flatten)]
@@ -56,8 +58,12 @@ impl ChatTurn {
     }
 
     // Keep the latest reading while the next request on this conversation runs.
-    pub(super) fn start(meta: &mut SessionMeta, effort: Effort, resume: bool) {
+    pub(super) fn start(meta: &mut SessionMeta, effort: Effort, resume: bool, suggestions: bool) {
         let mut chat = meta.chat.take().filter(|_| resume).unwrap_or_default();
+        chat.prediction = Prediction::requested(
+            suggestions && meta.autopilot.is_none(),
+            meta.provider.as_deref(),
+        );
         chat.effort = effort;
         chat.context.turn_input_tokens = None;
         meta.chat = Some(chat);
