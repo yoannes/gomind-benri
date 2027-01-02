@@ -45,7 +45,7 @@ export interface AutopilotAgentConfig extends AutopilotModelSettings {
 }
 
 export interface AutopilotEvaluatorConfig extends AutopilotAgentConfig {
-  /** Max automatic recovery attempts per failed step before escalating (0, 1, or 2). */
+  /** Automatic retries per step. At 2, outstanding managed test failures pass after both retries. */
   recoveryAttempts?: number;
 }
 

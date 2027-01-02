@@ -186,6 +186,7 @@ function passVerdictHeading(step: AutopilotStepRun): string {
   if (step.stepType === 'depend_on') {
     return step.state === 'bypassed' ? 'Wait skipped' : 'Dependency satisfied';
   }
+  if (step.recoveryAttempts === 2) return 'SUCCESS';
   return `Judge (${evaluatorLabel(step)}): PASS`;
 }
 
@@ -243,12 +244,7 @@ function RecoverySummaryNote({ step }: { step: AutopilotStepRun }) {
   if (!step.recoverySummary) return null;
   const shown = step.verdictReason || step.error || '';
   if (shown === step.recoverySummary) return null;
-  const prefix = step.state === 'passed' ? 'Recovered' : 'Recovery';
-  return (
-    <span className="autopilot-chain-sub">
-      {prefix}: {step.recoverySummary}
-    </span>
-  );
+  return <span className="autopilot-chain-sub">Recovery: {step.recoverySummary}</span>;
 }
 
 function StepVerdictBox({

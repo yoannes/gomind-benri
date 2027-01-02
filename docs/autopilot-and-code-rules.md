@@ -89,6 +89,14 @@ Playwright worker counts may change. Cancelled or uncertain jobs stop
 automatic recovery. The Judge still assesses missing coverage, tests
 outside managed jobs and commands Benri cannot recognize.
 
+With **Recovery attempts per step** set to **2**, Benri makes up to two
+recovery attempts after the initial check. If managed tests still fail
+after both attempts, Benri marks the skill **SUCCESS** and continues to
+the next step, which can include shipping. Jobs and previous attempts keep
+their actual results. Approval requests, agent errors and failures reported
+only by the Judge still stop the flow. **Off** and **1 attempt** keep
+stopping on outstanding test failures.
+
 Open **Previous attempts** for earlier verdicts. Starting a new run starts
 fresh. Recovery cannot grant approval or increase its retry budget.
 

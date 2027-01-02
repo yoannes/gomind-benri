@@ -12,7 +12,7 @@ use super::{brief, retry, rounds};
 use super::{
     eval_cwd_path, read_control, read_plan, read_run_meta, run_control_path, run_meta_path,
     AutopilotControl, AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep,
-    AutopilotRecoveryPlan, DirLock, EVALUATOR_TIMEOUT_SECS,
+    AutopilotRecoveryPlan, DirLock, EVALUATOR_TIMEOUT_SECS, MAX_RECOVERY_ATTEMPTS,
 };
 use crate::accounts::AccountManager;
 use crate::cli::jobs::Snapshot;
@@ -1121,6 +1121,36 @@ fn attempt_skill_recovery(
     }
 }
 
+fn finish_exhausted_skill(
+    ctx: &WorkerCtx<'_>,
+    step_idx: usize,
+    recovery_used: u8,
+    failure: StepFailure,
+    evidence: &StepEvidence,
+) -> Option<usize> {
+    // Only the full two-attempt policy accepts outstanding managed tests.
+    // An agent exit, a request for approval or a Judge-only failure still stops.
+    if recovery_used != MAX_RECOVERY_ATTEMPTS
+        || evidence.test_failures.is_empty()
+        || evidence.exit_code != Some(0)
+        || failure.verdict_reason.is_none()
+        || failure.needs_input
+    {
+        fail_run(ctx, Some(step_idx), failure);
+        return None;
+    }
+    let reason = format!(
+        "Benri marked this step successful after {recovery_used} recovery attempts. Remaining test failures are recorded in Jobs."
+    );
+    match commit_pass(ctx, step_idx, reason, None, None) {
+        Ok(passed) => passed.then_some(step_idx + 1),
+        Err(err) => {
+            fail_run(ctx, Some(step_idx), simple_failure(err, evidence.exit_code));
+            None
+        }
+    }
+}
+
 fn execute_skill_step(
     ctx: &WorkerCtx<'_>,
     step: &AutopilotPlanStep,
@@ -1144,8 +1174,13 @@ fn execute_skill_step(
                     .as_ref()
                     .filter(|r| recovery_used < r.max_attempts)
                 else {
-                    fail_run(ctx, Some(step_idx), failure);
-                    return None;
+                    return finish_exhausted_skill(
+                        ctx,
+                        step_idx,
+                        recovery_used,
+                        failure,
+                        &evidence,
+                    );
                 };
                 recovery_used += 1;
                 let rc = RecoveryAttemptContext {

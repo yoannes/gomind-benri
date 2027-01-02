@@ -210,9 +210,8 @@ function EvaluatorRecoveryField({
     <div className="flow-agent">
       <h4>Error recovery</h4>
       <p className="field-hint">
-        Before stopping on a failed skill or blocked Code review file, the evaluator checks the
-        linked ticket and tries to resolve in-scope blockers without changing ticket scope.
-        Independent Judge and Jev checks still verify the result.
+        Recovery checks the linked ticket and tries to fix issues within its scope. The Judge and
+        Jev still check the result.
       </p>
       <div className="field">
         <label htmlFor={id}>Recovery attempts per step</label>
@@ -224,8 +223,14 @@ function EvaluatorRecoveryField({
         >
           <option value={0}>Off — escalate immediately</option>
           <option value={1}>1 attempt before escalating</option>
-          <option value={2}>2 attempts before escalating</option>
+          <option value={2}>2 attempts, then pass managed test failures</option>
         </select>
+        {attempts === 2 && (
+          <p className="field-hint">
+            After two recovery attempts, Benri marks the step successful even if managed tests still
+            fail. The next step can start, including shipping.
+          </p>
+        )}
       </div>
     </div>
   );
