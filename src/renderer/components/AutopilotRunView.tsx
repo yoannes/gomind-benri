@@ -37,6 +37,7 @@ import type { AutopilotRow } from '../workspace-sessions';
 import { agentLabel, modelSummary } from './autopilot-agent-label';
 import { JobList } from './JobList';
 import { ProviderIcon } from './ProviderIcon';
+import { RetryVerificationButton } from './RetryVerificationButton';
 import { ReviewDetails } from './ReviewDetails';
 import { ReviewRepairActions } from './ReviewRepairActions';
 import { StepProgress } from './StepProgress';
@@ -672,6 +673,8 @@ function showRepairActions(
 
 function StepRecovery({
   step,
+  run,
+  workspaceAgents,
   hasNextStep,
   busy,
   dirtyReview,
@@ -683,6 +686,8 @@ function StepRecovery({
   onOpenStepChat,
 }: {
   step: AutopilotStepRun;
+  run: AutopilotRunInfo;
+  workspaceAgents: AgentInfo[];
   hasNextStep: boolean;
   busy: boolean;
   dirtyReview: DirtyReviewState | null;
@@ -708,6 +713,7 @@ function StepRecovery({
   const commitRunning = dirtyReview?.kind === 'running';
   const followupWorking = followup?.kind === 'working';
   const retryBlocked = commitRunning || followupWorking;
+  const retryDisabled = busy || retryBlocked;
   const retryPrimary = !recheck && !staleReviewStep && !needsCommit && !retryBlocked;
   const retryTitle = retryDisabledTitle(step, followupWorking, commitRunning);
   return (
@@ -721,7 +727,7 @@ function StepRecovery({
         <button
           type="button"
           className="btn btn-sm btn-primary"
-          disabled={busy || retryBlocked}
+          disabled={retryDisabled}
           title="Re-run Code review on the updated branch HEAD before running verification again"
           onClick={() => onResume('retry', staleReviewStep)}
         >
@@ -752,12 +758,19 @@ function StepRecovery({
       <button
         type="button"
         className={`btn btn-sm${retryPrimary ? ' btn-primary' : ''}`}
-        disabled={busy || retryBlocked}
+        disabled={retryDisabled}
         title={retryTitle}
         onClick={() => onResume('retry', step)}
       >
         <RotateCcw size={12} /> Retry Step {step.index + 1}
       </button>
+      <RetryVerificationButton
+        run={run}
+        step={step}
+        workspaceAgents={workspaceAgents}
+        disabled={retryDisabled}
+        onRetry={(target) => onResume('retry', target)}
+      />
       {dirtyReview?.kind === 'clean' && (
         <DirtyReviewAction
           step={step}
@@ -1039,6 +1052,8 @@ function StepCard({
       {canRecover && (
         <StepRecovery
           step={step}
+          run={run}
+          workspaceAgents={workspaceAgents}
           hasNextStep={hasNextStep}
           busy={busy}
           dirtyReview={dirtyReview}

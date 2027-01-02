@@ -56,6 +56,12 @@ required before launching a flow with explicit choices.
   checks the updated report without rerunning the whole skill.
 - Use **Retry Step** to rerun the skill, or **Continue from Step** to bypass the
   verdict and advance.
+- If the skill immediately after verification stops, **Retry from Step …
+  (verification)** reruns verification on the same reviewed commit, then
+  continues the flow. For example, a failed shipping step can return to
+  Step 4 while Steps 1–3 stay passed. The review round stays the same.
+  Benri checks the branch and clean commit before replacing the previous
+  results. Both attempts remain in the run history.
 
 ### Managed test steps
 

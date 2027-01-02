@@ -1033,6 +1033,17 @@ fn resume_stopped_run(
     let plan_changed = gomind_changed || recovery_changed;
     validate_start_plan(accounts, plan)?;
     depend::check_dependency_cycles(&plan.worktree_path, &plan.steps, Some(&meta.run_id))?;
+    // A retry from a downstream failure replaces a passed verification.
+    // Reject stale evidence before archiving either attempt.
+    if req.mode == "retry"
+        && rounds::is_verification(&plan.steps, req.step_index)
+        && meta
+            .steps
+            .get(req.step_index)
+            .is_some_and(|step| step.state == "passed")
+    {
+        rounds::verify_target(plan, meta, req.step_index)?;
+    }
     let recheck = (req.mode == "recheck")
         .then(|| Recheck::prepare(meta, req.step_index, req.expected_attempt))
         .transpose()?;
