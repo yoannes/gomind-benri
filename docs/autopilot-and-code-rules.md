@@ -83,6 +83,13 @@ and edit Markdown review rules under `code-rules/` (or a custom
 
 ### What changes on a repeat review
 
+When Recovery commits a fix after a repeating Code review, Benri starts
+the next round at the preceding repair skill. That skill runs on the
+recovered commit and refreshes coverage. Code review includes the
+Recovery fix and any additional repairs. Verification runs on the new
+reviewed commit. A standalone review has no preceding repair skill and
+restarts at Code review.
+
 The first round and standalone reviews check eligible files on the branch.
 After verification confirms a branch failure, Benri compares the failed
 commit with the commit produced by the repair. Jev scores only the changed

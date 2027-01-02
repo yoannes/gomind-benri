@@ -108,6 +108,7 @@ pub(in crate::autopilot) fn prepare(
                 .ok_or(STALE)?,
         ),
         since: Some(head.to_owned()),
+        recovery_head: None,
         reviewed_head: None,
     };
     begin_repair(meta, start, index, &reason, next);

@@ -25,6 +25,10 @@ pub(crate) struct Round {
     manual_attempt: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) since: Option<String>,
+    // Recovery already committed a fix. Keep the older diff base so that
+    // review includes both that fix and the repair skill's subsequent edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_head: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reviewed_head: Option<String>,
 }
@@ -55,6 +59,7 @@ impl Round {
             limit: limit(step),
             manual_attempt: None,
             since: None,
+            recovery_head: None,
             reviewed_head: None,
         })
     }
@@ -139,7 +144,16 @@ pub(super) fn instructions(ctx: &WorkerCtx<'_>, index: usize) -> Result<String, 
     let current = round(&meta, index + 1)?;
     let mut prompt = format!("\n\nStarting {}.", current.label());
     if let Some(head) = &current.since {
-        review::verify_head(ctx.plan, head)?;
+        review::verify_head(ctx.plan, current.recovery_head.as_deref().unwrap_or(head))?;
+        prompt.push_str(&review::repair_history(ctx, &meta, index + 1)?);
+        if let Some(fix) = &current.recovery_head {
+            prompt.push_str(&format!(
+                " Recovery already committed a fix at {fix} after review of {head}. Preserve that fix. \
+                 Rerun the failed checks, resolve remaining in-scope issues and produce fresh coverage evidence for this round even if no edits are needed. \
+                 Commit any fixes locally. Do not rewrite history, weaken checks, push or deploy."
+            ));
+            return Ok(prompt);
+        }
         let diagnosis = meta
             .steps
             .get(index + 2)
@@ -147,7 +161,6 @@ pub(super) fn instructions(ctx: &WorkerCtx<'_>, index: usize) -> Result<String, 
             .and_then(|a| a.reason.as_deref())
             .ok_or(STALE)?;
         let data = serde_json::to_string(diagnosis).map_err(|_| STALE)?;
-        prompt.push_str(&review::repair_history(ctx, &meta, index + 1)?);
         prompt.push_str(&format!(
             " The previous verification failed on {head}. Repair the reported branch failures first, rerun the failed checks and update coverage for affected behavior. \
              Commit fixes locally on this branch. Do not rewrite history, weaken checks, push or deploy. Stop if blocked. \
@@ -228,14 +241,14 @@ pub(super) fn decide(
     Ok(Some(start))
 }
 
-/// Loops back to a previously passed `code_review` step when recovery
-/// committed in-scope code changes on a post-review step (such as
-/// verification), ensuring unreviewed commits never ship.
+/// A recovery commit invalidates the entire repeating review window.
+/// A standalone review has no designated repair skill.
 pub(super) fn loop_back_to_review(
     ctx: &WorkerCtx<'_>,
     step_idx: usize,
     review_idx: usize,
     head_before: &str,
+    head_after: &str,
     reason: &str,
     max_recovery_loops: u8,
 ) -> Result<usize, String> {
@@ -244,16 +257,17 @@ pub(super) fn loop_back_to_review(
         return Err(STALE.into());
     }
     let mut latest = read_run_meta(ctx.dir).ok_or(STALE)?;
-    apply_review_loop_back(
+    let start = apply_review_loop_back(
         &mut latest,
         step_idx,
         review_idx,
         head_before,
+        head_after,
         reason,
         max_recovery_loops,
     )?;
     write_json_atomic(&run_meta_path(ctx.dir), &latest)?;
-    Ok(review_idx)
+    Ok(start)
 }
 
 fn apply_review_loop_back(
@@ -261,53 +275,51 @@ fn apply_review_loop_back(
     step_idx: usize,
     review_idx: usize,
     head_before: &str,
+    head_after: &str,
     reason: &str,
     max_recovery_loops: u8,
-) -> Result<(), String> {
-    if meta.status != "running" || review_idx >= step_idx || step_idx >= meta.steps.len() {
+) -> Result<usize, String> {
+    if meta.status != "running"
+        || meta.current_step_index != Some(step_idx)
+        || review_idx >= step_idx
+        || step_idx >= meta.steps.len()
+        || head_before == head_after
+    {
         return Err(STALE.into());
     }
     let review_step = &meta.steps[review_idx];
     if review_step.step_type != "code_review" || review_step.state != "passed" {
         return Err(STALE.into());
     }
-    let next_round = if let Some(current) = &review_step.review_round {
+    if let Some(current) = &review_step.review_round {
+        if verified_head(meta, review_idx + 1, current)? != head_before {
+            return Err(STALE.into());
+        }
         if current.number >= current.limit {
             return Err(format!(
                 "Review stopped after {} rounds. {reason}",
                 current.limit
             ));
         }
-        Some(Round {
+        let next = Round {
             number: current.number + 1,
             limit: current.limit,
             manual_attempt: None,
             since: Some(head_before.to_owned()),
+            recovery_head: Some(head_after.to_owned()),
             reviewed_head: None,
-        })
-    } else {
-        let cap = usize::from(max_recovery_loops.max(1));
-        if review_step.attempts.len() >= cap {
-            return Err(format!(
-                "Recovery committed new changes after Code review and reached the re-review limit. {reason}"
-            ));
-        }
-        None
-    };
-    let now = unix_ts_secs();
-    let window = &mut meta.steps[review_idx..=step_idx];
-    let last = window.len() - 1;
-    for step in &mut window[..last] {
-        archive_current_attempt(step, "passed");
+        };
+        let start = review_idx - 1;
+        begin_repair(meta, start, step_idx, reason, next);
+        return Ok(start);
     }
-    window[last].verdict_reason = Some(reason[..reason.floor_char_boundary(4096)].to_owned());
-    window[last].finished_at = Some(now);
-    archive_current_attempt(&mut window[last], "failed");
-    reset_steps(window);
-    window[0].review_round = next_round;
-    meta.current_step_index = Some(review_idx);
-    meta.updated_at = now;
-    Ok(())
+    if review_step.attempts.len() >= usize::from(max_recovery_loops.max(1)) {
+        return Err(format!(
+            "Recovery committed new changes after Code review and reached the re-review limit. {reason}"
+        ));
+    }
+    restart_window(meta, review_idx, step_idx, reason);
+    Ok(review_idx)
 }
 
 fn restart(
@@ -342,6 +354,7 @@ fn restart(
         limit,
         manual_attempt: None,
         since: Some(head.to_owned()),
+        recovery_head: None,
         reviewed_head: None,
     };
     begin_repair(meta, start, index, reason, next);
@@ -355,16 +368,21 @@ fn begin_repair(
     reason: &str,
     next: Round,
 ) {
+    restart_window(meta, start, index, reason);
+    meta.steps[start + 1].review_round = Some(next);
+}
+
+fn restart_window(meta: &mut AutopilotRunMeta, start: usize, index: usize, reason: &str) {
     let now = unix_ts_secs();
     let window = &mut meta.steps[start..=index];
-    for step in &mut window[..2] {
+    let last = window.len() - 1;
+    for step in &mut window[..last] {
         archive_current_attempt(step, "passed");
     }
-    window[2].verdict_reason = Some(reason[..reason.floor_char_boundary(4096)].to_owned());
-    window[2].finished_at.get_or_insert(now);
-    archive_current_attempt(&mut window[2], "failed");
+    window[last].verdict_reason = Some(reason[..reason.floor_char_boundary(4096)].to_owned());
+    window[last].finished_at.get_or_insert(now);
+    archive_current_attempt(&mut window[last], "failed");
     reset_steps(window);
-    window[1].review_round = Some(next);
     meta.current_step_index = Some(start);
     meta.updated_at = now;
 }
@@ -478,8 +496,7 @@ mod tests {
         assert!(restart(&mut meta, 3, "reviewed", "fail", 3).is_err());
     }
 
-    #[test]
-    fn recovery_loop_back_reenters_code_review_with_bounds() {
+    fn recovering() -> AutopilotRunMeta {
         let mut meta: AutopilotRunMeta = serde_json::from_value(json!({
             "runId":"test", "flowId":"review", "flowName":"Review", "worktreePath":"/test",
             "status":"running", "currentStepIndex":3, "createdAt":1, "updatedAt":1,
@@ -489,12 +506,36 @@ mod tests {
         for step in &mut meta.steps[..3] {
             step.state = "passed".into();
         }
+        meta.steps[1].step_session_id = Some("coverage".into());
         meta.steps[2].review_round.as_mut().unwrap().reviewed_head = Some("aaa".into());
         meta.steps[3].state = "recovering".into();
         meta.steps[3].recovery_session_id = Some("benri-agent-rec1".into());
 
-        apply_review_loop_back(&mut meta, 3, 2, "aaa", "Fixed branch bug", 1).unwrap();
-        assert_eq!(meta.current_step_index, Some(2));
+        meta
+    }
+
+    fn recover(run: &mut AutopilotRunMeta, base: &str) -> Result<usize, String> {
+        apply_review_loop_back(run, 3, 2, base, "bbb", "Fixed branch bug", 1)
+    }
+
+    #[test]
+    fn recovery_keeps_stale_and_exhausted_rounds_stopped() {
+        let mut meta = recovering();
+        assert!(recover(&mut meta, "stale").is_err());
+        let mut exhausted = meta.clone();
+        exhausted.steps[2].review_round.as_mut().unwrap().number = 3;
+        assert!(recover(&mut exhausted, "aaa").is_err());
+        assert!(exhausted.steps.iter().all(|s| s.attempts.is_empty()));
+    }
+
+    #[test]
+    fn recovery_refreshes_coverage_and_reviews_the_fix() {
+        let mut meta = recovering();
+        assert_eq!(recover(&mut meta, "aaa").unwrap(), 1);
+        assert_eq!(meta.current_step_index, Some(1));
+        assert_eq!(meta.steps[0].state, "passed");
+        assert_eq!(meta.steps[1].state, "pending");
+        assert_eq!(meta.steps[1].attempts[0].outcome, "passed");
         assert_eq!(meta.steps[2].state, "pending");
         assert_eq!(meta.steps[3].state, "pending");
         assert_eq!(meta.steps[2].attempts.len(), 1);
@@ -506,12 +547,19 @@ mod tests {
         let next = round(&meta, 2).unwrap();
         assert_eq!(next.number, 2);
         assert_eq!(next.since.as_deref(), Some("aaa"));
+        assert_eq!(next.recovery_head.as_deref(), Some("bbb"));
         assert!(next.reviewed_head.is_none());
+    }
 
-        // Single-round code review also caps loop-backs.
-        meta.steps[2].review_round = None;
-        meta.steps[2].state = "passed".into();
-        meta.steps[3].state = "recovering".into();
-        assert!(apply_review_loop_back(&mut meta, 3, 2, "bbb", "Another fix", 1).is_err());
+    #[test]
+    fn standalone_recovery_repeats_only_review_within_budget() {
+        let mut standalone = recovering();
+        standalone.steps[2].review_round = None;
+        assert_eq!(recover(&mut standalone, "aaa").unwrap(), 2);
+        assert_eq!(standalone.steps[1].state, "passed");
+        standalone.current_step_index = Some(3);
+        standalone.steps[2].state = "passed".into();
+        standalone.steps[3].state = "recovering".into();
+        assert!(recover(&mut standalone, "aaa").is_err());
     }
 }

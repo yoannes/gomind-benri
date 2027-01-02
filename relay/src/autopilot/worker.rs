@@ -733,6 +733,7 @@ fn wait_and_evaluate_step(
     step_idx: usize,
     step_sid: String,
     summary: &str,
+    before_evaluation: impl FnOnce() -> Result<Option<usize>, String>,
 ) -> StepEvalResult {
     let step_meta = match wait_for_agent(ctx, &step_sid, None) {
         WaitOutcome::Finished(m) => m,
@@ -773,7 +774,22 @@ fn wait_and_evaluate_step(
             step_sid: Some(step_sid),
         };
     }
-    evaluate_step_outcome(ctx, step, step_idx, evidence, summary, None, Some(step_sid))
+    // A completed follow-up may have committed a repair. Route that commit
+    // before the evaluator checks the previous reviewed HEAD.
+    match before_evaluation() {
+        Ok(Some(next)) => StepEvalResult::NextStep(next),
+        Ok(None) => {
+            evaluate_step_outcome(ctx, step, step_idx, evidence, summary, None, Some(step_sid))
+        }
+        Err(error) => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure(error, step_meta.exit_code),
+            );
+            StepEvalResult::Aborted
+        }
+    }
 }
 
 fn run_step_attempt(
@@ -790,7 +806,7 @@ fn run_step_attempt(
             return StepEvalResult::Aborted;
         }
     };
-    wait_and_evaluate_step(ctx, step, step_idx, step_sid, summary)
+    wait_and_evaluate_step(ctx, step, step_idx, step_sid, summary, || Ok(None))
 }
 
 fn handle_post_review_git_change(
@@ -818,17 +834,15 @@ fn handle_post_review_git_change(
     if head_after == before.head {
         return Ok(None);
     }
-    recovery::record_recovery_summary(
-        ctx,
-        step_idx,
-        format!("Committed in-scope fix ({summary}); re-running Code review."),
-    );
+    let note = format!("Committed an in-scope fix. Restarting the review flow. {summary}");
+    recovery::record_recovery_summary(ctx, step_idx, note.clone());
     rounds::loop_back_to_review(
         ctx,
         step_idx,
         review_idx,
         &before.head,
-        summary,
+        &head_after,
+        &note,
         max_recovery,
     )
     .map(Some)
@@ -858,25 +872,19 @@ fn execute_recovery_reply(
         );
         return StepEvalResult::Aborted;
     }
-    let result = wait_and_evaluate_step(ctx, rc.step, rc.step_idx, step_sid, rc.summary);
-    if let Some(rev_idx) = review_idx {
-        match handle_post_review_git_change(
+    wait_and_evaluate_step(ctx, rc.step, rc.step_idx, step_sid, rc.summary, || {
+        let Some(rev_idx) = review_idx else {
+            return Ok(None);
+        };
+        handle_post_review_git_change(
             ctx,
             rc.step_idx,
             rev_idx,
             before,
             "Follow-up committed code changes",
             rc.recovery_plan.max_attempts,
-        ) {
-            Ok(Some(next)) => return StepEvalResult::NextStep(next),
-            Ok(None) => (),
-            Err(err) => {
-                fail_run(ctx, Some(rc.step_idx), simple_failure(err, None));
-                return StepEvalResult::Aborted;
-            }
-        }
-    }
-    result
+        )
+    })
 }
 
 struct RecoveryAttemptContext<'a> {
