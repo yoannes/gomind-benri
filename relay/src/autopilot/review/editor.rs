@@ -323,8 +323,15 @@ impl Coordinator<'_> {
         );
         let plan = self.ctx.plan;
         let account = account_for_harness(plan, &self.step.harness);
-        if continue_agent_session(self.ctx.accounts, id, &plan.owner_user_id, account, prompt)
-            .is_err()
+        if continue_agent_session(
+            self.ctx.accounts,
+            id,
+            &plan.owner_user_id,
+            account,
+            prompt,
+            false,
+        )
+        .is_err()
         {
             return Err(EditError::runtime(format!(
                 "Invalid result ({parse_err}). Inspect its chat and the working tree."

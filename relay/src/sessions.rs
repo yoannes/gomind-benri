@@ -154,6 +154,9 @@ impl SessionMeta {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentTurnSpec {
+    /// File-backed recovery requests already carry the authorized context.
+    #[serde(default, skip_serializing_if = "is_false")]
+    file_followup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     images: Option<images::Images>,
     prompt: String,
@@ -2501,6 +2504,7 @@ fn spawn_agent_with_effort(
     write_json_atomic(
         &turn_spec_path(&dir),
         &AgentTurnSpec {
+            file_followup: false,
             images: None,
             prompt,
             provider,
@@ -2751,9 +2755,11 @@ fn try_missing_resume_handoff(
     if !stream.missing_conversation && !is_missing_resume_session(&spec.provider, sid, error_text) {
         return Ok(false);
     }
-    let entries = read_agent_entries(dir);
-    let prior = prior_entries_before_prompt(&entries, &spec.prompt);
-    spec.prompt = format_handoff_prompt(prior, &spec.prompt, false);
+    if !spec.file_followup {
+        let entries = read_agent_entries(dir);
+        let prior = prior_entries_before_prompt(&entries, &spec.prompt);
+        spec.prompt = format_handoff_prompt(prior, &spec.prompt, false);
+    }
     spec.resume_session_id = None;
     meta.provider_session_id = None;
     if let Some(chat) = &mut meta.chat {
@@ -2829,6 +2835,7 @@ pub(crate) fn continue_agent_session(
     owner_user_id: &str,
     account_id: &str,
     text: String,
+    file_followup: bool,
 ) -> Result<(), String> {
     if !is_benri_agent_id(session_id) {
         return Err("Invalid Benri agent session ID.".to_string());
@@ -2858,12 +2865,14 @@ pub(crate) fn continue_agent_session(
         .ok_or_else(|| "Agent provider metadata is missing.".to_string())?;
     let env_overrides =
         accounts.resolve_account_env(owner_user_id.trim(), &provider, account_id)?;
-    let (worker_prompt, resume_session_id) = if meta.provider_session_id.is_some() {
+    let (worker_prompt, resume_session_id) = if file_followup || meta.provider_session_id.is_some()
+    {
         (text.clone(), meta.provider_session_id.clone())
     } else {
         (build_account_handoff_prompt(&dir, &text, false), None)
     };
     let spec = AgentTurnSpec {
+        file_followup,
         images: None,
         prompt: worker_prompt,
         provider,
@@ -2992,6 +3001,7 @@ pub fn handle_agent_send(accounts: Arc<AccountManager>, req_id: String, request:
                 meta.owner_user_id = Some(owner_user_id.trim().to_owned());
             }
             let spec = AgentTurnSpec {
+                file_followup: false,
                 images: images::Images::parse(images, &meta, &account_id)?,
                 prompt: worker_prompt,
                 provider,
@@ -5008,6 +5018,7 @@ mod tests {
             updated_at: now,
         };
         let spec = AgentTurnSpec {
+            file_followup: false,
             images: None,
             prompt: "are we done here?".to_string(),
             provider: "antigravity".to_string(),

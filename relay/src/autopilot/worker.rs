@@ -4,24 +4,25 @@ use super::recheck::Recheck;
 use super::recovery::{
     self, RecoveryRun, SkillRecoveryDecision, SkillRecoveryInput, WorktreeSnapshot,
 };
-use super::rounds;
 use super::verdict::{
     build_evaluator_prompt, build_step_prompt, extract_step_output_summary,
     parse_evaluator_verdict, EvalPromptInput, ParsedVerdict,
 };
+use super::{brief, retry, rounds};
 use super::{
     eval_cwd_path, read_control, read_plan, read_run_meta, run_control_path, run_meta_path,
     AutopilotControl, AutopilotDependencyTarget, AutopilotPlan, AutopilotPlanStep,
     AutopilotRecoveryPlan, DirLock, EVALUATOR_TIMEOUT_SECS,
 };
 use crate::accounts::AccountManager;
+use crate::cli::jobs::Snapshot;
 use crate::protocol::unix_ts_secs;
 use crate::sessions::{
     continue_agent_session, ensure_dir_0700, force_stop_agent_session, read_agent_entries,
     read_reconciled_meta, session_dir_for, spawn_agent_session, write_json_atomic,
     AgentAutopilotTag, InternalAgentStart, SessionMeta,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ pub(super) struct WorkerCtx<'a> {
 
 struct StepFailure {
     reason: String,
+    failures: Vec<String>,
     verdict_reason: Option<String>,
     needs_input: bool,
     exit_code: Option<i32>,
@@ -49,14 +51,24 @@ struct StepEvidence {
 }
 
 impl StepEvidence {
-    fn read(dir: &Path, session: &SessionMeta) -> Self {
-        let (tool_summary, output) =
+    fn read(
+        ctx: &WorkerCtx<'_>,
+        index: usize,
+        dir: &Path,
+        session: &SessionMeta,
+        jobs: &Snapshot,
+    ) -> Result<Self, String> {
+        let meta = read_run_meta(ctx.dir).ok_or("Autopilot run state disappeared.")?;
+        let report = retry::current_jobs(ctx.plan, &meta, index, jobs, session)?;
+        let (mut tool_summary, output) =
             extract_step_output_summary(dir, session.last_reply.as_deref());
-        Self {
+        tool_summary.push_str(&report);
+        tool_summary.push_str(&retry::judge_context(ctx.plan, &meta, index)?);
+        Ok(Self {
             exit_code: session.exit_code,
             tool_summary,
             output,
-        }
+        })
     }
 }
 
@@ -123,6 +135,7 @@ fn fail_run(ctx: &WorkerCtx<'_>, step_idx: Option<usize>, failure: StepFailure) 
 fn simple_failure(reason: impl Into<String>, exit_code: Option<i32>) -> StepFailure {
     StepFailure {
         reason: reason.into(),
+        failures: Vec::new(),
         verdict_reason: None,
         needs_input: false,
         exit_code,
@@ -370,8 +383,10 @@ fn start_step_agent(
     ctx: &WorkerCtx<'_>,
     step: &AutopilotPlanStep,
     step_idx: usize,
+    prior_failure: Option<&StepFailure>,
 ) -> Result<Option<String>, String> {
     let round_instructions = rounds::instructions(ctx, step_idx)?;
+    let jobs = Snapshot::load();
     let _lock = DirLock::lock(ctx.dir)?;
     if is_cancelled_or_stale(ctx.dir, ctx.expected_gen) {
         return Ok(None);
@@ -379,9 +394,14 @@ fn start_step_agent(
     let Some(mut meta) = read_run_meta(ctx.dir) else {
         return Err("Autopilot run state disappeared.".to_string());
     };
-    let attempt = meta.steps.get(step_idx).map_or(1, |s| {
-        u32::try_from(s.attempts.len() + 1).unwrap_or(u32::MAX)
-    });
+    let current = meta
+        .steps
+        .get_mut(step_idx)
+        .ok_or("Missing Autopilot step.")?;
+    if let Some(failure) = prior_failure {
+        retry::archive(current, &failure.reason);
+    }
+    let attempt = u32::try_from(current.attempts.len() + 1).map_err(|_| "Too many attempts.")?;
     let completed_deps = preceding_dependencies(ctx.plan, step_idx);
     let user_name = ctx
         .plan
@@ -397,6 +417,16 @@ fn start_step_agent(
         &completed_deps,
         author.as_deref(),
     );
+    let history = retry::history(ctx.plan, &meta, step_idx, &jobs)?;
+    if !history.is_empty() {
+        let report = json!({
+            "previousAttempts":history,
+            "issues":prior_failure.map(|f| &f.failures),
+            "diagnosis":prior_failure.map(|f| &f.reason),
+        });
+        let instruction = brief::instruction(ctx, step_idx, "retry", &report)?;
+        prompt.push_str(&format!("\n\n{instruction} {}", retry::INSTRUCTIONS));
+    }
     prompt.push_str(&round_instructions);
     let title = format!("[Autopilot] {} · {}", ctx.plan.flow_name, step.skill);
     let (session_id, _) = spawn_agent_session(
@@ -684,6 +714,7 @@ fn apply_verdict(
     StepEvalResult::Failed {
         failure: StepFailure {
             reason: verdict.reason.clone(),
+            failures: verdict.failures,
             verdict_reason: Some(verdict.reason),
             needs_input: verdict.needs_input,
             exit_code: vc.exit_code,
@@ -758,17 +789,29 @@ fn wait_and_evaluate_step(
         );
         return StepEvalResult::Aborted;
     };
-    let evidence = StepEvidence::read(&step_dir, &step_meta);
+    let evidence = match StepEvidence::read(ctx, step_idx, &step_dir, &step_meta, &Snapshot::load())
+    {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            fail_run(
+                ctx,
+                Some(step_idx),
+                simple_failure(error, step_meta.exit_code),
+            );
+            return StepEvalResult::Aborted;
+        }
+    };
     if step_meta.state != "done" || step_meta.exit_code != Some(0) {
         let code = step_meta.exit_code.unwrap_or(1);
-        let detail = step_meta
-            .last_reply
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("{} exited with code {}.", step.harness, code));
+        let detail = format!(
+            "{} exited with code {}. Inspect the step session for details.",
+            step.harness, code
+        );
         return StepEvalResult::Failed {
-            failure: simple_failure(detail, step_meta.exit_code),
+            failure: StepFailure {
+                failures: vec![format!("Step agent exited with code {code}.")],
+                ..simple_failure(detail, step_meta.exit_code)
+            },
             evidence,
             step_sid: Some(step_sid),
         };
@@ -781,8 +824,9 @@ fn run_step_attempt(
     step: &AutopilotPlanStep,
     step_idx: usize,
     summary: &str,
+    prior_failure: Option<&StepFailure>,
 ) -> StepEvalResult {
-    let step_sid = match start_step_agent(ctx, step, step_idx) {
+    let step_sid = match start_step_agent(ctx, step, step_idx, prior_failure) {
         Ok(Some(id)) => id,
         Ok(None) => return StepEvalResult::Aborted,
         Err(err) => {
@@ -834,23 +878,54 @@ fn handle_post_review_git_change(
     .map(Some)
 }
 
+fn followup_prompt(
+    ctx: &WorkerCtx<'_>,
+    rc: &RecoveryAttemptContext<'_>,
+    session: &str,
+    report: &Value,
+) -> Result<String, String> {
+    let _lock = DirLock::lock(ctx.dir)?;
+    let run = read_run_meta(ctx.dir).ok_or("Missing Autopilot run.")?;
+    if is_cancelled_or_stale(ctx.dir, ctx.expected_gen)
+        || run.current_step_index != Some(rc.step_idx)
+        || retry::scoped_step(ctx.plan, &run, rc.step_idx)?
+            .step_session_id
+            .as_deref()
+            != Some(session)
+    {
+        return Err("Autopilot changed before the follow-up.".into());
+    }
+    let file = brief::instruction(ctx, rc.step_idx, "followup", report)?;
+    Ok(format!(
+        "{file} Follow .agents/skills/{}/SKILL.md for {}. Complete only remaining authorized work. \
+         Rerun failed managed tests through benri job run. Never repeat an uncertain operation. {}\n\
+         Expected outcome: {}\nRun constraints: {}",
+        rc.step.skill, rc.step.arguments, retry::INSTRUCTIONS,
+        rc.step.expected_output.as_deref().unwrap_or_default(), ctx.plan.context.as_deref().unwrap_or_default()
+    ))
+}
+
 fn execute_recovery_reply(
     ctx: &WorkerCtx<'_>,
     rc: &RecoveryAttemptContext<'_>,
     step_sid: String,
-    message: String,
+    report: Value,
     review_idx: Option<usize>,
     before: &WorktreeSnapshot,
 ) -> StepEvalResult {
     set_step_running_note(ctx, rc.step_idx, "Running follow-up from recovery…");
     let account = account_for_harness(ctx.plan, &rc.step.harness);
-    if let Err(err) = continue_agent_session(
-        ctx.accounts,
-        &step_sid,
-        &ctx.plan.owner_user_id,
-        account,
-        message,
-    ) {
+    let followup = followup_prompt(ctx, rc, &step_sid, &report).and_then(|prompt| {
+        continue_agent_session(
+            ctx.accounts,
+            &step_sid,
+            &ctx.plan.owner_user_id,
+            account,
+            prompt,
+            true,
+        )
+    });
+    if let Err(err) = followup {
         fail_run(
             ctx,
             Some(rc.step_idx),
@@ -914,15 +989,14 @@ fn attempt_skill_recovery(
         max_attempts: rc.recovery_plan.max_attempts,
         harness: &rc.step.harness,
         skill: &rc.step.skill,
-        arguments: &rc.step.arguments,
         expected_output: rc.step.expected_output.as_deref(),
         run_context: ctx.plan.context.as_deref(),
         task_id: ctx.plan.task_id.as_deref(),
         failure_reason: &failure.reason,
+        failures: &failure.failures,
         needs_input: failure.needs_input,
         exit_code: failure.exit_code,
         tool_summary: &evidence.tool_summary,
-        step_output: &evidence.output,
         has_step_session: step_sid.is_some(),
         post_review_step: review_idx.is_some(),
     };
@@ -952,6 +1026,7 @@ fn attempt_skill_recovery(
             Some(rc.step_idx),
             StepFailure {
                 reason: reason.clone(),
+                failures: failure.failures,
                 verdict_reason: Some(reason),
                 needs_input,
                 exit_code: failure.exit_code,
@@ -962,7 +1037,7 @@ fn attempt_skill_recovery(
     let note = match &decision {
         SkillRecoveryDecision::ReplyStep { summary, .. }
         | SkillRecoveryDecision::RetryStep { summary }
-        | SkillRecoveryDecision::Recheck { summary } => summary.clone(),
+        | SkillRecoveryDecision::Recheck { summary } => summary,
         SkillRecoveryDecision::Escalate { .. } => unreachable!(),
     };
     if let Some(rev_idx) = review_idx {
@@ -971,7 +1046,7 @@ fn attempt_skill_recovery(
             rc.step_idx,
             rev_idx,
             &before,
-            &note,
+            &format!("{} Recovery: {note}", failure.reason),
             rc.recovery_plan.max_attempts,
         ) {
             Ok(Some(next)) => return StepEvalResult::NextStep(next),
@@ -986,18 +1061,25 @@ fn attempt_skill_recovery(
             }
         }
     }
-    recovery::record_recovery_summary(ctx, rc.step_idx, note);
+    recovery::record_recovery_summary(ctx, rc.step_idx, note.clone());
     match decision {
-        SkillRecoveryDecision::ReplyStep { message, .. } => match step_sid {
-            Some(sid) => execute_recovery_reply(ctx, rc, sid, message, review_idx, &before),
-            None => run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary),
+        SkillRecoveryDecision::ReplyStep { message, summary } => match step_sid {
+            Some(sid) => execute_recovery_reply(
+                ctx,
+                rc,
+                sid,
+                json!({"issues":failure.failures, "diagnosis":failure.reason, "recovery":summary,"proposedAction":message}),
+                review_idx,
+                &before,
+            ),
+            None => run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary, Some(&failure)),
         },
         SkillRecoveryDecision::RetryStep { .. } => {
-            run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary)
+            run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary, Some(&failure))
         }
         SkillRecoveryDecision::Recheck { .. } => {
             let combined = StepEvidence {
-                exit_code: Some(0),
+                exit_code: evidence.exit_code,
                 tool_summary: if rec_tools.is_empty() {
                     evidence.tool_summary
                 } else {
@@ -1029,7 +1111,7 @@ fn execute_skill_step(
     summary: &str,
 ) -> Option<usize> {
     let mut recovery_used: u8 = 0;
-    let mut outcome = run_step_attempt(ctx, step, step_idx, summary);
+    let mut outcome = run_step_attempt(ctx, step, step_idx, summary, None);
     loop {
         match outcome {
             StepEvalResult::NextStep(next) => return Some(next),
@@ -1101,9 +1183,12 @@ fn execute_recheck(ctx: &WorkerCtx<'_>, step_idx: usize, check: &Recheck) -> boo
         fail_run(ctx, Some(step_idx), simple_failure(err, None));
         return false;
     }
+    let jobs = Snapshot::load();
     let evidence = check
         .verify_workspace(&ctx.plan.worktree_path)
-        .and_then(|()| check.with_chat(|dir, session| Ok(StepEvidence::read(dir, session))));
+        .and_then(|()| {
+            check.with_chat(|dir, session| StepEvidence::read(ctx, step_idx, dir, session, &jobs))
+        });
     let evidence = match evidence {
         Ok(output) => output,
         Err(err) => {

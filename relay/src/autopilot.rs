@@ -1,3 +1,4 @@
+mod brief;
 pub(crate) mod catalog;
 mod depend;
 pub(crate) mod env;
@@ -5,6 +6,7 @@ pub(crate) mod model;
 pub(crate) mod preflight;
 mod recheck;
 mod recovery;
+mod retry;
 mod review;
 mod rounds;
 pub(crate) use review::{capture_key, pass_key};
@@ -741,13 +743,26 @@ fn archive_current_attempt(step: &mut AutopilotStepMeta, outcome: &str) {
         return;
     }
     let attempt_num = u32::try_from(step.attempts.len() + 1).unwrap_or(u32::MAX);
+    let mut reason = step.verdict_reason.take().or_else(|| step.error.take());
+    if step.step_type == "skill" && outcome == "failed" {
+        if let Some(note) = step
+            .recovery_summary
+            .as_deref()
+            .filter(|s| Some(*s) != reason.as_deref())
+        {
+            reason = Some(match reason {
+                Some(why) => format!("{why} Recovery: {note}"),
+                None => note.to_owned(),
+            });
+        }
+    }
     step.attempts.push(AutopilotStepAttempt {
         attempt: attempt_num,
         step_session_id: step.step_session_id.take(),
         evaluator_session_id: step.evaluator_session_id.take(),
         recovery_session_id: step.recovery_session_id.take(),
         outcome: outcome.to_string(),
-        reason: step.verdict_reason.take().or_else(|| step.error.take()),
+        reason,
         exit_code: step.exit_code.take(),
         started_at: step.started_at.take(),
         finished_at: step.finished_at.take(),

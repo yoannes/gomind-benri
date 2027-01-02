@@ -56,6 +56,39 @@ required before launching a flow with explicit choices.
 - Use **Retry Step** to rerun the skill, or **Continue from Step** to bypass the
   verdict and advance.
 
+### What a retry remembers
+
+The Judge checks required behavior and test coverage against the reported
+ticket criteria, skill, project rules and workflow outcome. It should cite the
+requirement behind each blocker and distinguish optional observations. The
+Judge has no tools. The step agent supplies evidence of scope and results,
+and the Judge receives a short summary of the latest diagnosis or recovery.
+
+Recovery and retry agents read their issue list from a new JSON file under
+`.benri-recovery/` in the task worktree. It includes relevant findings,
+job results and timings from up to three previous failed attempts of the
+same step. The files stay in the worktree until it is removed. A local
+`.gitignore` inside the directory keeps them out of ordinary commits.
+Anyone who can read the worktree as the same host user can read these
+reports. Keep secrets out of issue descriptions, job names and summaries.
+Benri rebuilds the evidence from run records each time. Editing the
+files cannot change a verdict or grant permission.
+
+Recovery must address every issue in scope and obtain passing results for
+all required tests. The step agent runs managed checks. A human blocker
+on one issue still requires evidence and an outcome for each other issue.
+An incomplete escalation gets one follow-up to supply missing findings.
+If it remains incomplete, the step fails.
+
+Open **Previous attempts** for earlier verdicts. Starting a new run starts
+fresh. Recovery cannot grant approval or increase its retry budget.
+
+Autopilot asks the step agent to run authorized Playwright suites and retries
+through `benri job run`. The relay [queues recognized browser commands
+automatically](cli.md#queue-playwright-e2e-suites). Custom launchers can use
+`--resource playwright`. Reports separate queue time from execution and
+include host resource peaks for the evaluator and subsequent attempts.
+
 ## Code Rules
 
 Open **Project settings → Code Rules** in a saved Git project to browse, create,

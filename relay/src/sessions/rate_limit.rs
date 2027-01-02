@@ -217,6 +217,7 @@ fn resumed_spec(
         original.to_owned()
     };
     Ok(AgentTurnSpec {
+        file_followup: false,
         images: limit
             .has_images
             .then(|| Images::load_retry(dir))

@@ -365,32 +365,82 @@ impl Snapshot {
         json!(jobs)
     }
 
-    /// Historical evidence only. A matching session alone cannot attribute a
-    /// job to a particular verification attempt (rechecks reuse sessions).
+    /// Newest first. The session alone cannot identify a particular attempt.
+    fn attempt_records(
+        &self,
+        run: &crate::autopilot::AutopilotRunMeta,
+        step: usize,
+        attempt: u32,
+        session: &str,
+    ) -> Option<Vec<&Record>> {
+        let owner = run.owner_user_id.as_deref().unwrap_or_default();
+        let jobs = self.0.as_ref()?.iter().rev().filter_map(|record| {
+            let job = &record.job;
+            let tag = job.autopilot.as_ref()?;
+            (record.owner == owner
+                && job.worktree_path == run.worktree_path
+                && job.session_id.as_deref() == Some(session)
+                && tag.run_id == run.run_id
+                && tag.flow_id == run.flow_id
+                && tag.step_index == step
+                && tag.attempt == attempt
+                && tag.role == "step")
+                .then_some(record)
+        });
+        Some(jobs.collect())
+    }
+
     pub(crate) fn passed_titles(
         &self,
         run: &crate::autopilot::AutopilotRunMeta,
         step: usize,
         attempt: &crate::autopilot::AutopilotStepAttempt,
     ) -> Option<Vec<&str>> {
-        let session = attempt.step_session_id.as_ref()?;
-        let owner = run.owner_user_id.as_deref().unwrap_or_default();
-        let titles = self.0.as_ref()?.iter().rev().filter_map(|record| {
-            let job = &record.job;
-            let tag = job.autopilot.as_ref()?;
-            (record.owner == owner
-                && job.worktree_path == run.worktree_path
-                && job.session_id.as_ref() == Some(session)
-                && tag.run_id == run.run_id
-                && tag.flow_id == run.flow_id
-                && tag.step_index == step
-                && tag.attempt == attempt.attempt
-                && tag.role == "step"
-                && job.status == "succeeded"
-                && job.exit_code == Some(0))
-            .then_some(job.title.as_str())
-        });
-        Some(titles.take(12).collect())
+        let jobs = self.attempt_records(
+            run,
+            step,
+            attempt.attempt,
+            attempt.step_session_id.as_deref()?,
+        )?;
+        Some(
+            jobs.into_iter()
+                .map(|r| &r.job)
+                .filter(|job| job.status == "succeeded" && job.exit_code == Some(0))
+                .take(12)
+                .map(|job| job.title.as_str())
+                .collect(),
+        )
+    }
+
+    /// Keep recent failures first. Never forward command arguments, IDs or raw errors.
+    pub(crate) fn outcomes(
+        &self,
+        run: &crate::autopilot::AutopilotRunMeta,
+        step: usize,
+        attempt: u32,
+        session: &str,
+    ) -> Option<Vec<Value>> {
+        let mut jobs = self.attempt_records(run, step, attempt, session)?;
+        jobs.sort_by_key(|r| r.job.status == "succeeded");
+        Some(
+            jobs.into_iter()
+                .take(12)
+                .map(|r| &r.job)
+                .map(|job| {
+                    let mut outcome = json!({
+                        "title": &job.title[..job.title.floor_char_boundary(120)],
+                        "status": &job.status[..job.status.floor_char_boundary(16)],
+                        "exitCode": job.exit_code,
+                        "seconds": job.finished_at.map(|end| (end - job.started_at).round())
+                    });
+                    if let Some(report) = &job.playwright {
+                        outcome["seconds"] = json!(report.run_ms.map(|ms| ms / 1000));
+                        outcome["playwright"] = json!(report);
+                    }
+                    outcome
+                })
+                .collect(),
+        )
     }
 }
 
@@ -486,15 +536,21 @@ mod tests {
             "status":"succeeded","exitCode":0,"startedAt":1,
             "autopilot":{"runId":"run","flowId":"review","role":"step","stepIndex":3,"attempt":2}
         }});
-        let mut all = vec![record.clone()];
+        let mut failed = record.clone();
+        failed["job"]["status"] = json!("failed");
+        failed["job"]["title"] = json!("dashboard");
+        failed["job"]["exitCode"] = json!(1);
+        failed["job"]["finishedAt"] = json!(108.1);
+        failed["job"]["reason"] = json!("private output");
+        let mut all = vec![failed, record.clone()];
         for (key, other) in [
             ("/owner", json!("someone-else")),
             ("/job/worktreePath", json!("other")),
             ("/job/sessionId", json!("unrelated")),
-            ("/job/status", json!("failed")),
             ("/job/autopilot/attempt", json!(1)),
             ("/job/autopilot/stepIndex", json!(4)),
             ("/job/autopilot/runId", json!("other")),
+            ("/job/autopilot/flowId", json!("other")),
             ("/job/autopilot/role", json!("evaluator")),
         ] {
             let mut unrelated = record.clone();
@@ -506,6 +562,13 @@ mod tests {
         assert_eq!(
             snapshot.passed_titles(&run, 3, &attempt).unwrap(),
             ["API checks"]
+        );
+        assert_eq!(
+            snapshot.outcomes(&run, 3, 2, "session").unwrap(),
+            [
+                json!({"title":"dashboard","status":"failed","exitCode":1,"seconds":107.0}),
+                json!({"title":"API checks","status":"succeeded","exitCode":0,"seconds":null}),
+            ]
         );
     }
 }
