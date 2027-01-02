@@ -34,6 +34,7 @@ pub use worker::run_autopilot_worker;
 
 pub const AUTOPILOT_PREFIX: &str = "benri-auto-";
 pub(super) const EVALUATOR_TIMEOUT_SECS: u64 = 180;
+pub(crate) const MAX_RECOVERY_ATTEMPTS: u8 = 2;
 
 pub fn is_autopilot_run_id(id: &str) -> bool {
     let Some(rest) = id.strip_prefix(AUTOPILOT_PREFIX) else {
@@ -516,7 +517,7 @@ fn validate_start_plan(
         }
     }
     if let Some(recovery) = &plan.recovery {
-        if recovery.max_attempts > 2 {
+        if recovery.max_attempts > MAX_RECOVERY_ATTEMPTS {
             return Err("Recovery attempts must be 0, 1 or 2.".to_string());
         }
         if recovery.max_attempts > 0 {

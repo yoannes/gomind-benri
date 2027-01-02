@@ -142,7 +142,7 @@ pub(super) fn current_jobs(
     index: usize,
     jobs: &Snapshot,
     session: &crate::sessions::SessionMeta,
-) -> Result<String, String> {
+) -> Result<(String, Vec<String>), String> {
     let step = scoped_step(plan, meta, index)?;
     // A manual recheck archives the verdict but reuses the original session.
     let tag = session.autopilot.as_ref().ok_or(STALE)?;
@@ -156,6 +156,7 @@ pub(super) fn current_jobs(
     {
         return Err(STALE.into());
     }
+    let failed = jobs.test_failures(meta, index, tag.attempt, &session.id)?;
     let outcomes = jobs
         .outcomes(meta, index, tag.attempt, &session.id)
         .ok_or(STALE)?;
@@ -167,7 +168,7 @@ pub(super) fn current_jobs(
             data(json!(outcomes))
         )
     };
-    Ok(report)
+    Ok((report, failed))
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! file proves the supervisor is alive without trusting a PID from disk.
 mod desktop;
 mod lease;
+mod test_results;
 use super::{
     args::{valid_job_id, Launch},
     context::Scope,
@@ -70,6 +71,8 @@ struct Record {
     owner: String,
     request: String,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_key: Option<String>,
     job: Job,
 }
 
@@ -280,6 +283,7 @@ impl Registry {
             owner: scope.owner.clone(),
             request,
             digest,
+            test_key: test_results::key(scope, launch)?,
             job,
         });
         while self.records.len() > HISTORY + MAX_ACTIVE {
@@ -537,6 +541,7 @@ mod tests {
             "autopilot":{"runId":"run","flowId":"review","role":"step","stepIndex":3,"attempt":2}
         }});
         let mut failed = record.clone();
+        failed["test_key"] = json!("fixture-check");
         failed["job"]["status"] = json!("failed");
         failed["job"]["title"] = json!("dashboard");
         failed["job"]["exitCode"] = json!(1);
@@ -556,9 +561,13 @@ mod tests {
             let mut unrelated = record.clone();
             *unrelated.pointer_mut(key).unwrap() = other;
             unrelated["job"]["title"] = json!("private");
+            unrelated["test_key"] = json!("fixture-check");
             all.push(unrelated);
         }
         let snapshot = Snapshot(Some(serde_json::from_value(json!(all)).unwrap()));
+        let failures = snapshot.test_failures(&run, 3, 2, "session").unwrap();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("dashboard") && !failures[0].contains("private"));
         assert_eq!(
             snapshot.passed_titles(&run, 3, &attempt).unwrap(),
             ["API checks"]

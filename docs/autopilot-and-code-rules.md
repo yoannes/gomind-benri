@@ -80,6 +80,15 @@ on one issue still requires evidence and an outcome for each other issue.
 An incomplete escalation gets one follow-up to supply missing findings.
 If it remains incomplete, the step fails.
 
+Benri independently checks exit results of recognized tests run through
+`benri job run`, including Playwright, API E2E and common test runners.
+An unresolved failure returns the step to Recovery while attempts remain,
+even if the Judge reports success. A matching successful rerun clears it.
+Keep the test command and selectors the same. Job titles and numeric
+Playwright worker counts may change. Cancelled or uncertain jobs stop
+automatic recovery. The Judge still assesses missing coverage, tests
+outside managed jobs and commands Benri cannot recognize.
+
 Open **Previous attempts** for earlier verdicts. Starting a new run starts
 fresh. Recovery cannot grant approval or increase its retry budget.
 

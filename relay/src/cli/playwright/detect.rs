@@ -109,7 +109,7 @@ fn is_runner(tool: &str, args: &[&str], package: bool) -> bool {
     package && suite_script(tool)
 }
 
-fn launcher(words: &[&str]) -> bool {
+fn launcher(words: &[&str], browser_only: bool) -> bool {
     let [program, rest @ ..] = words else {
         return false;
     };
@@ -133,10 +133,27 @@ fn launcher(words: &[&str]) -> bool {
     }) {
         return false;
     }
-    is_runner(tool, args, package) && !non_browser_only(args)
+    if is_runner(tool, args, package) {
+        return !browser_only || !non_browser_only(args);
+    }
+    !browser_only
+        && ((package
+            && (*tool == "test"
+                || tool.starts_with("test:")
+                || matches!(*tool, "e2e:api" | "e2e:relay")))
+            || matches!(name(tool), "pytest" | "vitest" | "jest")
+            || (matches!(name(tool), "cargo" | "go") && args.first() == Some(&"test")))
 }
 
 pub(in crate::cli) fn browser_suite(argv: &[String]) -> bool {
+    matches_launcher(argv, true)
+}
+
+pub(in crate::cli) fn test_suite(argv: &[String]) -> bool {
+    matches_launcher(argv, false)
+}
+
+fn matches_launcher(argv: &[String], browser_only: bool) -> bool {
     let words: Vec<_> = argv.iter().map(String::as_str).collect();
     let words = command(&words);
     // Handle a literal shell launcher, optionally after "cd dir &&".
@@ -151,15 +168,44 @@ pub(in crate::cli) fn browser_suite(argv: &[String]) -> bool {
                 ["cd", _, "&&", rest @ ..] => rest,
                 other => other,
             };
-            return launcher(command(cmd));
+            return launcher(command(cmd), browser_only);
         }
     }
-    launcher(words)
+    launcher(words, browser_only)
 }
 
 #[cfg(test)]
 mod tests {
     use super::browser_suite;
+
+    #[test]
+    fn managed_tests_are_distinct_from_diagnostics_and_browser_reservations() {
+        let tests = |s: &str| {
+            super::test_suite(&s.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        };
+        for cmd in [
+            "e2e/run.sh run --target api",
+            "bun test",
+            "cargo test --locked",
+            "go test ./...",
+            "npm run test:unit",
+            "pytest",
+            "pnpm exec vitest run",
+        ] {
+            assert!(tests(cmd), "{cmd}");
+            assert!(!queued(cmd), "{cmd}");
+        }
+        for cmd in [
+            "cargo test --no-run",
+            "pytest --collect-only",
+            "echo cargo test",
+            "bun run build",
+            "playwright test --list",
+            "e2e/run.sh logs",
+        ] {
+            assert!(!tests(cmd), "{cmd}");
+        }
+    }
 
     fn queued(command: &str) -> bool {
         browser_suite(

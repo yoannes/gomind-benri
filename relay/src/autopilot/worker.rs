@@ -48,6 +48,7 @@ struct StepEvidence {
     exit_code: Option<i32>,
     tool_summary: String,
     output: String,
+    test_failures: Vec<String>,
 }
 
 impl StepEvidence {
@@ -59,7 +60,7 @@ impl StepEvidence {
         jobs: &Snapshot,
     ) -> Result<Self, String> {
         let meta = read_run_meta(ctx.dir).ok_or("Autopilot run state disappeared.")?;
-        let report = retry::current_jobs(ctx.plan, &meta, index, jobs, session)?;
+        let (report, test_failures) = retry::current_jobs(ctx.plan, &meta, index, jobs, session)?;
         let (mut tool_summary, output) =
             extract_step_output_summary(dir, session.last_reply.as_deref());
         tool_summary.push_str(&report);
@@ -68,6 +69,7 @@ impl StepEvidence {
             exit_code: session.exit_code,
             tool_summary,
             output,
+            test_failures,
         })
     }
 }
@@ -652,13 +654,14 @@ fn evaluate_step_outcome(
     }
 
     let eval_text = read_assistant_text(&eval_sid, eval_meta.last_reply.as_deref());
-    let verdict = match parse_evaluator_verdict(&eval_text) {
+    let mut verdict = match parse_evaluator_verdict(&eval_text) {
         Ok(v) => v,
         Err(err) => {
             fail_run(ctx, Some(step_idx), simple_failure(err, exit_code));
             return StepEvalResult::Aborted;
         }
     };
+    verdict.require_passing_tests(&evidence.test_failures);
     apply_verdict(
         ctx,
         verdict,
@@ -809,7 +812,9 @@ fn wait_and_evaluate_step(
         );
         return StepEvalResult::Failed {
             failure: StepFailure {
-                failures: vec![format!("Step agent exited with code {code}.")],
+                failures: std::iter::once(format!("Step agent exited with code {code}."))
+                    .chain(evidence.test_failures.iter().cloned())
+                    .collect(),
                 ..simple_failure(detail, step_meta.exit_code)
             },
             evidence,
@@ -1077,9 +1082,21 @@ fn attempt_skill_recovery(
         SkillRecoveryDecision::RetryStep { .. } => {
             run_step_attempt(ctx, rc.step, rc.step_idx, rc.summary, Some(&failure))
         }
+        SkillRecoveryDecision::Recheck { .. }
+            if !evidence.test_failures.is_empty() || evidence.exit_code != Some(0) =>
+        {
+            // Recovery has no managed CLI. Regrading the same failed exit
+            // cannot turn it green. Send it back through the bounded loop.
+            StepEvalResult::Failed {
+                failure,
+                evidence,
+                step_sid,
+            }
+        }
         SkillRecoveryDecision::Recheck { .. } => {
             let combined = StepEvidence {
                 exit_code: evidence.exit_code,
+                test_failures: evidence.test_failures,
                 tool_summary: if rec_tools.is_empty() {
                     evidence.tool_summary
                 } else {

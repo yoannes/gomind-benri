@@ -16,6 +16,27 @@ pub struct ParsedVerdict {
     pub failures: Vec<String>,
 }
 
+impl ParsedVerdict {
+    /// A prose success cannot erase a failed managed test. Only the existing
+    /// worker loop may schedule another recovery, with its remaining budget.
+    pub(super) fn require_passing_tests(&mut self, failures: &[String]) {
+        if failures.is_empty() {
+            return;
+        }
+        if self.success {
+            self.reason = "Managed tests still failed after the latest run.".into();
+            self.success = false;
+            self.branch_failure = false;
+        }
+        for failure in failures {
+            if !self.failures.contains(failure) {
+                self.reason.push_str(&format!("\n• {failure}"));
+                self.failures.push(failure.clone());
+            }
+        }
+    }
+}
+
 pub struct EvalPromptInput<'a> {
     pub flow_name: &'a str,
     pub step_number: usize,
@@ -87,7 +108,7 @@ pub fn build_step_prompt(
         ));
     }
     prompt.push_str(
-        "\n\nWhen authorized to launch browser E2E, use `benri job run --title 'Browser E2E' -- <suite command>` for each suite and retry. Benri automatically queues playwright test, e2e/run.sh run and common test:e2e scripts. Use --resource playwright only for custom browser launchers. Keep existing Benri jobs, test scope and project worker settings. Never wrap a Benri job in another reservation. Wait for queued jobs to finish without launching duplicates.\n\nAutopilot output requirements (follow the skill instructions above first):\n\
+        "\n\nWhen authorized to launch browser E2E, use `benri job run --title 'Browser E2E' -- <suite command>` for each suite and retry. Benri automatically queues playwright test, e2e/run.sh run and common test:e2e scripts. Use --resource playwright only for custom browser launchers. Keep existing Benri jobs, test scope and project worker settings. Never wrap a Benri job in another reservation. Wait for queued jobs to finish without launching duplicates. If a managed test fails, rerun that suite through Benri with the same command and selectors. Browser worker counts may change when authorized.\n\nAutopilot output requirements (follow the skill instructions above first):\n\
          At the end of your final response, include a concise factual completion report covering:\n\
          - What was completed and changed\n\
          - For each applicable ticket acceptance criterion, project rule, skill or workflow requirement, cite the source and identify the implementation and tests that cover it. Distinguish required checks from optional probes.\n\

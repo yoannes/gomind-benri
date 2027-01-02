@@ -5,7 +5,7 @@ mod queue;
 
 use super::{Error, Result};
 use crate::protocol::unix_ts_secs;
-pub(super) use detect::browser_suite;
+pub(super) use detect::{browser_suite, test_suite};
 use metrics::{Cpu, Sample};
 use queue::Ticket;
 use serde::{Deserialize, Serialize};
